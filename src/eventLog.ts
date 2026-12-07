@@ -38,6 +38,22 @@ export interface EarningsInWindow {
 const ENTRY_SELECT = "SELECT id, occurred_at, type, detail FROM event_log";
 const NEWEST_FIRST = "ORDER BY occurred_at DESC, id DESC";
 
+/** The most rows any caller pages through `list()`; the retention prune never deletes the newest this many (meta#42). */
+export const MAX_EVENT_PAGE = 1000;
+
+/**
+ * Types whose newest row is asked for with no lower bound in time:
+ * `creditsAt` (the last snapshot at or before an instant) and
+ * `lastLifecycleTransitionAt` (when the operator last armed, paused or aborted).
+ * A fleet left disarmed for longer than the retention period would otherwise
+ * lose both answers to a prune. Keeping, per type, the newest row older than the
+ * prune horizon keeps every such answer for any instant at or after the horizon
+ * the same as before the prune — and `firstCreditsSnapshotAt` too, since the
+ * earliest surviving snapshot is then still older than any window that starts
+ * after the horizon.
+ */
+const LATEST_ROW_KEPT_TYPES: readonly string[] = [CREDITS_SNAPSHOT_TYPE, ...LIFECYCLE_EVENT_TYPES];
+
 /**
  * Append-only audit trail of autopilot lifecycle events. Never pass a token or
  * anything token-shaped as `detail` — this is the one thing in the system that
@@ -162,6 +178,40 @@ export class EventLog {
       [MARKET_SELECTION_TYPE, since]
     );
     return rows.map((r) => r.market);
+  }
+
+  /**
+   * Retention (meta#42): deletes up to `limit` of the oldest events strictly
+   * before `cutoff`, and returns how many went. One statement, so one short
+   * transaction however large the backlog; the caller repeats it on later ticks.
+   *
+   * Two things survive whatever their age, so no reader's answer changes: the
+   * newest `MAX_EVENT_PAGE` rows (what `list()` can serve — a fleet left
+   * disarmed for months still shows its last events), and per
+   * `LATEST_ROW_KEPT_TYPES` the newest row older than the horizon. The horizon
+   * is `cutoff`, or the oldest of that newest page if it is older.
+   */
+  async pruneBefore(cutoff: Date, limit: number): Promise<number> {
+    const { rowCount } = await this.pool.query(
+      `WITH horizon AS (
+         SELECT LEAST($1::timestamptz, COALESCE(
+           (SELECT occurred_at FROM event_log ${NEWEST_FIRST} OFFSET $3::int - 1 LIMIT 1),
+           '-infinity'::timestamptz)) AS at
+       ),
+       kept AS (
+         SELECT DISTINCT ON (type) id FROM event_log, horizon
+         WHERE type = ANY($4::text[]) AND occurred_at < horizon.at
+         ORDER BY type, occurred_at DESC, id DESC
+       ),
+       batch AS (
+         SELECT id FROM event_log, horizon
+         WHERE occurred_at < horizon.at AND id NOT IN (SELECT id FROM kept)
+         ORDER BY occurred_at, id LIMIT $2::int
+       )
+       DELETE FROM event_log WHERE id IN (SELECT id FROM batch)`,
+      [cutoff, limit, MAX_EVENT_PAGE, LATEST_ROW_KEPT_TYPES]
+    );
+    return rowCount ?? 0;
   }
 }
 

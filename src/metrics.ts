@@ -2,6 +2,9 @@ import type { Pool } from "pg";
 import type { Clock } from "./clock";
 import { ACTION_ERROR_PREDICATE, EVENT_REVENUE_SQL, TASK_EVENT_PREDICATE } from "./fleetEvents";
 
+/** The most rollups any caller pages through `list()`; the retention prune never deletes the newest this many (meta#42). */
+export const MAX_ROLLUP_PAGE = 200;
+
 export interface MetricsRollup {
   windowStart: string;
   windowEnd: string;
@@ -98,6 +101,28 @@ export class MetricsRepo {
   async latestWindowEnd(): Promise<Date | null> {
     const { rows } = await this.pool.query<{ latest: Date | null }>("SELECT MAX(window_end) AS latest FROM metrics_rollup");
     return rows.at(0)?.latest ?? null;
+  }
+
+  /**
+   * Retention (meta#42): deletes up to `limit` of the oldest rollups whose
+   * window ended strictly before `cutoff`; returns how many went. Never the
+   * newest `MAX_ROLLUP_PAGE`, which is what `list()` can serve and what
+   * `latestWindowEnd()` resumes from after a restart.
+   */
+  async pruneBefore(cutoff: Date, limit: number): Promise<number> {
+    const { rowCount } = await this.pool.query(
+      `WITH horizon AS (
+         SELECT LEAST($1::timestamptz, COALESCE(
+           (SELECT window_end FROM metrics_rollup ORDER BY window_end DESC OFFSET $3::int - 1 LIMIT 1),
+           '-infinity'::timestamptz)) AS at
+       ),
+       batch AS (
+         SELECT id FROM metrics_rollup, horizon WHERE window_end < horizon.at ORDER BY window_end LIMIT $2::int
+       )
+       DELETE FROM metrics_rollup WHERE id IN (SELECT id FROM batch)`,
+      [cutoff, limit, MAX_ROLLUP_PAGE]
+    );
+    return rowCount ?? 0;
   }
 
   async list(limit = 20): Promise<MetricsRollup[]> {

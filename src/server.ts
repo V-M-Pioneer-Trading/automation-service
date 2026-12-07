@@ -31,6 +31,7 @@ import { KnobRepo } from "./knobs";
 import { MarketIntelRepo } from "./marketIntelRepo";
 import { MetricsRepo } from "./metrics";
 import { MetricsScheduler } from "./metricsScheduler";
+import { RetentionScheduler } from "./retentionScheduler";
 import { ObservationRepo } from "./observations";
 import { Planner } from "./planner";
 import { RegisterRoutes } from "./generated/routes";
@@ -118,6 +119,10 @@ export interface MetricsConfig {
   rollupIntervalMs: number;
 }
 
+export interface RetentionConfig {
+  intervalMs: number;
+}
+
 export interface AppOptions {
   pool: Pool;
   /**
@@ -132,6 +137,8 @@ export interface AppOptions {
   mining?: MiningConfig;
   /** Optional so tests that don't care about rollups don't get a background timer to account for. */
   metrics?: MetricsConfig;
+  /** Optional for the same reason; tests drive `RetentionScheduler` directly (retention.test.ts). */
+  retention?: RetentionConfig;
   /** Optional: needs a webhook URL, so a deployment without one doesn't run checks that can't deliver anywhere. */
   anomaly?: AnomalyConfig;
   corsAllowedOrigin?: string;
@@ -156,8 +163,9 @@ export function createApp(options: AppOptions) {
     clock = systemClock,
     mining,
     metrics,
+    retention,
     anomaly,
-    corsAllowedOrigin = "http://localhost:3000",
+    corsAllowedOrigin ="http://localhost:3000",
     authTokenSource,
     policy = routePolicy,
     registerRoutes = (r) => {
@@ -227,6 +235,15 @@ export function createApp(options: AppOptions) {
   // whether or not autopilot happens to be armed right now.
   const metricsScheduler = metrics !== undefined ? new MetricsScheduler(metricsRepo, clock, metrics.rollupIntervalMs) : null;
   metricsScheduler?.start();
+
+  // Retention (meta#42) is housekeeping on the same footing: independent of
+  // arm/pause/abort and of shadow, and on its own loop so a failed prune never
+  // reaches a fleet or anomaly tick.
+  const retentionScheduler =
+    retention !== undefined
+      ? new RetentionScheduler({ events, metrics: metricsRepo, knobs, clock, intervalMs: retention.intervalMs })
+      : null;
+  retentionScheduler?.start();
 
   const anomalyScheduler =
     anomaly !== undefined
@@ -343,7 +360,7 @@ export function createApp(options: AppOptions) {
   // Deliberately does NOT stop the fleet scheduler — that IS tied to
   // arm/abort, so a test that configures mining should POST /autopilot/abort.
   app.locals.stopBackgroundSchedulers = async () => {
-    await Promise.all([metricsScheduler?.stop(), anomalyScheduler?.stop()]);
+    await Promise.all([metricsScheduler?.stop(), anomalyScheduler?.stop(), retentionScheduler?.stop()]);
   };
 
   // Test-only escape hatches from the real intervals — a test forces exactly
@@ -381,7 +398,7 @@ export function createApp(options: AppOptions) {
     // The scrub's stop() returns at once rather than waiting out a batch, so
     // it never spends the shutdown deadline.
     stopSchedulers: async () => {
-      await Promise.all([scheduler?.stop(), metricsScheduler?.stop(), anomalyScheduler?.stop(), legacyScrub.stop()]);
+      await Promise.all([scheduler?.stop(), metricsScheduler?.stop(), anomalyScheduler?.stop(), retentionScheduler?.stop(), legacyScrub.stop()]);
     },
   });
 
@@ -413,6 +430,7 @@ if (require.main === module) {
           auth: createExpressAuth(config.introspection),
           mining: config,
           metrics: { rollupIntervalMs: config.metricsRollupIntervalMs },
+          retention: { intervalMs: config.retentionIntervalMs },
           // Always on, like the metrics rollups above it. Detection used to be
           // gated on ANOMALY_WEBHOOK_URL being set, which meant a deployment
           // with no webhook consumer ran no checks and served no digest — the

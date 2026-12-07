@@ -277,6 +277,31 @@ export const KNOB_DEFINITIONS = [
     max: 1440,
     description: "How long an already-fired anomaly stays suppressed, so one open problem doesn't page every tick.",
   },
+
+  // --- Retention (meta#42): how much history the background prune keeps ---
+  // `alert`, not `policy`: the AI supervisor must not be able to shorten the
+  // history its own actions are audited in and the alarms judge it by. The
+  // minimum is the floor: the longest window any reader of the table looks
+  // back over (`retention.test.ts` pins that), so a value the write path
+  // accepts can never cut into what is still read.
+  {
+    name: "retention.eventLogDays",
+    class: "alert",
+    default: 30,
+    // The digest's longest window (`MAX_DIGEST_WINDOW_MINUTES`, 7 days).
+    min: 7,
+    max: 3650,
+    description: "Days of event_log kept. Older events are deleted in the background, except the newest page and the last balance and lifecycle reading.",
+  },
+  {
+    name: "retention.metricsRollupDays",
+    class: "alert",
+    default: 90,
+    // The profit-drop check's 6h trailing window, with margin.
+    min: 1,
+    max: 3650,
+    description: "Days of metrics_rollup kept. Older rollups are deleted in the background, except the newest page.",
+  },
 ] as const satisfies readonly KnobDefinition[];
 
 export type KnobName = (typeof KNOB_DEFINITIONS)[number]["name"];
