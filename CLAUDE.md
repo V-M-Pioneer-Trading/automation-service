@@ -49,7 +49,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `anomalyScheduler.ts` | Runs checks, dedupes, persists, delivers, requests replans | anomaly, webhookDelivery |
 | `webhookDelivery.ts` | `WebhookDelivery` (POST with retry/backoff) and the body formats (`generic`, `telegram`). `telegram` is a Bot API `sendMessage` body, plain text (never add `parse_mode`); delivered means 2xx **and** `"ok": true`, and `error_code` 429's `retry_after` counts as a `Retry-After`. **The URL holds the bot token: never log it, `String(err)` or an error's message** (undici quotes the URL in some); failed attempts log only through `describeFetchFailure` and the status/`error_code`. The chat format builds one line from fields chosen per type in `SUMMARIES`; **never the raw `detail`** (free text; before #45, upstream error text). `repeated_denied`'s `request` stays out too, as defense in depth. `deliver(anomaly, signal)` takes the anomaly scheduler's stop signal, so a shutdown never waits out a backoff or a 429 `Retry-After`; a 429 ends the tick's sending. A new anomaly type that should say more than its name adds an entry there, with only short-token or numeric fields | anomaly (types only) |
 | `metrics.ts`, `metricsScheduler.ts` | Rollups over `event_log` windows | eventLog table, fleetEvents |
-| `retentionScheduler.ts` | `RetentionScheduler`: one bounded prune of `event_log` and `metrics_rollup` per tick, cutoffs from the `retention.*` knobs (meta#42). What may never be deleted is the repos' call (`pruneBefore`) | eventLog, metrics, knobs |
+| `retentionScheduler.ts` | `RetentionScheduler`: one bounded prune of `event_log` and `metrics_rollup` per tick, fixed `RETENTION_DAYS` (meta#42). What may never be deleted is the repos' call (`pruneBefore`) | eventLog, metrics |
 | `testSupport/fakeClock.ts`, `testSupport/fakeGameClients.ts` | The adapters for the `Clock` and `GameClients` seams. One each, shared — not one per test file | test-only |
 | `eventLog.ts` | Appends events, and **answers the questions asked of the log** — what the balance read, what the operator last asked for, what was earned, how much failed, which markets are priced against | clock, fleetEvents |
 | `plannerDecision.ts` | The decision record: the scoring block's type, the two `event_log.detail` layouts, and the writer/reader pair for them. Imports nothing local | nothing |
@@ -527,14 +527,20 @@ idempotence) and the read side.
 
 **Retention (meta#42).** `event_log` is append-only for writers, not forever:
 `RetentionScheduler` calls `EventLog.pruneBefore` and `MetricsRepo.pruneBefore`
-once a tick, one `DELETE … WHERE id IN (oldest n before the horizon)` each
-(5000 rows; the existing `occurred_at` / `window_end` indexes serve it, no new
-index). Rules that keep it from changing any reader's answer:
-- A knob's `min` is the floor: the longest window read from its table. **A new
+once a tick, each in its own `try`, one `DELETE … WHERE id IN (oldest n before
+the horizon)` each (5000 rows). The **horizon** is the older of
+now − `RETENTION_DAYS` (30, a constant, not a knob) and the oldest row of the
+newest page. The SQL lives in `pruneEventsStatement` / `pruneRollupsStatement`
+so the test can `EXPLAIN` it: the horizon is read through a scalar sub-select,
+never joined, so `occurred_at < (…)` / `window_end < (…)` stays an Index Cond
+on the existing time indexes (no new index), and the kept rows are one
+`LATERAL … LIMIT 1` probe per type on `event_log_type_occurred_at_idx`. Rules
+that keep it from changing any reader's answer:
+- `RETENTION_DAYS` is behind the longest window read from either table. **A new
   reader, or a wider window on an existing one, must stay inside it** —
   `retention.test.ts` lists every window (digest max, anomaly window knob
   maxes, `market_stale`'s 24h, replay's default `--since`, the 6h profit trend)
-  and fails when one outgrows the floor. Raise the knob's `min` with it.
+  and fails when one outgrows it.
 - The newest `MAX_EVENT_PAGE` / `MAX_ROLLUP_PAGE` rows are never deleted;
   the controllers' list limits are those constants, so a page can never ask for
   more than survives.

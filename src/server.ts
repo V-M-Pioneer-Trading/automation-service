@@ -241,7 +241,7 @@ export function createApp(options: AppOptions) {
   // reaches a fleet or anomaly tick.
   const retentionScheduler =
     retention !== undefined
-      ? new RetentionScheduler({ events, metrics: metricsRepo, knobs, clock, intervalMs: retention.intervalMs })
+      ? new RetentionScheduler({ events, metrics: metricsRepo, clock, intervalMs: retention.intervalMs })
       : null;
   retentionScheduler?.start();
 

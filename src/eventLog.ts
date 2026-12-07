@@ -181,38 +181,56 @@ export class EventLog {
   }
 
   /**
-   * Retention (meta#42): deletes up to `limit` of the oldest events strictly
-   * before `cutoff`, and returns how many went. One statement, so one short
+   * Retention (meta#42): deletes up to `limit` of the oldest events before the
+   * horizon, and returns how many went. One statement, so one short
    * transaction however large the backlog; the caller repeats it on later ticks.
-   *
-   * Two things survive whatever their age, so no reader's answer changes: the
-   * newest `MAX_EVENT_PAGE` rows (what `list()` can serve — a fleet left
-   * disarmed for months still shows its last events), and per
-   * `LATEST_ROW_KEPT_TYPES` the newest row older than the horizon. The horizon
-   * is `cutoff`, or the oldest of that newest page if it is older.
+   * See `pruneEventsStatement` for what survives.
    */
   async pruneBefore(cutoff: Date, limit: number): Promise<number> {
-    const { rowCount } = await this.pool.query(
-      `WITH horizon AS (
+    const { text, values } = pruneEventsStatement(cutoff, limit);
+    const { rowCount } = await this.pool.query(text, values);
+    return rowCount ?? 0;
+  }
+}
+
+/**
+ * The retention delete, exported so `retention.test.ts` can `EXPLAIN` the very
+ * statement `pruneBefore` runs.
+ *
+ * The **horizon** is the older of `cutoff` and the oldest row of the newest
+ * `MAX_EVENT_PAGE` (what `list()` can serve: a fleet left disarmed for months
+ * still shows its last events); with fewer rows than that it is `-infinity`
+ * and nothing goes. Rows strictly before the horizon are deleted, oldest first,
+ * except, per `LATEST_ROW_KEPT_TYPES`, the newest one before it.
+ *
+ * The horizon is read through a scalar sub-select, not joined, so
+ * `occurred_at < (…)` is an index condition on `event_log_occurred_at_id_idx`
+ * (and, per kept type, on `event_log_type_occurred_at_idx`) rather than a
+ * filter over every row: once the backlog is gone a tick reads almost nothing.
+ */
+export function pruneEventsStatement(cutoff: Date, limit: number): { text: string; values: unknown[] } {
+  return {
+    text: `WITH horizon AS (
          SELECT LEAST($1::timestamptz, COALESCE(
            (SELECT occurred_at FROM event_log ${NEWEST_FIRST} OFFSET $3::int - 1 LIMIT 1),
            '-infinity'::timestamptz)) AS at
        ),
        kept AS (
-         SELECT DISTINCT ON (type) id FROM event_log, horizon
-         WHERE type = ANY($4::text[]) AND occurred_at < horizon.at
-         ORDER BY type, occurred_at DESC, id DESC
+         SELECT k.id FROM unnest($4::text[]) AS t(type)
+         CROSS JOIN LATERAL (
+           SELECT id FROM event_log
+           WHERE type = t.type AND occurred_at < (SELECT at FROM horizon)
+           ${NEWEST_FIRST} LIMIT 1
+         ) k
        ),
        batch AS (
-         SELECT id FROM event_log, horizon
-         WHERE occurred_at < horizon.at AND id NOT IN (SELECT id FROM kept)
+         SELECT id FROM event_log
+         WHERE occurred_at < (SELECT at FROM horizon) AND id NOT IN (SELECT id FROM kept)
          ORDER BY occurred_at, id LIMIT $2::int
        )
        DELETE FROM event_log WHERE id IN (SELECT id FROM batch)`,
-      [cutoff, limit, MAX_EVENT_PAGE, LATEST_ROW_KEPT_TYPES]
-    );
-    return rowCount ?? 0;
-  }
+    values: [cutoff, limit, MAX_EVENT_PAGE, LATEST_ROW_KEPT_TYPES],
+  };
 }
 
 interface EntryRow extends QueryResultRow {

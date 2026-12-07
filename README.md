@@ -238,12 +238,6 @@ change lands in the event log with the caller's verified `sub` as its actor.
 | `anomaly.errorRateWindowMinutes` | `5` | Window that fraction is computed over. |
 | `anomaly.marketStalenessMinutes` | `30` | Minutes since a ship last read an in-use market in person before it's flagged stale. |
 | `anomaly.dedupeCooldownMinutes` | `15` | How long a fired anomaly stays suppressed. |
-| `retention.eventLogDays` | `30` | Days of `event_log` kept ([Retention](#retention)). Minimum `7`: the digest's longest window. |
-| `retention.metricsRollupDays` | `90` | Days of `metrics_rollup` kept. Minimum `1`: the profit-drop check reads 6h back. |
-
-The two retention knobs are `alert` rather than `policy` for the same reason:
-the event log is the audit trail of the supervisor's own knob changes and the
-evidence the alarms judge, so an agent that could shorten it could erase both.
 
 **Scouting is priced, not switched.** `scout.creditsPerRefresh` is both the
 value of a refresh and scouting's only weight. A separate weight would just
@@ -622,27 +616,34 @@ persisted window end, so there's no gap and no double count.
 
 ### Retention
 
-Another background loop (meta#42) deletes old rows from `event_log` and
-`metrics_rollup`: those older than `retention.eventLogDays` and
-`retention.metricsRollupDays`, one batch of at most 5,000 rows per table per
-tick (`RETENTION_INTERVAL_MS`, default one minute), oldest first. A first run
-over months of backlog is therefore many short deletes spread over hours, never
+Another background loop (meta#42) keeps `event_log` and `metrics_rollup` to
+a fixed **30 days** (`RETENTION_DAYS`; deliberately not a knob, so nothing can
+shorten the audit trail at runtime). Each tick (`RETENTION_INTERVAL_MS`,
+default one minute) deletes at most 5,000 rows per table, oldest first, so a
+first run over months of backlog is many short deletes spread over hours, never
 one long lock. It runs whatever the autopilot is doing, shadow included — it
-is housekeeping, not a game action — and a failed prune is logged and retried
-on the next tick without touching any other loop.
+is housekeeping, not a game action. A failed prune of one table is logged and
+retried on the next tick; it stops neither the other table's prune nor any
+other loop.
 
-It never takes what something still reads:
+It never takes what something still reads. Rows go only when they are older
+than the **horizon**: 30 days ago, or the oldest row of the newest page if that
+is older.
 
-- each knob's minimum is the longest window read from its table (the digest's
-  7 days; the profit-drop check's 6 hours), so the write path refuses a value
-  that would cut into one, and a test fails if a reader's window outgrows it;
-- the newest 1,000 events and newest 200 rollups stay whatever their age —
-  the most `GET /autopilot/events` and `GET /metrics/context` serve, and the
-  rollup a restart resumes from;
-- the newest `agent_credits_snapshot`, `armed`, `paused` and `aborted` older
-  than the cutoff stay too, because "the balance at or before this moment" and
+- 30 days is far behind the longest window read from either table (the
+  digest's 7 days; every anomaly window, whose knobs top out at 48 hours; the
+  profit-drop check's 6 hours), and a test fails if a reader's window outgrows
+  it;
+- the newest page — 1,000 events and 200 rollups, the most
+  `GET /autopilot/events` and `GET /metrics/context` serve, and the rollup a
+  restart resumes from — stays whatever its age;
+- the newest `agent_credits_snapshot`, `armed`, `paused` and `aborted` before
+  the horizon stay too, because "the balance at or before this moment" and
   "when was the fleet last armed" have no lower bound in time. A fleet armed
   two months ago is still known to be armed since then.
+
+Both deletes reach old rows through the existing time indexes; a test checks
+the query plans.
 
 `npm run replay -- --since` can only reach back as far as the event log does.
 

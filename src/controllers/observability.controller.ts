@@ -23,7 +23,7 @@ const MAX_ANOMALIES_LIMIT = 200;
 const DEFAULT_DIGEST_ANOMALY_LIMIT = 50;
 const DEFAULT_DIGEST_EVENT_LIMIT = 50;
 const DEFAULT_DIGEST_WINDOW_MINUTES = 60;
-/** The digest's longest window; `retention.eventLogDays` may not go below it (meta#42). */
+/** The digest's longest window; `RETENTION_DAYS` may not go below it (meta#42). */
 export const MAX_DIGEST_WINDOW_MINUTES = 7 * 24 * 60;
 
 /**

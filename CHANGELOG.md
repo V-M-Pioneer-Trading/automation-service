@@ -9,14 +9,14 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 
 ## Retention for the event log and rollups (meta#42)
 
-`event_log` and `metrics_rollup` grew forever (a v1 simplification from meta#14). A fourth background loop, `RetentionScheduler`,
-deletes one batch of at most 5,000 rows per table per tick (`RETENTION_INTERVAL_MS`, default 60 s) older than two new `alert` knobs:
-`retention.eventLogDays` (default 30, minimum 7: the digest's longest window) and `retention.metricsRollupDays` (default 90, minimum 1:
-the profit-drop check's 6 h). `alert`, so the AI supervisor cannot shorten the audit trail of its own changes. The newest page of each
-table (1,000 events, 200 rollups: the controllers' list limits now come from the same constants) and, per type, the newest balance
-snapshot and lifecycle event older than the cutoff survive any age, so no reader's answer changes. A failed prune is logged and retried
-next tick; shutdown stops it with the other loops. The two observation tables, `anomaly` and `contract` still grow; no response,
-status or spec changed.
+`event_log` and `metrics_rollup` grew forever (a v1 simplification from meta#14). A new background loop, `RetentionScheduler`,
+keeps both to a fixed 30 days (`RETENTION_DAYS`, a constant rather than a knob, so nothing can shorten the audit trail at runtime; a
+test holds it behind every reader's window). Each tick (`RETENTION_INTERVAL_MS`, default 60 s) deletes at most 5,000 rows per table
+from before the horizon: 30 days ago, or the oldest row of the newest page (1,000 events, 200 rollups: the controllers' list limits
+now come from the same constants) if that is older. Per type, the newest balance snapshot and lifecycle event before the horizon also
+survive, so no reader's answer changes. The time predicates are index conditions on the existing indexes, which a test checks with
+`EXPLAIN`. Each table's prune fails on its own: logged, retried next tick, the other table still pruned; shutdown stops it with the
+other loops. The two observation tables, `anomaly` and `contract` still grow; no response, status or spec changed.
 
 ## Error answers on their own status codes (meta#168, meta#161)
 
