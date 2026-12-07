@@ -201,7 +201,12 @@ export class EventLog {
  * `MAX_EVENT_PAGE` (what `list()` can serve: a fleet left disarmed for months
  * still shows its last events); with fewer rows than that it is `-infinity`
  * and nothing goes. Rows strictly before the horizon are deleted, oldest first,
- * except, per `LATEST_ROW_KEPT_TYPES`, the newest one before it.
+ * except, per `LATEST_ROW_KEPT_TYPES`, the newest one before it (every row at
+ * that instant, if several share it, so the id tie-break `creditsAt` applies
+ * still finds the row it found before). That is a `max(occurred_at)` per type
+ * rather than `ORDER BY occurred_at DESC, id DESC LIMIT 1`: the latter matches
+ * `event_log_occurred_at_id_idx` exactly and plans as a walk of it filtered by
+ * type.
  *
  * The horizon is read through a scalar sub-select, not joined, so
  * `occurred_at < (…)` is an index condition on `event_log_occurred_at_id_idx`
@@ -216,12 +221,12 @@ export function pruneEventsStatement(cutoff: Date, limit: number): { text: strin
            '-infinity'::timestamptz)) AS at
        ),
        kept AS (
-         SELECT k.id FROM unnest($4::text[]) AS t(type)
+         SELECT e.id FROM unnest($4::text[]) AS t(type)
          CROSS JOIN LATERAL (
-           SELECT id FROM event_log
+           SELECT max(occurred_at) AS at FROM event_log
            WHERE type = t.type AND occurred_at < (SELECT at FROM horizon)
-           ${NEWEST_FIRST} LIMIT 1
-         ) k
+         ) newest
+         JOIN event_log e ON e.type = t.type AND e.occurred_at = newest.at
        ),
        batch AS (
          SELECT id FROM event_log

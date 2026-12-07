@@ -534,7 +534,7 @@ newest page. The SQL lives in `pruneEventsStatement` / `pruneRollupsStatement`
 so the test can `EXPLAIN` it: the horizon is read through a scalar sub-select,
 never joined, so `occurred_at < (…)` / `window_end < (…)` stays an Index Cond
 on the existing time indexes (no new index), and the kept rows are one
-`LATERAL … LIMIT 1` probe per type on `event_log_type_occurred_at_idx`. Rules
+`LATERAL max(occurred_at)` probe per type on `event_log_type_occurred_at_idx`. Rules
 that keep it from changing any reader's answer:
 - `RETENTION_DAYS` is behind the longest window read from either table. **A new
   reader, or a wider window on an existing one, must stay inside it** —
