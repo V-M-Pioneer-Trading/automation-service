@@ -312,7 +312,8 @@ describe("retention pruning (meta#42)", () => {
       const plan = await explain(pruneEventsStatement(CUTOFF, 5000));
       console.log(`EXPLAIN event_log prune:\n${plan.join("\n")}`);
 
-      expect(plan.some((l) => l.includes("Seq Scan on event_log"))).toBe(false);
+      // The outer delete probes the primary key for the batch ids; a join here would read the whole table every tick.
+      expect(plan.some((l) => l.includes("Index Cond: (id = ANY"))).toBe(true);
       // batch: the time cutoff, on (occurred_at DESC, id DESC).
       expect(plan.some((l) => l.includes("Index Cond: (occurred_at < "))).toBe(true);
       // kept: one probe per type, on (type, occurred_at).
@@ -328,7 +329,7 @@ describe("retention pruning (meta#42)", () => {
       const plan = await explain(pruneRollupsStatement(CUTOFF, 5000));
       console.log(`EXPLAIN metrics_rollup prune:\n${plan.join("\n")}`);
 
-      expect(plan.some((l) => l.includes("Seq Scan on metrics_rollup"))).toBe(false);
+      expect(plan.some((l) => l.includes("Index Cond: (id = ANY"))).toBe(true);
       expect(plan.some((l) => l.includes("Index Cond: (window_end < "))).toBe(true);
     });
   });

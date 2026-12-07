@@ -233,7 +233,7 @@ export function pruneEventsStatement(cutoff: Date, limit: number): { text: strin
          WHERE occurred_at < (SELECT at FROM horizon) AND id NOT IN (SELECT id FROM kept)
          ORDER BY occurred_at, id LIMIT $2::int
        )
-       DELETE FROM event_log WHERE id IN (SELECT id FROM batch)`,
+       DELETE FROM event_log WHERE id = ANY(ARRAY(SELECT id FROM batch))`,
     values: [cutoff, limit, MAX_EVENT_PAGE, LATEST_ROW_KEPT_TYPES],
   };
 }

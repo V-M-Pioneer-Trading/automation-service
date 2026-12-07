@@ -24,7 +24,7 @@ export function pruneRollupsStatement(cutoff: Date, limit: number): { text: stri
        batch AS (
          SELECT id FROM metrics_rollup WHERE window_end < (SELECT at FROM horizon) ORDER BY window_end LIMIT $2::int
        )
-       DELETE FROM metrics_rollup WHERE id IN (SELECT id FROM batch)`,
+       DELETE FROM metrics_rollup WHERE id = ANY(ARRAY(SELECT id FROM batch))`,
     values: [cutoff, limit, MAX_ROLLUP_PAGE],
   };
 }
