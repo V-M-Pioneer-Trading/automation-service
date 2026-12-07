@@ -2,6 +2,33 @@ import type { Pool } from "pg";
 import type { Clock } from "./clock";
 import { ACTION_ERROR_PREDICATE, EVENT_REVENUE_SQL, TASK_EVENT_PREDICATE } from "./fleetEvents";
 
+/** The most rollups any caller pages through `list()`; the retention prune never deletes the newest this many (meta#42). */
+export const MAX_ROLLUP_PAGE = 200;
+
+/**
+ * The retention delete, exported so `retention.test.ts` can `EXPLAIN` the very
+ * statement `MetricsRepo.pruneBefore` runs. The **horizon** is the older of
+ * `cutoff` and the oldest of the newest `MAX_ROLLUP_PAGE` rollups (what
+ * `list()` serves, and what `latestWindowEnd()` resumes from after a restart);
+ * `-infinity`, so nothing goes, while fewer exist. Read through a scalar
+ * sub-select so `window_end < (…)` is an index condition on
+ * `metrics_rollup_window_end_idx`, not a filter over every row.
+ */
+export function pruneRollupsStatement(cutoff: Date, limit: number): { text: string; values: unknown[] } {
+  return {
+    text: `WITH horizon AS (
+         SELECT LEAST($1::timestamptz, COALESCE(
+           (SELECT window_end FROM metrics_rollup ORDER BY window_end DESC OFFSET $3::int - 1 LIMIT 1),
+           '-infinity'::timestamptz)) AS at
+       ),
+       batch AS (
+         SELECT id FROM metrics_rollup WHERE window_end < (SELECT at FROM horizon) ORDER BY window_end LIMIT $2::int
+       )
+       DELETE FROM metrics_rollup WHERE id = ANY(ARRAY(SELECT id FROM batch))`,
+    values: [cutoff, limit, MAX_ROLLUP_PAGE],
+  };
+}
+
 export interface MetricsRollup {
   windowStart: string;
   windowEnd: string;
@@ -98,6 +125,17 @@ export class MetricsRepo {
   async latestWindowEnd(): Promise<Date | null> {
     const { rows } = await this.pool.query<{ latest: Date | null }>("SELECT MAX(window_end) AS latest FROM metrics_rollup");
     return rows.at(0)?.latest ?? null;
+  }
+
+  /**
+   * Retention (meta#42): deletes up to `limit` of the oldest rollups whose
+   * window ended before the horizon; returns how many went. See
+   * `pruneRollupsStatement`.
+   */
+  async pruneBefore(cutoff: Date, limit: number): Promise<number> {
+    const { text, values } = pruneRollupsStatement(cutoff, limit);
+    const { rowCount } = await this.pool.query(text, values);
+    return rowCount ?? 0;
   }
 
   async list(limit = 20): Promise<MetricsRollup[]> {

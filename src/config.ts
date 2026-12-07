@@ -25,6 +25,8 @@ export interface ServiceConfig {
   replanIntervalMs: number;
   // How often a metrics rollup (meta#14) is computed and persisted.
   metricsRollupIntervalMs: number;
+  // How often the retention prune (meta#42) deletes one batch of old rows per table.
+  retentionIntervalMs: number;
   // Where anomalies (meta#15) are also POSTed. Detection itself always runs
   // and the digest is always served; null only skips the outbound POST.
   anomalyWebhookUrl: string | null;
@@ -186,6 +188,7 @@ export const configFromEnv = (): ServiceConfig => {
     schedulerIntervalMs: positiveNumberEnv("SCHEDULER_INTERVAL_MS", 5000),
     replanIntervalMs: positiveNumberEnv("REPLAN_INTERVAL_MS", 300_000),
     metricsRollupIntervalMs: positiveNumberEnv("METRICS_ROLLUP_INTERVAL_MS", 60_000),
+    retentionIntervalMs: positiveNumberEnv("RETENTION_INTERVAL_MS", 60_000),
     anomalyWebhookUrl: webhook.url,
     anomalyWebhookFormat: webhook.format,
     anomalyTelegramChatId: webhook.telegramChatId,

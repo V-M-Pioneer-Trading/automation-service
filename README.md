@@ -614,6 +614,39 @@ payments, not netted against costs), units extracted, and error rate — the
 latter over every ship-task event, not mining's alone. On restart it resumes from the last
 persisted window end, so there's no gap and no double count.
 
+### Retention
+
+Another background loop (meta#42) keeps `event_log` and `metrics_rollup` to
+a fixed **30 days** (`RETENTION_DAYS`; deliberately not a knob, so nothing can
+shorten the audit trail at runtime). Each tick (`RETENTION_INTERVAL_MS`,
+default one minute) deletes at most 5,000 rows per table, oldest first, so a
+first run over months of backlog is many short deletes spread over hours, never
+one long lock. It runs whatever the autopilot is doing, shadow included — it
+is housekeeping, not a game action. A failed prune of one table is logged and
+retried on the next tick; it stops neither the other table's prune nor any
+other loop.
+
+It never takes what something still reads. Rows go only when they are older
+than the **horizon**: 30 days ago, or the oldest row of the newest page if that
+is older.
+
+- 30 days is far behind the longest window read from either table (the
+  digest's 7 days; every anomaly window, whose knobs top out at 48 hours; the
+  profit-drop check's 6 hours), and a test fails if a reader's window outgrows
+  it;
+- the newest page — 1,000 events and 200 rollups, the most
+  `GET /autopilot/events` and `GET /metrics/context` serve, and the rollup a
+  restart resumes from — stays whatever its age;
+- the newest `agent_credits_snapshot`, `armed`, `paused` and `aborted` before
+  the horizon stay too, because "the balance at or before this moment" and
+  "when was the fleet last armed" have no lower bound in time. A fleet armed
+  two months ago is still known to be armed since then.
+
+Both deletes reach old rows through the existing time indexes; a test checks
+the query plans.
+
+`npm run replay -- --since` can only reach back as far as the event log does.
+
 ---
 
 ## Replaying decisions
@@ -712,6 +745,7 @@ Invalid lifecycle transitions return `409` naming the current status.
 | `ANOMALY_TELEGRAM_CHAT_ID` | The chat a `telegram` page goes to: a numeric chat id (negative for a group) or `@channelusername`. **Required** with `ANOMALY_WEBHOOK_FORMAT=telegram`, and refused with any other format |
 | `ANOMALY_INTERVAL_MS` | Anomaly check cadence (default `60000`). Keep it below `anomaly.dedupeCooldownMinutes`: `repeated_denied` is read from events inside that window, so a slower loop can miss one |
 | `METRICS_ROLLUP_INTERVAL_MS` | Rollup cadence (default `60000`) |
+| `RETENTION_INTERVAL_MS` | Retention prune cadence, one batch per table per tick (default `60000`) |
 | `CORS_ALLOWED_ORIGIN` | Browser origin allowed to call this API (default `http://localhost:3000`) |
 | `AUTH_INTROSPECTION_URL` | auth-service's **full** introspection endpoint, `/auth/v1/introspect` included, used verbatim; e.g. `http://localhost:3005/auth/v1/introspect` (**required**) |
 | `AUTH_INTROSPECTION_SECRET` | The caller secret sent to it as `X-Introspection-Secret`. Never the vault's `AUTH_SERVICE_SHARED_SECRET` (**required**) |
@@ -894,9 +928,11 @@ Everything the implementation deliberately doesn't do yet, in one place.
   double-count. Ship *dispatch* no longer has this problem: it takes a
   Postgres advisory lock, so a second replica stands by rather than driving
   the same ship alongside the first.
-- **No retention policy.** Rollups, the event log, and the two observation
-  tables grow indefinitely. Observations are bounded at read time (recent rows
-  only), so this is a disk concern, not a correctness one.
+- **Retention covers the event log and rollups only** ([Retention](#retention)).
+  The two observation tables, `anomaly` and `contract` still grow
+  indefinitely, much more slowly (one row per cycle, fired anomaly or
+  contract). Observations are bounded at read time (recent rows only), so this
+  is a disk concern, not a correctness one.
 - **Anomalies deliver sequentially** within a tick, so several tripping at once
   against a slow webhook queue behind each other's retry budget. A delivery
   that fails every attempt is retried on later ticks, up to a bounded total,

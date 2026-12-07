@@ -38,6 +38,22 @@ export interface EarningsInWindow {
 const ENTRY_SELECT = "SELECT id, occurred_at, type, detail FROM event_log";
 const NEWEST_FIRST = "ORDER BY occurred_at DESC, id DESC";
 
+/** The most rows any caller pages through `list()`; the retention prune never deletes the newest this many (meta#42). */
+export const MAX_EVENT_PAGE = 1000;
+
+/**
+ * Types whose newest row is asked for with no lower bound in time:
+ * `creditsAt` (the last snapshot at or before an instant) and
+ * `lastLifecycleTransitionAt` (when the operator last armed, paused or aborted).
+ * A fleet left disarmed for longer than the retention period would otherwise
+ * lose both answers to a prune. Keeping, per type, the newest row older than the
+ * prune horizon keeps every such answer for any instant at or after the horizon
+ * the same as before the prune — and `firstCreditsSnapshotAt` too, since the
+ * earliest surviving snapshot is then still older than any window that starts
+ * after the horizon.
+ */
+const LATEST_ROW_KEPT_TYPES: readonly string[] = [CREDITS_SNAPSHOT_TYPE, ...LIFECYCLE_EVENT_TYPES];
+
 /**
  * Append-only audit trail of autopilot lifecycle events. Never pass a token or
  * anything token-shaped as `detail` — this is the one thing in the system that
@@ -163,6 +179,63 @@ export class EventLog {
     );
     return rows.map((r) => r.market);
   }
+
+  /**
+   * Retention (meta#42): deletes up to `limit` of the oldest events before the
+   * horizon, and returns how many went. One statement, so one short
+   * transaction however large the backlog; the caller repeats it on later ticks.
+   * See `pruneEventsStatement` for what survives.
+   */
+  async pruneBefore(cutoff: Date, limit: number): Promise<number> {
+    const { text, values } = pruneEventsStatement(cutoff, limit);
+    const { rowCount } = await this.pool.query(text, values);
+    return rowCount ?? 0;
+  }
+}
+
+/**
+ * The retention delete, exported so `retention.test.ts` can `EXPLAIN` the very
+ * statement `pruneBefore` runs.
+ *
+ * The **horizon** is the older of `cutoff` and the oldest row of the newest
+ * `MAX_EVENT_PAGE` (what `list()` can serve: a fleet left disarmed for months
+ * still shows its last events); with fewer rows than that it is `-infinity`
+ * and nothing goes. Rows strictly before the horizon are deleted, oldest first,
+ * except, per `LATEST_ROW_KEPT_TYPES`, the newest one before it (every row at
+ * that instant, if several share it, so the id tie-break `creditsAt` applies
+ * still finds the row it found before). That is a `max(occurred_at)` per type
+ * rather than `ORDER BY occurred_at DESC, id DESC LIMIT 1`: the latter matches
+ * `event_log_occurred_at_id_idx` exactly and plans as a walk of it filtered by
+ * type.
+ *
+ * The horizon is read through a scalar sub-select, not joined, so
+ * `occurred_at < (…)` is an index condition on `event_log_occurred_at_id_idx`
+ * (and, per kept type, on `event_log_type_occurred_at_idx`) rather than a
+ * filter over every row: once the backlog is gone a tick reads almost nothing.
+ */
+export function pruneEventsStatement(cutoff: Date, limit: number): { text: string; values: unknown[] } {
+  return {
+    text: `WITH horizon AS (
+         SELECT LEAST($1::timestamptz, COALESCE(
+           (SELECT occurred_at FROM event_log ${NEWEST_FIRST} OFFSET $3::int - 1 LIMIT 1),
+           '-infinity'::timestamptz)) AS at
+       ),
+       kept AS (
+         SELECT e.id FROM unnest($4::text[]) AS t(type)
+         CROSS JOIN LATERAL (
+           SELECT max(occurred_at) AS at FROM event_log
+           WHERE type = t.type AND occurred_at < (SELECT at FROM horizon)
+         ) newest
+         JOIN event_log e ON e.type = t.type AND e.occurred_at = newest.at
+       ),
+       batch AS (
+         SELECT id FROM event_log
+         WHERE occurred_at < (SELECT at FROM horizon) AND id NOT IN (SELECT id FROM kept)
+         ORDER BY occurred_at, id LIMIT $2::int
+       )
+       DELETE FROM event_log WHERE id = ANY(ARRAY(SELECT id FROM batch))`,
+    values: [cutoff, limit, MAX_EVENT_PAGE, LATEST_ROW_KEPT_TYPES],
+  };
 }
 
 interface EntryRow extends QueryResultRow {

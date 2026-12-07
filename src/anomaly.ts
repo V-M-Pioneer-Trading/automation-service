@@ -25,10 +25,10 @@ export interface AnomalyCandidate {
   detail: Record<string, unknown>;
 }
 
-const MARKET_ACTIVE_USE_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+export const MARKET_ACTIVE_USE_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 
 /** How far back `profit_drop` looks for the history it judges the latest rollup against. */
-const PROFIT_TREND_WINDOW_MS = 6 * 60 * 60 * 1000;
+export const PROFIT_TREND_WINDOW_MS = 6 * 60 * 60 * 1000;
 
 const ANOMALY_SELECT = "SELECT id, type, dedupe_key, detected_at, detail, delivered_at, delivery_attempts FROM anomaly";
 

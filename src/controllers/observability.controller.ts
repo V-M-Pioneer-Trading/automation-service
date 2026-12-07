@@ -2,7 +2,7 @@ import { Controller, Extension, Get, Query, Request, Route, Tags } from "@tsoa/r
 import type { Request as ExpressRequest } from "express";
 import type { Anomaly } from "../anomaly";
 import type { EventLogEntry } from "../eventLog";
-import type { MetricsRollup } from "../metrics";
+import { MAX_ROLLUP_PAGE, type MetricsRollup } from "../metrics";
 import { clampLimit, observabilityOf } from "./support";
 
 export interface MetricsContextAnswer {
@@ -15,7 +15,7 @@ export interface AnomalyDigestAnswer {
   events: EventLogEntry[];
 }
 
-const MAX_ROLLUPS_LIMIT = 200;
+const MAX_ROLLUPS_LIMIT = MAX_ROLLUP_PAGE;
 const DEFAULT_CONTEXT_ROLLUP_LIMIT = 10;
 const DEFAULT_CONTEXT_EVENT_LIMIT = 20;
 const MAX_CONTEXT_EVENT_LIMIT = 100;
@@ -23,7 +23,8 @@ const MAX_ANOMALIES_LIMIT = 200;
 const DEFAULT_DIGEST_ANOMALY_LIMIT = 50;
 const DEFAULT_DIGEST_EVENT_LIMIT = 50;
 const DEFAULT_DIGEST_WINDOW_MINUTES = 60;
-const MAX_DIGEST_WINDOW_MINUTES = 7 * 24 * 60;
+/** The digest's longest window; `RETENTION_DAYS` may not go below it (meta#42). */
+export const MAX_DIGEST_WINDOW_MINUTES = 7 * 24 * 60;
 
 /**
  * Event types worth surfacing in the digest alongside anomalies.

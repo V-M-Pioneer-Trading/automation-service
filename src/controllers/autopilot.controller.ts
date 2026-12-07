@@ -3,7 +3,7 @@ import type { Request as ExpressRequest, Response as ExpressResponse } from "exp
 import { actorOf } from "@v-m-pioneer-trading/clerk-client";
 import { SCOPE_FLEET_CONTROL } from "../auth";
 import { InvalidTransitionError, type AutopilotMode, type AutopilotStatus } from "../autopilotState";
-import type { EventLogEntry } from "../eventLog";
+import { MAX_EVENT_PAGE, type EventLogEntry } from "../eventLog";
 import type { ShipTask } from "../shipTaskRepo";
 import { autopilotOf, clampLimit, HttpError, type ErrorBody } from "./support";
 
@@ -20,7 +20,7 @@ export interface ShipTaskAnswer {
   task: ShipTask;
 }
 
-const MAX_EVENTS_LIMIT = 1000;
+const MAX_EVENTS_LIMIT = MAX_EVENT_PAGE;
 
 /**
  * The autopilot lifecycle. Reads are public (routePolicy in auth.ts: the
