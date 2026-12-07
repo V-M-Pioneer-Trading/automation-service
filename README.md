@@ -238,6 +238,12 @@ change lands in the event log with the caller's verified `sub` as its actor.
 | `anomaly.errorRateWindowMinutes` | `5` | Window that fraction is computed over. |
 | `anomaly.marketStalenessMinutes` | `30` | Minutes since a ship last read an in-use market in person before it's flagged stale. |
 | `anomaly.dedupeCooldownMinutes` | `15` | How long a fired anomaly stays suppressed. |
+| `retention.eventLogDays` | `30` | Days of `event_log` kept ([Retention](#retention)). Minimum `7`: the digest's longest window. |
+| `retention.metricsRollupDays` | `90` | Days of `metrics_rollup` kept. Minimum `1`: the profit-drop check reads 6h back. |
+
+The two retention knobs are `alert` rather than `policy` for the same reason:
+the event log is the audit trail of the supervisor's own knob changes and the
+evidence the alarms judge, so an agent that could shorten it could erase both.
 
 **Scouting is priced, not switched.** `scout.creditsPerRefresh` is both the
 value of a refresh and scouting's only weight. A separate weight would just
@@ -614,6 +620,32 @@ payments, not netted against costs), units extracted, and error rate — the
 latter over every ship-task event, not mining's alone. On restart it resumes from the last
 persisted window end, so there's no gap and no double count.
 
+### Retention
+
+Another background loop (meta#42) deletes old rows from `event_log` and
+`metrics_rollup`: those older than `retention.eventLogDays` and
+`retention.metricsRollupDays`, one batch of at most 5,000 rows per table per
+tick (`RETENTION_INTERVAL_MS`, default one minute), oldest first. A first run
+over months of backlog is therefore many short deletes spread over hours, never
+one long lock. It runs whatever the autopilot is doing, shadow included — it
+is housekeeping, not a game action — and a failed prune is logged and retried
+on the next tick without touching any other loop.
+
+It never takes what something still reads:
+
+- each knob's minimum is the longest window read from its table (the digest's
+  7 days; the profit-drop check's 6 hours), so the write path refuses a value
+  that would cut into one, and a test fails if a reader's window outgrows it;
+- the newest 1,000 events and newest 200 rollups stay whatever their age —
+  the most `GET /autopilot/events` and `GET /metrics/context` serve, and the
+  rollup a restart resumes from;
+- the newest `agent_credits_snapshot`, `armed`, `paused` and `aborted` older
+  than the cutoff stay too, because "the balance at or before this moment" and
+  "when was the fleet last armed" have no lower bound in time. A fleet armed
+  two months ago is still known to be armed since then.
+
+`npm run replay -- --since` can only reach back as far as the event log does.
+
 ---
 
 ## Replaying decisions
@@ -712,6 +744,7 @@ Invalid lifecycle transitions return `409` naming the current status.
 | `ANOMALY_TELEGRAM_CHAT_ID` | The chat a `telegram` page goes to: a numeric chat id (negative for a group) or `@channelusername`. **Required** with `ANOMALY_WEBHOOK_FORMAT=telegram`, and refused with any other format |
 | `ANOMALY_INTERVAL_MS` | Anomaly check cadence (default `60000`). Keep it below `anomaly.dedupeCooldownMinutes`: `repeated_denied` is read from events inside that window, so a slower loop can miss one |
 | `METRICS_ROLLUP_INTERVAL_MS` | Rollup cadence (default `60000`) |
+| `RETENTION_INTERVAL_MS` | Retention prune cadence, one batch per table per tick (default `60000`) |
 | `CORS_ALLOWED_ORIGIN` | Browser origin allowed to call this API (default `http://localhost:3000`) |
 | `AUTH_INTROSPECTION_URL` | auth-service's **full** introspection endpoint, `/auth/v1/introspect` included, used verbatim; e.g. `http://localhost:3005/auth/v1/introspect` (**required**) |
 | `AUTH_INTROSPECTION_SECRET` | The caller secret sent to it as `X-Introspection-Secret`. Never the vault's `AUTH_SERVICE_SHARED_SECRET` (**required**) |
@@ -894,9 +927,11 @@ Everything the implementation deliberately doesn't do yet, in one place.
   double-count. Ship *dispatch* no longer has this problem: it takes a
   Postgres advisory lock, so a second replica stands by rather than driving
   the same ship alongside the first.
-- **No retention policy.** Rollups, the event log, and the two observation
-  tables grow indefinitely. Observations are bounded at read time (recent rows
-  only), so this is a disk concern, not a correctness one.
+- **Retention covers the event log and rollups only** ([Retention](#retention)).
+  The two observation tables, `anomaly` and `contract` still grow
+  indefinitely, much more slowly (one row per cycle, fired anomaly or
+  contract). Observations are bounded at read time (recent rows only), so this
+  is a disk concern, not a correctness one.
 - **Anomalies deliver sequentially** within a tick, so several tripping at once
   against a slow webhook queue behind each other's retry budget. A delivery
   that fails every attempt is retried on later ticks, up to a bounded total,

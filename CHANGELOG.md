@@ -7,6 +7,17 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Retention for the event log and rollups (meta#42)
+
+`event_log` and `metrics_rollup` grew forever (a v1 simplification from meta#14). A fourth background loop, `RetentionScheduler`,
+deletes one batch of at most 5,000 rows per table per tick (`RETENTION_INTERVAL_MS`, default 60 s) older than two new `alert` knobs:
+`retention.eventLogDays` (default 30, minimum 7: the digest's longest window) and `retention.metricsRollupDays` (default 90, minimum 1:
+the profit-drop check's 6 h). `alert`, so the AI supervisor cannot shorten the audit trail of its own changes. The newest page of each
+table (1,000 events, 200 rollups: the controllers' list limits now come from the same constants) and, per type, the newest balance
+snapshot and lifecycle event older than the cutoff survive any age, so no reader's answer changes. A failed prune is logged and retried
+next tick; shutdown stops it with the other loops. The two observation tables, `anomaly` and `contract` still grow; no response,
+status or spec changed.
+
 ## Error answers on their own status codes (meta#168, meta#161)
 
 Seven success responses of `openapi.json` (list knobs, pause, abort, ship task, arm, set knob at 200; append event at 201) were declared as the

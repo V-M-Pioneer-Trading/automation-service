@@ -49,6 +49,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `anomalyScheduler.ts` | Runs checks, dedupes, persists, delivers, requests replans | anomaly, webhookDelivery |
 | `webhookDelivery.ts` | `WebhookDelivery` (POST with retry/backoff) and the body formats (`generic`, `telegram`). `telegram` is a Bot API `sendMessage` body, plain text (never add `parse_mode`); delivered means 2xx **and** `"ok": true`, and `error_code` 429's `retry_after` counts as a `Retry-After`. **The URL holds the bot token: never log it, `String(err)` or an error's message** (undici quotes the URL in some); failed attempts log only through `describeFetchFailure` and the status/`error_code`. The chat format builds one line from fields chosen per type in `SUMMARIES`; **never the raw `detail`** (free text; before #45, upstream error text). `repeated_denied`'s `request` stays out too, as defense in depth. `deliver(anomaly, signal)` takes the anomaly scheduler's stop signal, so a shutdown never waits out a backoff or a 429 `Retry-After`; a 429 ends the tick's sending. A new anomaly type that should say more than its name adds an entry there, with only short-token or numeric fields | anomaly (types only) |
 | `metrics.ts`, `metricsScheduler.ts` | Rollups over `event_log` windows | eventLog table, fleetEvents |
+| `retentionScheduler.ts` | `RetentionScheduler`: one bounded prune of `event_log` and `metrics_rollup` per tick, cutoffs from the `retention.*` knobs (meta#42). What may never be deleted is the repos' call (`pruneBefore`) | eventLog, metrics, knobs |
 | `testSupport/fakeClock.ts`, `testSupport/fakeGameClients.ts` | The adapters for the `Clock` and `GameClients` seams. One each, shared — not one per test file | test-only |
 | `eventLog.ts` | Appends events, and **answers the questions asked of the log** — what the balance read, what the operator last asked for, what was earned, how much failed, which markets are priced against | clock, fleetEvents |
 | `plannerDecision.ts` | The decision record: the scoring block's type, the two `event_log.detail` layouts, and the writer/reader pair for them. Imports nothing local | nothing |
@@ -264,7 +265,7 @@ for callers who look there first.
 - **`GET /autopilot/status` awaits the restore**; the entrypoint awaits it
   before `listen`, and exits 1 if it failed (the orchestrator retries).
 - **Shutdown is not an abort.** `shutdownStepsFor` runs: close the lifecycle
-  (later changes answer 503; accepted ones finish persisting) → stop all three
+  (later changes answer 503; accepted ones finish persisting) → stop all four
   schedulers (each drains its tick; the fleet loop releases its dispatch lock)
   → `server.close()` → `pool.end()`. The lifecycle closes first so nothing can
   `start()` a loop after it has been stopped, and the pool closes last because
@@ -291,7 +292,7 @@ never fires one immediately.
 
 ## IntervalLoop
 
-Every scheduler (`FleetScheduler`, `AnomalyScheduler`, `MetricsScheduler`)
+Every scheduler (`FleetScheduler`, `AnomalyScheduler`, `MetricsScheduler`, `RetentionScheduler`)
 wraps an `IntervalLoop`. Semantics you can rely on:
 
 - A timer firing while a tick is in flight is dropped, not queued.
@@ -523,6 +524,27 @@ If `requestLine` ever grows a new shape, widen `PUBLIC_REQUEST_PATTERN` in the
 same change, or the new values are dropped on read. `legacyErrorText.test.ts`
 covers the scrubber (batches, resume, stop mid-batch and mid-pause, retry,
 idempotence) and the read side.
+
+**Retention (meta#42).** `event_log` is append-only for writers, not forever:
+`RetentionScheduler` calls `EventLog.pruneBefore` and `MetricsRepo.pruneBefore`
+once a tick, one `DELETE … WHERE id IN (oldest n before the horizon)` each
+(5000 rows; the existing `occurred_at` / `window_end` indexes serve it, no new
+index). Rules that keep it from changing any reader's answer:
+- A knob's `min` is the floor: the longest window read from its table. **A new
+  reader, or a wider window on an existing one, must stay inside it** —
+  `retention.test.ts` lists every window (digest max, anomaly window knob
+  maxes, `market_stale`'s 24h, replay's default `--since`, the 6h profit trend)
+  and fails when one outgrows the floor. Raise the knob's `min` with it.
+- The newest `MAX_EVENT_PAGE` / `MAX_ROLLUP_PAGE` rows are never deleted;
+  the controllers' list limits are those constants, so a page can never ask for
+  more than survives.
+- A question with no lower bound in time (`creditsAt`, `lastLifecycleTransitionAt`)
+  keeps its row: per type in `LATEST_ROW_KEPT_TYPES`, the newest row older than
+  the horizon survives. A new "latest X at or before" question adds its type there.
+- Nothing references `event_log` ids across rows (the webhook cursor is
+  `anomaly.delivered_at`; the #45 scrub walks `id > cursor`, gaps included), so
+  deleting rows strands nothing.
+- Shadow or live makes no difference: the prune never consults `AutopilotState`.
 
 Event `detail` must never contain a token or anything token-shaped; `actor`
 is the `sub` auth-service reported (`actorOf(res)`) and nothing else — never a
