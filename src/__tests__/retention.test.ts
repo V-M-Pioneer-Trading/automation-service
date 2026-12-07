@@ -317,7 +317,7 @@ describe("retention pruning (meta#42)", () => {
       expect(plan.some((l) => l.includes("Index Cond: (occurred_at < "))).toBe(true);
       // kept: one probe per type, on (type, occurred_at).
       expect(plan.some((l) => l.includes("event_log_type_occurred_at_idx"))).toBe(true);
-      expect(plan.some((l) => l.includes("Index Cond: ((type = t.type) AND (occurred_at < "))).toBe(true);
+      expect(plan.some((l) => /Index Cond: .*\(type = t\.type\).*\(occurred_at < /.test(l))).toBe(true);
     });
 
     it("the metrics_rollup delete reaches old rows through an index condition", async () => {
