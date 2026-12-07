@@ -165,7 +165,7 @@ export function createApp(options: AppOptions) {
     metrics,
     retention,
     anomaly,
-    corsAllowedOrigin ="http://localhost:3000",
+    corsAllowedOrigin = "http://localhost:3000",
     authTokenSource,
     policy = routePolicy,
     registerRoutes = (r) => {
