@@ -657,6 +657,21 @@
         "type": "object",
         "additionalProperties": true
       },
+      "ShipTasksAnswer": {
+        "properties": {
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/ShipTask"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tasks"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
       "ShipTaskAnswer": {
         "properties": {
           "task": {
@@ -1059,6 +1074,30 @@
             }
           }
         ],
+        "x-auth": "public"
+      }
+    },
+    "/api/automation/v1/autopilot/ships": {
+      "get": {
+        "operationId": "Ships",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShipTasksAnswer"
+                }
+              }
+            }
+          }
+        },
+        "description": "The task of every ship that has one, ordered by ship symbol: what the single read answers, for all ships at once. An empty list is a fleet with no tasks, not an error. Served only when the service has a fleet scheduler (mining configured).",
+        "tags": [
+          "autopilot"
+        ],
+        "security": [],
+        "parameters": [],
         "x-auth": "public"
       }
     },

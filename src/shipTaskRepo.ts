@@ -169,6 +169,12 @@ export class ShipTaskRepo {
     return rowToTask(rows[0]);
   }
 
+  /** Every task row, ordered by ship symbol so the answer keeps its order across ticks (heap order moves with each UPDATE). */
+  async listAll(): Promise<ShipTask[]> {
+    const { rows } = await this.pool.query<TaskRow>(`SELECT ${TASK_COLUMNS} FROM ship_task ORDER BY ship_symbol`);
+    return rows.map(rowToTask);
+  }
+
   /**
    * Of the given ships, those with no assigned target (a brand new task, or
    * one whose cycle just completed) — the candidate set a fleet-wide replan

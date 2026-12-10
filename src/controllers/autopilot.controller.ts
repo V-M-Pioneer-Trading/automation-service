@@ -16,6 +16,10 @@ export interface EventsAnswer {
   events: EventLogEntry[];
 }
 
+export interface ShipTasksAnswer {
+  tasks: ShipTask[];
+}
+
 export interface ShipTaskAnswer {
   task: ShipTask;
 }
@@ -78,6 +82,13 @@ export class AutopilotController extends Controller {
   @Get("events")
   public async events(@Request() req: ExpressRequest, @Query() limit?: unknown): Promise<EventsAnswer> {
     return { events: await autopilotOf(req).events.list(clampLimit(limit, 100, MAX_EVENTS_LIMIT)) };
+  }
+
+  /** The task of every ship that has one, ordered by ship symbol: what the single read answers, for all ships at once. An empty list is a fleet with no tasks, not an error. Served only when the service has a fleet scheduler (mining configured). */
+  @Extension("x-auth", "public")
+  @Get("ships")
+  public async ships(@Request() req: ExpressRequest): Promise<ShipTasksAnswer> {
+    return { tasks: await autopilotOf(req).tasks.listAll() };
   }
 
   /** The task a ship is on. Served only when the service has a fleet scheduler (mining configured). */
