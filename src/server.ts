@@ -290,6 +290,7 @@ export function createApp(options: AppOptions) {
   app.locals[OBSERVABILITY_LOCAL] = { metrics: metricsRepo, anomalies: anomalyRepo, events, clock };
   const omitted = new Set<string>();
   if (scheduler === null) {
+    omitted.add("GET /api/automation/v1/autopilot/ships");
     omitted.add("GET /api/automation/v1/autopilot/ships/:shipSymbol");
     omitted.add("POST /api/automation/v1/planner/replan");
   }

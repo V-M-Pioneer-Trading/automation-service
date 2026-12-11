@@ -7,6 +7,14 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## All ships' tasks in one read (meta#217)
+
+`GET /autopilot/ships` answers `{ tasks }`: every `ship_task` row, ordered by ship symbol (heap order moves with each tick's UPDATE, and an
+unordered answer would hand a poller a new array every time), so the dashboard reads the fleet once per poll instead of once per ship.
+Public like the single read and registered only with a fleet scheduler. The rows are the union of what the single read serves, so a
+ship with no row is absent from the list where the single read answers 404; no row is ever filtered, and an empty fleet is `{ "tasks": [] }`.
+A new path only: the single read, and every existing answer, are unchanged.
+
 ## Retention for the event log and rollups (meta#42)
 
 `event_log` and `metrics_rollup` grew forever (a v1 simplification from meta#14). A new background loop, `RetentionScheduler`,

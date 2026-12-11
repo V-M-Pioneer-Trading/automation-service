@@ -362,6 +362,14 @@ describe("introspection wiring", () => {
       expect(center.calls).toHaveLength(0);
     });
 
+    it("serves GET /autopilot/ships with a garbage bearer, never asking the center", async () => {
+      const res = await request(miningApp()).get(`${V1}/autopilot/ships`).set("Authorization", "Bearer garbage");
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ tasks: [] });
+      expect(center.calls).toHaveLength(0);
+    });
+
     it("refuses POST /planner/replan without a header, and serves it to planner:advise", async () => {
       const app = miningApp();
       const anonymous = await request(app).post(`${V1}/planner/replan`);

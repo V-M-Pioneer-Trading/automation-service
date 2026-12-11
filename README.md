@@ -704,6 +704,7 @@ All routes are under `/api/automation/v1`. `/health` is unversioned.
 | `POST /autopilot/pause` | Lets an already-dispatched wait finish and be recorded, then stops dispatching. Armed only. |
 | `POST /autopilot/abort` | Stops immediately. An action already in flight can't be un-sent, so its result is discarded and marked, not silently applied. |
 | `GET /autopilot/status` | Current status and mode (`mode` is `null` when disarmed or aborted). Never answers before the process has restored the persisted state. |
+| `GET /autopilot/ships` | `{ tasks }`: the task of every ship that has one, ordered by ship symbol (what the single read answers for each, in one request). `[]` when none has. |
 | `GET /autopilot/ships/:shipSymbol` | One ship's phase, wait state, and cycle progress. |
 | `GET /autopilot/events?limit=` | The event log, newest first. |
 
@@ -785,7 +786,7 @@ default token (`meta/scripts/mint-dev-token.mjs`) carries them. The
 
 | | Route | Requires |
 |---|---|---|
-| public | `GET /autopilot/status`, `/autopilot/events`, `/autopilot/ships/:s` | none |
+| public | `GET /autopilot/status`, `/autopilot/events`, `/autopilot/ships`, `/autopilot/ships/:s` | none |
 | public | `GET /planner/knobs`, `/planner/model`, `/metrics/context`, `/anomalies/digest` | none |
 | public | `GET /health`, `/api/automation/health` | none |
 | gated | `POST /autopilot/arm`, `/pause`, `/abort` | `fleet:control` |

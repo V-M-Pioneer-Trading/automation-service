@@ -13,6 +13,12 @@ describe("openapi.json and routePolicy", () => {
     Object.entries(methods).map(([method, op]) => ({ key: `${method.toUpperCase()} ${p.replace(/\{(\w+)\}/g, ":$1")}`, auth: op["x-auth"] }))
   );
 
+  it("lists the all-ships read as a public GET", () => {
+    expect(specRoutes.filter((r) => r.key === "GET /api/automation/v1/autopilot/ships")).toEqual([
+      { key: "GET /api/automation/v1/autopilot/ships", auth: "public" },
+    ]);
+  });
+
   it("name exactly the same routes", () => {
     expect(specRoutes.map((r) => r.key).sort()).toEqual(Object.keys(routePolicy).sort());
   });

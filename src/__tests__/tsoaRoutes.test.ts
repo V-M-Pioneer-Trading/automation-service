@@ -55,6 +55,12 @@ describe("the tsoa routes in createApp", () => {
     expect(res.body).toEqual({ error: { message: "not found" } });
   });
 
+  it("does not register the all-ships route without a fleet scheduler: the request falls through to notFound()", async () => {
+    const res = await request(createTestApp(pool)).get(`${V1}/autopilot/ships`);
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: { message: "not found" } });
+  });
+
   it("does not register the replan route without a fleet scheduler: 404 without a header, the center never asked", async () => {
     let asked = 0;
     const app = build({
