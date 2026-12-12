@@ -4,6 +4,7 @@ import { AutopilotState } from "../autopilotState";
 import { ContractRepo, type ContractRecord } from "../contractRepo";
 import { createPool, migrate } from "../db";
 import { EventLog } from "../eventLog";
+import { TASK_EVENT_PREDICATE } from "../fleetEvents";
 import type { GameClients, ShipSnapshot } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { dropManualTask } from "../manualTaskDrop";
@@ -272,6 +273,38 @@ describe("manual ships and the scheduler (meta#191)", () => {
 
       expect(calls).toEqual([]);
       expect((await tasks().get(SHIP))?.manual).toBe(true);
+    });
+  });
+
+  describe("the flag's own invariants", () => {
+    it("save() and recordFailure() leave manual untouched on a manual row", async () => {
+      // The scheduler writes manual rows now (the drop, an in-flight tick's save): neither write may clear the flag.
+      await tasks().getOrCreate(SHIP);
+      const { task } = await tasks().takeManualControl(SHIP);
+      const stale: ShipTask = { ...task, manual: false, phase: "SURVEY", asteroidWaypoint: "X1-BELT" };
+
+      await tasks().save(stale);
+      expect(await tasks().get(SHIP)).toMatchObject({ manual: true, phase: "SURVEY" });
+
+      await tasks().recordFailure({ ...stale, failureCount: 2, unrelatedFailureCount: 1 });
+      expect(await tasks().get(SHIP)).toMatchObject({ manual: true, failureCount: 2, unrelatedFailureCount: 1 });
+    });
+
+    it("TASK_EVENT_PREDICATE counts none of the new event names as task progress", async () => {
+      const { rows } = await pool.query<{ type: string; counted: boolean }>(
+        `SELECT type, ${TASK_EVENT_PREDICATE} AS counted
+         FROM (VALUES ('ship_manual_control_taken'), ('ship_manual_control_returned'), ('manual_task_dropped'),
+                      ('planner_discarded_manual_ship'), ('mining_extract')) AS t(type)
+         ORDER BY type`
+      );
+      expect(rows).toEqual([
+        { type: "manual_task_dropped", counted: false },
+        // The control: the predicate does count a real task event.
+        { type: "mining_extract", counted: true },
+        { type: "planner_discarded_manual_ship", counted: false },
+        { type: "ship_manual_control_returned", counted: false },
+        { type: "ship_manual_control_taken", counted: false },
+      ]);
     });
   });
 

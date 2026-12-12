@@ -40,8 +40,8 @@ describe("manual control routes", () => {
     await upstream.close();
   });
 
-  const app = (): Express => {
-    const a = createTestApp(pool, undefined, {
+  const app = (on: Pool = pool): Express => {
+    const a = createTestApp(on, undefined, {
       agentServiceUrl: upstream.url,
       fleetServiceUrl: upstream.url,
       navigationServiceUrl: upstream.url,
@@ -282,5 +282,68 @@ describe("manual control routes", () => {
       await handControl(a, "OTHER-7");
       expect(upstream.calls).toHaveLength(0);
     });
+
+    it("waits for the lifecycle restore rather than answering disarmed", async () => {
+      await request(app()).post(`${base}/arm`).set("Authorization", bearer()).send({ mode: "live" });
+
+      // The next process's restore reads autopilot_state FOR UPDATE; hold that read until the gate opens.
+      let open = (): void => undefined;
+      const gate = new Promise<void>((resolve) => (open = resolve));
+      const second = app(gatedPool(pool, (sql) => sql.includes("FROM autopilot_state FOR UPDATE"), gate));
+
+      let answered = false;
+      const pending = handControl(second, "MINING-1").then((res) => {
+        answered = true;
+        return res;
+      });
+      // Drain the event loop a few times: the request reaches the handler, the restore is still held.
+      for (let i = 0; i < 20; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(answered).toBe(false);
+
+      open();
+      const res = await pending;
+      // Restored armed live → armed shadow (Q29). Not waiting would have answered "disarmed".
+      expect(res.body).toMatchObject({ status: "armed", mode: "shadow", allowed: true });
+    });
+  });
+
+  describe("without a fleet scheduler", () => {
+    it("answers 404 on take, back and the hand-control read", async () => {
+      const a = createTestApp(pool);
+      apps.push(a);
+      expect((await request(a).post(`${base}/ships/MINING-1/manual`).set("Authorization", bearer()).send({})).status).toBe(404);
+      expect((await request(a).post(`${base}/ships/MINING-1/autopilot`).set("Authorization", bearer()).send({})).status).toBe(404);
+      expect((await request(a).get(`${base}/ships/MINING-1/hand-control`)).status).toBe(404);
+      expect((await pool.query(`SELECT 1 FROM ship_task`)).rowCount).toBe(0);
+    });
   });
 });
+
+type LooseFn = (...args: unknown[]) => unknown;
+
+/** A Pool whose queries matching `held` wait for `gate` first, on the pool and on connect()ed clients alike. */
+function gatedPool(target: Pool, held: (sql: string) => boolean, gate: Promise<void>): Pool {
+  const gated =
+    (query: LooseFn) =>
+    async (...args: unknown[]) => {
+      if (typeof args[0] === "string" && held(args[0])) await gate;
+      return query(...args);
+    };
+  return new Proxy(target, {
+    get(t, prop, receiver) {
+      if (prop === "query") return gated(t.query.bind(t));
+      if (prop === "connect") {
+        return async () => {
+          const client = await t.connect();
+          return new Proxy(client, {
+            get(c, cprop, creceiver) {
+              if (cprop === "query") return gated(c.query.bind(c));
+              return Reflect.get(c, cprop, creceiver) as unknown;
+            },
+          });
+        };
+      }
+      return Reflect.get(t, prop, receiver) as unknown;
+    },
+  });
+}
