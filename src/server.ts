@@ -284,7 +284,7 @@ export function createApp(options: AppOptions) {
   // The ship and replan routes exist only with a fleet scheduler, metrics
   // context only with metrics, the digest only with anomaly detection; without
   // its collaborator the request falls through to notFound().
-  app.locals[AUTOPILOT_LOCAL] = { state, lifecycle, events, tasks };
+  app.locals[AUTOPILOT_LOCAL] = { state, lifecycle, events, tasks, pool, clock };
   app.locals[EVENTS_LOCAL] = { events };
   app.locals[PLANNER_LOCAL] = { knobs, events, observations, scheduler };
   app.locals[OBSERVABILITY_LOCAL] = { metrics: metricsRepo, anomalies: anomalyRepo, events, clock };
@@ -292,6 +292,9 @@ export function createApp(options: AppOptions) {
   if (scheduler === null) {
     omitted.add("GET /api/automation/v1/autopilot/ships");
     omitted.add("GET /api/automation/v1/autopilot/ships/:shipSymbol");
+    omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/manual");
+    omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/autopilot");
+    omitted.add("GET /api/automation/v1/autopilot/ships/:shipSymbol/hand-control");
     omitted.add("POST /api/automation/v1/planner/replan");
   }
   if (metricsScheduler === null) omitted.add("GET /api/automation/v1/metrics/context");

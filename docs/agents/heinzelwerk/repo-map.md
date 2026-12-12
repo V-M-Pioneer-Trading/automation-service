@@ -18,20 +18,20 @@ Verified against bf87ce2 2026-10-29.
 
 ## Entry points and auth
 - Express 4, `PORT` default 3003. `src/config.ts:180`
-- Health mounted bare and under `/api/automation`; every other route only under `/api/automation/v1`. `src/controllers/health.controller.ts:19,26`, `src/controllers/autopilot.controller.ts:39`, `src/controllers/events.controller.ts:25`, `src/controllers/planner.controller.ts:46`, `src/controllers/observability.controller.ts:98`
-- Every route declares auth as first handler: reads `ignoreCredentials()`, mutations `requireScope`. All routes are tsoa routes and get theirs from `routePolicy` through `declaring()`; an undeclared one refuses startup: `src/auth.ts:51-117`, `src/server.ts:281`; `secured()` on the app is the second guard: `src/server.ts:168-171`
+- Health mounted bare and under `/api/automation`; every other route only under `/api/automation/v1`. `src/controllers/health.controller.ts:19,26`, `src/controllers/autopilot.controller.ts:55`, `src/controllers/events.controller.ts:25`, `src/controllers/planner.controller.ts:46`, `src/controllers/observability.controller.ts:98`
+- Every route declares auth as first handler: reads `ignoreCredentials()`, mutations `requireScope`. All routes are tsoa routes and get theirs from `routePolicy` through `declaring()`; an undeclared one refuses startup: `src/auth.ts:51-120`, `src/server.ts:281`; `secured()` on the app is the second guard: `src/server.ts:168-171`
 - Scopes, one literal per route: `fleet:control` `src/auth.ts:22`; `events:write` `src/auth.ts:28`; `planner:advise` `src/auth.ts:34`
-- `POST /autopilot/arm` (body `mode` live|shadow, default live), `/autopilot/pause`, `/autopilot/abort`: `fleet:control`. `src/controllers/autopilot.controller.ts:53-78`, policy `src/auth.ts:55-57`
+- `POST /autopilot/arm` (body `mode` live|shadow, default live), `/autopilot/pause`, `/autopilot/abort`: `fleet:control`. `src/controllers/autopilot.controller.ts:69-94`, policy `src/auth.ts:55-57`
 - `POST /events`: `events:write`, type must start `ai_`, `detail.actor` overwritten with verified sub. `src/controllers/events.controller.ts:34-51`
 - `PUT /planner/knobs/:name` (non-operator kind writes policy class only, else 403; triggers replan) `src/controllers/planner.controller.ts:68-100`; `POST /planner/replan` (only if scheduler, omitted at `src/server.ts:277`) `src/controllers/planner.controller.ts:114-121`: `planner:advise`
-- Identity only via `actorOf`/`kindOf`. `src/controllers/events.controller.ts:49`, `src/controllers/planner.controller.ts:83`, `src/controllers/autopilot.controller.ts:61`
-- Startup: M2M token fetched once; unknown caller exits 1. `src/server.ts:399-404`
-- Auth decision: `CLAUDE.md` "## Inbound auth (decision 21)" (CLAUDE.md:532)
+- Identity only via `actorOf`/`kindOf`. `src/controllers/events.controller.ts:49`, `src/controllers/planner.controller.ts:83`, `src/controllers/autopilot.controller.ts:77`
+- Startup: M2M token fetched once; unknown caller exits 1. `src/server.ts:402-407`
+- Auth decision: `CLAUDE.md` "## Inbound auth (decision 21)" (CLAUDE.md:561)
 
 ## Unauthenticated routes
 - `GET /health`, `GET /api/automation/health`. `src/controllers/health.controller.ts:19,26`
-- Under `/api/automation/v1`: `GET /autopilot/status` :44, `/autopilot/events` :82, `/autopilot/ships` :89 (all tasks, `{tasks}` ordered by ship symbol), `/autopilot/ships/:shipSymbol` :96 (all `src/controllers/autopilot.controller.ts`; both ships reads only with a scheduler, omitted at `src/server.ts:293-294`); `/planner/knobs` :56, `/planner/model` :108 (both `src/controllers/planner.controller.ts`); `/metrics/context` :103 (only with metrics), `/anomalies/digest` :119 (only with anomaly detection) (both `src/controllers/observability.controller.ts`, omitted at `src/server.ts:279-280`)
-- Prod boot wires mining, metrics, anomaly: all live. `src/server.ts:405-423`
+- Under `/api/automation/v1`: `GET /autopilot/status` :60, `/autopilot/events` :98, `/autopilot/ships` :105 (all tasks, `{tasks}` ordered by ship symbol), `/autopilot/ships/:shipSymbol` :112, `/autopilot/ships/:shipSymbol/hand-control` :151 (meta#191; all `src/controllers/autopilot.controller.ts`; the ships reads, the hand-control read and take/back only with a scheduler, omitted at `src/server.ts:293-297`); `/planner/knobs` :56, `/planner/model` :108 (both `src/controllers/planner.controller.ts`); `/metrics/context` :103 (only with metrics), `/anomalies/digest` :119 (only with anomaly detection) (both `src/controllers/observability.controller.ts`, omitted at `src/server.ts:279-280`)
+- Prod boot wires mining, metrics, anomaly: all live. `src/server.ts:408-426`
 - Unknown paths: JSON 404 via `notFound()`. `src/server.ts:287-291`
 - Public through CloudFront `/api/automation/v1/*` and `/api/automation/health`. `mradomsky/infrastructure projects/spacetraders/main.tf`, lines 147-148 (verified 2026-10-29 @ 9fae0a1: `gh api repos/mradomsky/infrastructure/contents/projects/spacetraders/main.tf` → lines 147-148 are those two paths)
 
@@ -58,9 +58,9 @@ Verified against bf87ce2 2026-10-29.
 
 ## Persistence
 - pg Pool. `src/db.ts:5-7`
-- No migration files: `migrate()` is idempotent `CREATE TABLE IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS`, runs every boot before listen. `src/db.ts:9-10`, `src/server.ts:390`
-- Tables: `event_log` `src/db.ts:12`, `ship_task` :34, `autopilot_state` :85, `knob` :98, `metrics_rollup` :116, `anomaly` :135, `market_intel` :157, `mining_observation` :167, `travel_observation` :196, `contract` :214, `maintenance_progress` :238
-- Knob definitions synced on boot, clamps logged `knob_clamped`. `src/db.ts:110`, `src/server.ts:394`
+- No migration files: `migrate()` is idempotent `CREATE TABLE IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS`, runs every boot before listen. `src/db.ts:9-10`, `src/server.ts:393`
+- Tables: `event_log` `src/db.ts:12`, `ship_task` :34, `autopilot_state` :89, `knob` :102, `metrics_rollup` :120, `anomaly` :139, `market_intel` :161, `mining_observation` :171, `travel_observation` :200, `contract` :218, `maintenance_progress` :242
+- Knob definitions synced on boot, clamps logged `knob_clamped`. `src/db.ts:114`, `src/server.ts:397`
 
 ## Build, test, run
 - Scripts: build=codegen+tsc, start, dev, codegen, typecheck=codegen+`tsc --noEmit`, openapi, prelint/pretest=codegen, test=jest, lint=`eslint . --max-warnings 0`, replay. `package.json:9-21`
@@ -82,18 +82,18 @@ Verified against bf87ce2 2026-10-29.
 
 ## Patterns
 - `createApp` takes an options object; scheduler deps object; background work on `IntervalLoop`. `CLAUDE.md` "## Conventions" (CLAUDE.md:675)
-- New task kind checklist. `CLAUDE.md:683-692`
+- New task kind checklist. `CLAUDE.md:714-723`
 - New table goes into `STATE_TABLES`. `src/testSupport/resetDatabase.ts:16`
-- New route: a tsoa controller method with `@Extension("x-auth", …)`, a `routePolicy` entry, then `npm run openapi`; read query and body as `unknown` (a typed binding answers tsoa's own 400); tsoa passes rejections to `next`. `CLAUDE.md:552`, `src/auth.ts:51-68`
-- Tests force ticks via `app.locals.force*Tick`, never sleep. `src/server.ts:343-366`, `CLAUDE.md` "## Testing" (:621)
+- New route: a tsoa controller method with `@Extension("x-auth", …)`, a `routePolicy` entry, then `npm run openapi`; read query and body as `unknown` (a typed binding answers tsoa's own 400); tsoa passes rejections to `next`. `CLAUDE.md:581`, `src/auth.ts:51-71`
+- Tests force ticks via `app.locals.force*Tick`, never sleep. `src/server.ts:346-369`, `CLAUDE.md` "## Testing" (:652)
 
 ## Traps
 - After every deploy nothing spends until the operator re-arms live. `src/autopilotLifecycle.ts:85-94`
-- Stub 500 means unavailable (long retry patience); use 400 `{error:{message}}` for refusals. `CLAUDE.md:669-673`
-- Metrics and anomaly loops are not stopped by abort; tests call `stopBackgroundSchedulers`. `src/server.ts:332-341`
-- Operator `public_metadata`: add `events:write planner:advise`, do not replace. `CLAUDE.md:547`
+- Stub 500 means unavailable (long retry patience); use 400 `{error:{message}}` for refusals. `CLAUDE.md:700-704`
+- Metrics and anomaly loops are not stopped by abort; tests call `stopBackgroundSchedulers`. `src/server.ts:335-344`
+- Operator `public_metadata`: add `events:write planner:advise`, do not replace. `CLAUDE.md:576`
 - Webhook URL holds the bot token: never log it or `String(err)`. `src/webhookDelivery.ts:284-286`
-- Shutdown budget 8s; order lifecycle, schedulers, server, pool last. `src/server.ts:51`, `CLAUDE.md:266-277`
+- Shutdown budget 8s; order lifecycle, schedulers, server, pool last. `src/server.ts:51`, `CLAUDE.md:268-279`
 
 ## Reference docs
 - `./README.md` "Knobs": read when tuning a knob or changing a default or bound (defaults live in src/knobs.ts).

@@ -38,6 +38,7 @@ const task = (overrides: Partial<ShipTask> = {}): ShipTask => ({
   cycleTravelDistance: 0,
   cycleUnitsExtracted: 0,
   updatedAt: NOW,
+  manual: false,
   ...overrides,
 });
 
@@ -257,6 +258,7 @@ describe("how each task kind starts", () => {
     cycleTravelDistance: 0,
     cycleUnitsExtracted: 0,
     updatedAt: finished.updatedAt,
+    manual: finished.manual,
     ...overrides,
   });
 

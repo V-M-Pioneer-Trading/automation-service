@@ -56,6 +56,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `shipTaskRepo.ts`, `contractRepo.ts`, `marketIntelRepo.ts` | Row ↔ object repos. Repos taking `Pool \| PoolClient` can join a transaction | clock |
 | `autopilotState.ts` | In-memory status/mode, read synchronously by every tick. Changed only through `AutopilotLifecycle` | nothing |
 | `autopilotLifecycle.ts` | `AutopilotLifecycle`: every arm/pause/abort and the boot restore, serialized and persisted; `AutopilotStateRepo` (owns `autopilot_state`); the pure restart rule `restoredAfterRestart` | autopilotState, eventLog, anomaly (repo), transaction |
+| `handControl.ts` | `handControlVerdict`: the one copy of the hand-control rule (meta#191). `GET .../autopilot/ships/:s/hand-control` answers it; fleet-service and agent-service refuse an operator's hand action by that answer instead of restating the rule. Pure | autopilotState (types only) |
 | `shutdown.ts` | `shutdownGracefully` (the four steps, in order, under a deadline) and `installShutdownHandlers` (SIGTERM/SIGINT → exit code) | nothing |
 | `auth.ts` | `SCOPE_FLEET_CONTROL`, `SCOPE_EVENTS_WRITE`, `SCOPE_PLANNER_ADVISE`: the three scopes this service declares, one literal per route (decisions 20, 22). No verification: auth-service does that (decision 21) | nothing |
 | `config.ts` | `configFromEnv()`; every numeric env var validated positive; `ANOMALY_WEBHOOK_FORMAT` validated against `WEBHOOK_FORMATS`, `ANOMALY_TELEGRAM_CHAT_ID` required iff `telegram`, a `telegram` URL shape-checked (errors never quote it); `loadIntrospectionConfig()` for the center | fs, clerk-client, webhookDelivery (format list) |
@@ -579,7 +580,7 @@ any `detail.actor` in the body.
   JSON 404 is `notFound()`, last before the error handler.
 - **tsoa routes are declared from a table.** Every route of the service is in `src/controllers/` and is registered through `declaring()` in `auth.ts`, which gives each the declaration its `routePolicy` entry
   names (`"ignore"` or one of the three scope constants). A tsoa route with no entry, an unknown tier or `"ignore"` on a
-  mutation refuses startup. `GET .../autopilot/ships` and `GET .../autopilot/ships/:shipSymbol` are registered only with a fleet scheduler, as is `POST .../planner/replan`; `GET .../metrics/context` only with metrics, `GET .../anomalies/digest` only with anomaly detection (`omit` in `createApp`; the policy entry is still required).
+  mutation refuses startup. `GET .../autopilot/ships`, `GET .../autopilot/ships/:shipSymbol`, its `/hand-control` read and the `POST .../ships/:shipSymbol/manual|autopilot` pair are registered only with a fleet scheduler, as is `POST .../planner/replan`; `GET .../metrics/context` only with metrics, `GET .../anomalies/digest` only with anomaly detection (`omit` in `createApp`; the policy entry is still required).
   Every controller route also states its requirement in `openapi.json` (`x-auth`: `public` or the scope), and a test
   holds the two sources equal. `npm run openapi` derives each operation's `security` (`[{clerk:[scope]}]`, none for a public read) from its `x-auth` and takes the `clerk` http-bearer scheme from `tsoa.json`; never use tsoa's `@Security`, which switches on a generated authentication hook (a second auth path, and a process crash without a module). Method names are the operationIds and must stay unique across controllers. Generated code (`src/generated/`, gitignored) is built by `npm run codegen`, which
   `lint`, `test`, `typecheck` and `build` run first. Controllers read body and query themselves (bodies are documented through `tsoa.json`'s spec merge; query parameters are declared `@Query() x?: unknown`): tsoa's typed binding
@@ -587,7 +588,7 @@ any `detail.actor` in the body.
 - **Messages are the package's** (`MESSAGES`): `401` `a bearer token is
   required` / `invalid or expired session`, `403` generic without the scope
   name, `503` `the authentication service could not process this request`.
-  The one `403` of our own is `KnobClassForbiddenError`, which is a refusal
+  Take and back (`POST .../ships/:s/manual|autopilot`, meta#191) answer a `403` of their own to any kind but `operator`: this service's machine token holds `fleet:control` too. The other `403` of our own is `KnobClassForbiddenError`, which is a refusal
   after a valid credential, not the contract's scope `403`.
 - **The pin is a release tarball URL** in `package.json`, integrity-hashed in
   the lockfile; it is 2.0.1, and never below 1.1.3: 1.1.2 was the first to read two `Authorization`
@@ -606,7 +607,9 @@ any `detail.actor` in the body.
   for `DOUBLE PRECISION`; the row mappers `Number(...)` everything to be safe.
 - `ship_task.updated_at` is stamped by every `save()` and is what `ship_idle`
   measures from (together with `waiting_until`). `recordFailure()` deliberately
-  does not stamp it — see the invariant above.
+  does not stamp it — see the invariant above. `ship_task.manual` (meta#191) is
+  written only by the take/back routes (`takeManualControl`, `returnToAutopilot`);
+  `save()` and `recordFailure()` never list it, and back stamps `updated_at`.
 
 ## Upstream services and SpaceTraders facts
 

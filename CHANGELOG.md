@@ -7,6 +7,18 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Per-ship manual control: the flag, take/back, the hand-control read (meta#191)
+
+`ship_task.manual` (additive boot migration, default `false`) marks a ship the operator flies by hand. It is written only by
+`POST /autopilot/ships/:s/manual` (take) and `POST /autopilot/ships/:s/autopilot` (back), each writing the flag and its event in one
+transaction; `save()` and `recordFailure()` never list the column, so no tick can clear it. Both need `fleet:control` and, on top,
+`kind: "operator"`, because this service's own machine token holds `fleet:control` too. Take upserts a row for any ship, since live
+mode locks every ship to hand actions. Back stamps `updated_at`, which `ship_idle` measures from. The event names
+(`ship_manual_control_taken` / `_returned`) avoid the `mining_`/`contract_`/`scout_` prefixes, which the task-progress predicate in
+`fleetEvents.ts` counts. `GET /autopilot/ships/:s/hand-control` is the one copy of the rule (`handControl.ts`) fleet-service and
+agent-service refuse an operator's hand action by, two services that would otherwise each restate it. Both ship reads now carry `manual`.
+What the scheduler does with the flag (skip, drop the task, release a contract) is the follow-up PR of the same ticket.
+
 ## All ships' tasks in one read (meta#217)
 
 `GET /autopilot/ships` answers `{ tasks }`: every `ship_task` row, ordered by ship symbol (heap order moves with each tick's UPDATE, and an

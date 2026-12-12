@@ -632,6 +632,10 @@
             "type": "string",
             "format": "date-time",
             "description": "Last time this task's row changed — drives the ship-idle anomaly check."
+          },
+          "manual": {
+            "type": "boolean",
+            "description": "The operator has taken manual control of this ship (meta#191). Written\nonly by `takeManualControl`/`returnToAutopilot`: `save()` and\n`recordFailure()` never list the column, so no tick can clear it."
           }
         },
         "required": [
@@ -652,7 +656,8 @@
           "cycleRevenue",
           "cycleTravelDistance",
           "cycleUnitsExtracted",
-          "updatedAt"
+          "updatedAt",
+          "manual"
         ],
         "type": "object",
         "additionalProperties": true
@@ -680,6 +685,46 @@
         },
         "required": [
           "task"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "HandControlAnswer": {
+        "description": "Whether an operator may act on a ship by hand now (meta#191), and the state that decided it.",
+        "properties": {
+          "shipSymbol": {
+            "type": "string"
+          },
+          "allowed": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true,
+            "description": "Null when allowed; else why not, in words fit to show the operator."
+          },
+          "manual": {
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AutopilotStatus"
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AutopilotMode"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "required": [
+          "shipSymbol",
+          "allowed",
+          "reason",
+          "manual",
+          "status",
+          "mode"
         ],
         "type": "object",
         "additionalProperties": true
@@ -1127,6 +1172,167 @@
           }
         },
         "description": "The task a ship is on. Served only when the service has a fleet scheduler (mining configured).",
+        "tags": [
+          "autopilot"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "shipSymbol",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-auth": "public"
+      }
+    },
+    "/api/automation/v1/autopilot/ships/{shipSymbol}/manual": {
+      "post": {
+        "operationId": "TakeManualControl",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShipTaskAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "shipSymbol is not a ship symbol",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "only an operator may take or return a ship",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "Takes manual control of a ship (meta#191): the autopilot leaves it alone from its next tick. Operator only: the\nservice's own machine token also holds `fleet:control`. Any ship may be taken, row or not, because live mode locks\nevery ship to hand actions. Taking a ship already manual changes nothing and logs nothing.",
+        "tags": [
+          "autopilot"
+        ],
+        "security": [
+          {
+            "clerk": [
+              "fleet:control"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "shipSymbol",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-auth": "fleet:control"
+      }
+    },
+    "/api/automation/v1/autopilot/ships/{shipSymbol}/autopilot": {
+      "post": {
+        "operationId": "ReturnToAutopilot",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShipTaskAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "shipSymbol is not a ship symbol",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "only an operator may take or return a ship",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no task for this ship yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "Hands a manual ship back to the autopilot; it is idle until the next assignment. Operator only, like take. A ship that is not manual is a no-op.",
+        "tags": [
+          "autopilot"
+        ],
+        "security": [
+          {
+            "clerk": [
+              "fleet:control"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "shipSymbol",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-auth": "fleet:control"
+      }
+    },
+    "/api/automation/v1/autopilot/ships/{shipSymbol}/hand-control": {
+      "get": {
+        "operationId": "HandControl",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandControlAnswer"
+                }
+              }
+            }
+          }
+        },
+        "description": "May an operator act on this ship by hand right now? fleet-service and agent-service ask before every gated hand\naction, so the rule lives only here (`handControlVerdict`). Waits for the restore like `status`; never creates a\nrow (no row reads as not manual) and calls no upstream service.",
         "tags": [
           "autopilot"
         ],
