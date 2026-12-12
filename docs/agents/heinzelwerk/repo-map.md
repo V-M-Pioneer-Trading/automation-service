@@ -54,7 +54,7 @@ Verified against bf87ce2 2026-10-29.
 - Calls auth-service: introspection `src/config.ts:194-197`; M2M token `src/config.ts:56-62,90`
 - Called by command-interface `../command-interface/src/api/automationService.ts:14`; ai-service `../ai-service/src/automationServiceClient.ts:83-122` (out of scope)
 - auth-service registers it as M2M caller with `fleet:control`. `../auth-service/src/config.ts:33`
-- Shared packages by release tarball: clerk-client 2.0.1 `package.json:19`; eslint-config 1.1.0 `package.json:31`
+- Shared packages by release tarball: clerk-client 2.0.1 `package.json:19`; eslint-config 1.2.0 `package.json:36`
 
 ## Persistence
 - pg Pool. `src/db.ts:5-7`
