@@ -278,7 +278,8 @@ describe("manual control routes", () => {
           return original.call(this);
         });
         try {
-          const taking = take(a, "MINING-1");
+          // supertest sends only once the request is awaited or then()ed: start it now.
+          const taking = take(a, "MINING-1").then((res) => res);
           await written;
 
           // A second operator returns the ship while the tick is still held.
