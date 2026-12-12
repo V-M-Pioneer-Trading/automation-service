@@ -290,6 +290,45 @@ describe("manual ships and the scheduler (meta#191)", () => {
       expect(await tasks().get(SHIP)).toMatchObject({ manual: true, failureCount: 2, unrelatedFailureCount: 1 });
     });
 
+    it("dropManualTask leaves a ship that is not manual alone, task and contract included", async () => {
+      await contracts().record(contract());
+      await seed(contractTaskAt("CONTRACT_DELIVER", 10));
+
+      expect(await withTransaction(pool, (client) => dropManualTask(client, clock, SHIP))).toBe(false);
+      // Back on a ship the operator never took: answers, drops nothing.
+      expect(await back()).toMatchObject({ changed: false });
+
+      expect(await tasks().get(SHIP)).toMatchObject({ manual: false, contractId: "C-1", phase: "CONTRACT_DELIVER", unitsDelivered: 10 });
+      expect(await contracts().get("C-1")).toMatchObject({ status: "assigned", unitsRequired: 30 });
+      expect(await eventsOf("manual_task_dropped")).toHaveLength(0);
+    });
+
+    it("dropManualTask on a manual row already idle is a no-op: no release, no subtraction, no event", async () => {
+      await contracts().record(contract({ status: "accepted", unitsRequired: 20 }));
+      await seed({ manual: false });
+      await tasks().takeManualControl(SHIP);
+
+      expect(await withTransaction(pool, (client) => dropManualTask(client, clock, SHIP))).toBe(false);
+      expect(await contracts().get("C-1")).toMatchObject({ status: "accepted", unitsRequired: 20 });
+      expect(await eventsOf("manual_task_dropped")).toHaveLength(0);
+    });
+
+    it("the tick's drop, then back's drop on the same row: the delivered units are subtracted once", async () => {
+      state.arm("live");
+      const s = build();
+      await contracts().record(contract());
+      await seed(contractTaskAt("CONTRACT_DELIVER", 10));
+      await tasks().takeManualControl(SHIP);
+
+      await s.forceTick();
+      expect(await back()).toMatchObject({ changed: true });
+
+      expect(calls).toEqual([]);
+      expect(await contracts().get("C-1")).toMatchObject({ status: "accepted", unitsRequired: 20 });
+      expect(await eventsOf("manual_task_dropped")).toHaveLength(1);
+      expect(await tasks().get(SHIP)).toMatchObject({ manual: false, contractId: null, unitsDelivered: 0 });
+    });
+
     it("TASK_EVENT_PREDICATE counts none of the new event names as task progress", async () => {
       const { rows } = await pool.query<{ type: string; counted: boolean }>(
         `SELECT type, ${TASK_EVENT_PREDICATE} AS counted

@@ -177,8 +177,11 @@ export const startContractTask = (task: ShipTask, contract: ContractRecord): Shi
   // record can still say units are owed that the game has already received.
   // The game then refuses the over-delivery; CONTRACT_DELIVER holds cargo, so
   // the task retries instead of abandoning, and `consecutive_failures` pages
-  // the operator. Upgrade by re-reading the contract's deliverable from the
-  // game when a released contract is assigned again.
+  // the operator. A contract the operator fulfils by hand is not seen either:
+  // re-offered owing 0, it pins the next ship at CONTRACT_FULFILL, retrying,
+  // until `consecutive_failures` pages. Upgrade by re-reading the contract's
+  // deliverable and status from the game when a released contract is
+  // assigned again (meta#279).
   phase: contract.unitsRequired <= 0 ? "CONTRACT_FULFILL" : "CONTRACT_TRAVEL_TO_MARKET",
   tradeSymbol: contract.tradeSymbol,
   marketWaypoint: contract.procurementMarket,
