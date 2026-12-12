@@ -17,7 +17,18 @@ mode locks every ship to hand actions. Back stamps `updated_at`, which `ship_idl
 (`ship_manual_control_taken` / `_returned`) avoid the `mining_`/`contract_`/`scout_` prefixes, which the task-progress predicate in
 `fleetEvents.ts` counts. `GET /autopilot/ships/:s/hand-control` is the one copy of the rule (`handControl.ts`) fleet-service and
 agent-service refuse an operator's hand action by, two services that would otherwise each restate it. Both ship reads now carry `manual`.
-What the scheduler does with the flag (skip, drop the task, release a contract) is the follow-up PR of the same ticket.
+
+The scheduler skips a manual ship before anything else in the tick (no `getShip`, planner, shadow log, replan or dispatch); `listIdle`
+and the leftover-row warning leave manual rows out; `assignTarget` re-reads the flag after the planner's await
+(`planner_discarded_manual_ship`). In live mode the first tick after a take drops the task the ship still holds (`dropManualTask`,
+`manual_task_dropped`), and back does the same before it clears the flag, so a task left from a take while no live tick ran is never
+resumed. The drop is one transaction on the row `FOR UPDATE`, so the tick and a racing back drop once. A claimed contract goes back to
+`accepted` with `units_required` reduced by what the task delivered (the row stores what is still owed, and the next task counts from 0);
+one owing nothing starts its next task at `CONTRACT_FULFILL`. Deliveries the operator makes by hand are not seen (a `shortcut:` in
+`contractTask.ts`). Take answers only once `FleetScheduler.settled()` resolves, so the tick in flight when the flag lands finishes its
+one action and nothing more is dispatched. Back waits for it too, before its drop, so that tick's result is what gets dropped and the
+contract is released once, by what was really delivered. `ship_idle` and `consecutive_failures` skip a manual ship; earnings and `error_rate` are
+unchanged.
 
 ## All ships' tasks in one read (meta#217)
 

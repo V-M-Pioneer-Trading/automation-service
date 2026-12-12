@@ -12,6 +12,7 @@ import { UNRELATED_FAILURE_KINDS, UpstreamCallError } from "./gameClients";
 import { REPEATED_DENIED_EVENT } from "./fleetEvents";
 import { IntervalLoop } from "./intervalLoop";
 import type { KnobRepo } from "./knobs";
+import { dropManualTask } from "./manualTaskDrop";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import { advanceMiningTask, miningCargoAtStake, startMiningTask } from "./miningTask";
 import type { ObservationRepo } from "./observations";
@@ -251,6 +252,18 @@ export class FleetScheduler {
   }
 
   /**
+   * Resolves once no tick is in flight, without starting one. The take route
+   * awaits it after writing the flag (meta#191): the tick that read the ship
+   * before the flag landed finishes its one action, as with pause, and every
+   * later tick sees the flag, so once take answers nothing more is dispatched. Back awaits it
+   * before its drop, so the drop sees that tick's result rather than being
+   * overwritten by it.
+   */
+  settled(): Promise<void> {
+    return this.loop.settled();
+  }
+
+  /**
    * Requests a fleet replan (meta#13): a knob change, a newly-recorded anomaly,
    * or the manual /planner/replan endpoint. Acted on once
    * replan.debounceSeconds has elapsed since the last replan of any kind.
@@ -292,6 +305,20 @@ export class FleetScheduler {
       return;
     }
     this.standbyLogged = false;
+
+    // A manual ship (meta#191) is the operator's: read-only lookup (never
+    // getOrCreate), then no getShip, no planner, no shadow log, no dispatch.
+    // In live mode a task it still holds is dropped and its contract released;
+    // shadow leaves the row alone (it never writes ship_task). While the only
+    // ship this service dispatches is manual, replans and contract discovery
+    // do not run either: both exist to put that ship to work.
+    const current = await tasks.get(shipSymbol);
+    if (current?.manual === true) {
+      if (state.getMode() === "live" && !isIdle(current)) {
+        await withTransaction(this.deps.pool, (client) => dropManualTask(client, this.deps.clock, shipSymbol));
+      }
+      return;
+    }
 
     // Shadow mode (meta#21): run the planner's scoring cycle and log every
     // decision, but never touch ship_task or dispatch a ship action. Nothing is
@@ -521,6 +548,12 @@ export class FleetScheduler {
         status: state.getStatus(),
         mode: state.getMode(),
       });
+      return;
+    }
+    // Taken by hand while the planner was deciding (meta#191). The take route
+    // waits for this tick, so this check is what keeps it from assigning.
+    if ((await tasks.get(task.shipSymbol))?.manual === true) {
+      await events.append("planner_discarded_manual_ship", { shipSymbol: task.shipSymbol });
       return;
     }
 

@@ -62,6 +62,23 @@ export class ContractRepo {
     await this.pool.query(`UPDATE contract SET status = $2 WHERE contract_id = $1`, [contractId, status]);
   }
 
+  /**
+   * Hands an assigned contract back to the pool when its ship is taken by hand
+   * (meta#191): `accepted` again, so another assignment can take it, and owing
+   * `unitsDelivered` fewer units. `units_required` is what was still owed at
+   * discovery (contractDiscovery.ts), and the next task starts its own
+   * `unitsDelivered` at 0, so without this it would buy and deliver again what
+   * the dropped task already delivered. Only an `assigned` row is touched: a
+   * fulfilled contract stays fulfilled.
+   */
+  async release(contractId: string, unitsDelivered: number): Promise<void> {
+    await this.pool.query(
+      `UPDATE contract SET status = 'accepted', units_required = GREATEST(units_required - $2, 0)
+       WHERE contract_id = $1 AND status = 'assigned'`,
+      [contractId, unitsDelivered]
+    );
+  }
+
   /** Accepted contracts not yet assigned to a ship — candidates for the planner's scoring. */
   async listAccepted(): Promise<ContractRecord[]> {
     const { rows } = await this.pool.query<ContractRow>(`SELECT * FROM contract WHERE status = 'accepted' ORDER BY contract_id`);

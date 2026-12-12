@@ -12,25 +12,25 @@ Verified against bf87ce2 2026-10-29.
 - `src/scheduler.ts` (fleet tick), `src/planner.ts`, `src/scoring.ts` (pure), `src/routeCost.ts` (pure), `src/contractDiscovery.ts`
 - FSMs: `src/taskFsm.ts` (shared), `src/miningTask.ts`, `src/contractTask.ts`, `src/scoutTask.ts`
 - State: `src/autopilotState.ts` (in-memory), `src/autopilotLifecycle.ts` (arm/pause/abort + restore), `src/dispatchLock.ts`
-- Loops on `IntervalLoop` (`src/intervalLoop.ts`): `FleetScheduler` `src/scheduler.ts:144`, `AnomalyScheduler` `src/anomalyScheduler.ts:119`, `MetricsScheduler` `src/metricsScheduler.ts:18`
+- Loops on `IntervalLoop` (`src/intervalLoop.ts`): `FleetScheduler` `src/scheduler.ts:145`, `AnomalyScheduler` `src/anomalyScheduler.ts:119`, `MetricsScheduler` `src/metricsScheduler.ts:18`
 - Test support: `src/testSupport/` (`resetDatabase.ts`, `fakeClock.ts`, `fakeGameClients.ts`)
 - CLI: `npm run replay` re-scores logged decisions, `src/replay.ts`, `package.json:20`
 
 ## Entry points and auth
 - Express 4, `PORT` default 3003. `src/config.ts:180`
-- Health mounted bare and under `/api/automation`; every other route only under `/api/automation/v1`. `src/controllers/health.controller.ts:19,26`, `src/controllers/autopilot.controller.ts:55`, `src/controllers/events.controller.ts:25`, `src/controllers/planner.controller.ts:46`, `src/controllers/observability.controller.ts:98`
+- Health mounted bare and under `/api/automation`; every other route only under `/api/automation/v1`. `src/controllers/health.controller.ts:19,26`, `src/controllers/autopilot.controller.ts:56`, `src/controllers/events.controller.ts:25`, `src/controllers/planner.controller.ts:46`, `src/controllers/observability.controller.ts:98`
 - Every route declares auth as first handler: reads `ignoreCredentials()`, mutations `requireScope`. All routes are tsoa routes and get theirs from `routePolicy` through `declaring()`; an undeclared one refuses startup: `src/auth.ts:51-120`, `src/server.ts:281`; `secured()` on the app is the second guard: `src/server.ts:168-171`
 - Scopes, one literal per route: `fleet:control` `src/auth.ts:22`; `events:write` `src/auth.ts:28`; `planner:advise` `src/auth.ts:34`
-- `POST /autopilot/arm` (body `mode` live|shadow, default live), `/autopilot/pause`, `/autopilot/abort`: `fleet:control`. `src/controllers/autopilot.controller.ts:69-94`, policy `src/auth.ts:55-57`
+- `POST /autopilot/arm` (body `mode` live|shadow, default live), `/autopilot/pause`, `/autopilot/abort`: `fleet:control`. `src/controllers/autopilot.controller.ts:70-95`, policy `src/auth.ts:55-57`
 - `POST /events`: `events:write`, type must start `ai_`, `detail.actor` overwritten with verified sub. `src/controllers/events.controller.ts:34-51`
 - `PUT /planner/knobs/:name` (non-operator kind writes policy class only, else 403; triggers replan) `src/controllers/planner.controller.ts:68-100`; `POST /planner/replan` (only if scheduler, omitted at `src/server.ts:277`) `src/controllers/planner.controller.ts:114-121`: `planner:advise`
-- Identity only via `actorOf`/`kindOf`. `src/controllers/events.controller.ts:49`, `src/controllers/planner.controller.ts:83`, `src/controllers/autopilot.controller.ts:77`
+- Identity only via `actorOf`/`kindOf`. `src/controllers/events.controller.ts:49`, `src/controllers/planner.controller.ts:83`, `src/controllers/autopilot.controller.ts:78`
 - Startup: M2M token fetched once; unknown caller exits 1. `src/server.ts:402-407`
-- Auth decision: `CLAUDE.md` "## Inbound auth (decision 21)" (CLAUDE.md:561)
+- Auth decision: `CLAUDE.md` "## Inbound auth (decision 21)" (CLAUDE.md:578)
 
 ## Unauthenticated routes
 - `GET /health`, `GET /api/automation/health`. `src/controllers/health.controller.ts:19,26`
-- Under `/api/automation/v1`: `GET /autopilot/status` :60, `/autopilot/events` :98, `/autopilot/ships` :105 (all tasks, `{tasks}` ordered by ship symbol), `/autopilot/ships/:shipSymbol` :112, `/autopilot/ships/:shipSymbol/hand-control` :151 (meta#191; all `src/controllers/autopilot.controller.ts`; the ships reads, the hand-control read and take/back only with a scheduler, omitted at `src/server.ts:293-297`); `/planner/knobs` :56, `/planner/model` :108 (both `src/controllers/planner.controller.ts`); `/metrics/context` :103 (only with metrics), `/anomalies/digest` :119 (only with anomaly detection) (both `src/controllers/observability.controller.ts`, omitted at `src/server.ts:279-280`)
+- Under `/api/automation/v1`: `GET /autopilot/status` :61, `/autopilot/events` :99, `/autopilot/ships` :106 (all tasks, `{tasks}` ordered by ship symbol), `/autopilot/ships/:shipSymbol` :113, `/autopilot/ships/:shipSymbol/hand-control` :152 (meta#191; all `src/controllers/autopilot.controller.ts`; the ships reads, the hand-control read and take/back only with a scheduler, omitted at `src/server.ts:293-297`); `/planner/knobs` :56, `/planner/model` :108 (both `src/controllers/planner.controller.ts`); `/metrics/context` :103 (only with metrics), `/anomalies/digest` :119 (only with anomaly detection) (both `src/controllers/observability.controller.ts`, omitted at `src/server.ts:279-280`)
 - Prod boot wires mining, metrics, anomaly: all live. `src/server.ts:408-426`
 - Unknown paths: JSON 404 via `notFound()`. `src/server.ts:287-291`
 - Public through CloudFront `/api/automation/v1/*` and `/api/automation/health`. `mradomsky/infrastructure projects/spacetraders/main.tf`, lines 147-148 (verified 2026-10-29 @ 9fae0a1: `gh api repos/mradomsky/infrastructure/contents/projects/spacetraders/main.tf` → lines 147-148 are those two paths)
@@ -41,11 +41,11 @@ Verified against bf87ce2 2026-10-29.
 - purchase (agent-service) `src/gameClients.ts:422`, called `src/contractTask.ts:95`
 - refuel (fleet-service) `src/gameClients.ts:419`, called `src/taskFsm.ts:186` via `refuelIfNeeded` (mining, contract `src/contractTask.ts:80`, scout `src/scoutTask.ts:35`)
 - acceptContract `src/gameClients.ts:373` called `src/contractDiscovery.ts:62`; deliverContract `src/gameClients.ts:428` called `src/contractTask.ts:121`; fulfillContract `src/gameClients.ts:379` called `src/contractTask.ts:140`; navigate (fuel) `src/gameClients.ts:396` called `src/taskFsm.ts:139`
-- Fleet tick runs only when armed or paused. `src/scheduler.ts:283`
-- Shadow scores and logs, never dispatches. `src/scheduler.ts:302-305`
-- Paused starts nothing new. `src/scheduler.ts:324`
+- Fleet tick runs only when armed or paused. `src/scheduler.ts:296`
+- Shadow scores and logs, never dispatches. `src/scheduler.ts:328-331`
+- Paused starts nothing new. `src/scheduler.ts:351`
 - Guard: knob `credit.reserveFloor` `src/knobs.ts:166`, checked at target choice `src/planner.ts:235,276,333`, `src/scoring.ts:126`
-- Guard: advisory lock, one process drives a ship `src/dispatchLock.ts:4`, `src/scheduler.ts:138`
+- Guard: advisory lock, one process drives a ship `src/dispatchLock.ts:4`, `src/scheduler.ts:139`
 - Guard: restart restores live as shadow. `src/autopilotLifecycle.ts:85-94`
 - External webhook: anomaly POST (generic JSON or Telegram `sendMessage`, bot token in URL path). `src/webhookDelivery.ts:51,348`; env validated `src/config.ts:151-172`
 
@@ -81,19 +81,19 @@ Verified against bf87ce2 2026-10-29.
 - No audit step in CI. `.github/workflows/container.yml:45-90`
 
 ## Patterns
-- `createApp` takes an options object; scheduler deps object; background work on `IntervalLoop`. `CLAUDE.md` "## Conventions" (CLAUDE.md:675)
-- New task kind checklist. `CLAUDE.md:714-723`
+- `createApp` takes an options object; scheduler deps object; background work on `IntervalLoop`. `CLAUDE.md` "## Conventions" (CLAUDE.md:723)
+- New task kind checklist. `CLAUDE.md:731-740`
 - New table goes into `STATE_TABLES`. `src/testSupport/resetDatabase.ts:16`
-- New route: a tsoa controller method with `@Extension("x-auth", …)`, a `routePolicy` entry, then `npm run openapi`; read query and body as `unknown` (a typed binding answers tsoa's own 400); tsoa passes rejections to `next`. `CLAUDE.md:581`, `src/auth.ts:51-71`
-- Tests force ticks via `app.locals.force*Tick`, never sleep. `src/server.ts:346-369`, `CLAUDE.md` "## Testing" (:652)
+- New route: a tsoa controller method with `@Extension("x-auth", …)`, a `routePolicy` entry, then `npm run openapi`; read query and body as `unknown` (a typed binding answers tsoa's own 400); tsoa passes rejections to `next`. `CLAUDE.md:598`, `src/auth.ts:51-71`
+- Tests force ticks via `app.locals.force*Tick`, never sleep. `src/server.ts:346-369`, `CLAUDE.md` "## Testing" (:666)
 
 ## Traps
 - After every deploy nothing spends until the operator re-arms live. `src/autopilotLifecycle.ts:85-94`
-- Stub 500 means unavailable (long retry patience); use 400 `{error:{message}}` for refusals. `CLAUDE.md:700-704`
+- Stub 500 means unavailable (long retry patience); use 400 `{error:{message}}` for refusals. `CLAUDE.md:717-721`
 - Metrics and anomaly loops are not stopped by abort; tests call `stopBackgroundSchedulers`. `src/server.ts:335-344`
-- Operator `public_metadata`: add `events:write planner:advise`, do not replace. `CLAUDE.md:576`
+- Operator `public_metadata`: add `events:write planner:advise`, do not replace. `CLAUDE.md:593`
 - Webhook URL holds the bot token: never log it or `String(err)`. `src/webhookDelivery.ts:284-286`
-- Shutdown budget 8s; order lifecycle, schedulers, server, pool last. `src/server.ts:51`, `CLAUDE.md:268-279`
+- Shutdown budget 8s; order lifecycle, schedulers, server, pool last. `src/server.ts:51`, `CLAUDE.md:282-293`
 
 ## Reference docs
 - `./README.md` "Knobs": read when tuning a knob or changing a default or bound (defaults live in src/knobs.ts).

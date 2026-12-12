@@ -177,6 +177,15 @@ export class ShipTaskRepo {
     return rowToTask(rows[0]);
   }
 
+  /** `get`, locking the row until the caller's transaction ends: what the drop of a manual ship's task reads (meta#191). */
+  async getForUpdate(shipSymbol: string): Promise<ShipTask | null> {
+    const { rows } = await this.pool.query<TaskRow>(
+      `SELECT ${TASK_COLUMNS} FROM ship_task WHERE ship_symbol = $1 FOR UPDATE`,
+      [shipSymbol]
+    );
+    return rows.length === 0 ? null : rowToTask(rows[0]);
+  }
+
   /** Every task row, ordered by ship symbol so the answer keeps its order across ticks (heap order moves with each UPDATE). */
   async listAll(): Promise<ShipTask[]> {
     const { rows } = await this.pool.query<TaskRow>(`SELECT ${TASK_COLUMNS} FROM ship_task ORDER BY ship_symbol`);
@@ -191,21 +200,25 @@ export class ShipTaskRepo {
    *
    * Scoped to the ships the service dispatches: a leftover row for a ship it
    * no longer owns (a universe reset) is not a candidate, because asking the
-   * game about that ship fails and would fail every replan with it.
+   * game about that ship fails and would fail every replan with it. Nor is a
+   * manual ship (meta#191): the operator flies it.
    */
   async listIdle(shipSymbols: string[]): Promise<ShipTask[]> {
     const { rows } = await this.pool.query<TaskRow>(
       `SELECT ${TASK_COLUMNS} FROM ship_task
-       WHERE asteroid_waypoint IS NULL AND contract_id IS NULL AND ship_symbol = ANY($1::text[])`,
+       WHERE asteroid_waypoint IS NULL AND contract_id IS NULL AND NOT manual AND ship_symbol = ANY($1::text[])`,
       [shipSymbols]
     );
     return rows.map(rowToTask);
   }
 
-  /** Symbols of every task row for a ship outside `shipSymbols` — what a replan ignores, so it can say so. */
+  /**
+   * Symbols of every task row for a ship outside `shipSymbols` — what a replan ignores, so it can say so. A manual
+   * row is left out: taking any ship by hand creates one (meta#191), and that is not a leftover worth a warning.
+   */
   async listOtherShipSymbols(shipSymbols: string[]): Promise<string[]> {
     const { rows } = await this.pool.query<{ ship_symbol: string }>(
-      `SELECT ship_symbol FROM ship_task WHERE NOT (ship_symbol = ANY($1::text[])) ORDER BY ship_symbol`,
+      `SELECT ship_symbol FROM ship_task WHERE NOT (ship_symbol = ANY($1::text[])) AND NOT manual ORDER BY ship_symbol`,
       [shipSymbols]
     );
     return rows.map((r) => r.ship_symbol);
