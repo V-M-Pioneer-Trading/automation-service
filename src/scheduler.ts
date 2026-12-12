@@ -255,7 +255,9 @@ export class FleetScheduler {
    * Resolves once no tick is in flight, without starting one. The take route
    * awaits it after writing the flag (meta#191): the tick that read the ship
    * before the flag landed finishes its one action, as with pause, and every
-   * later tick sees the flag, so once take answers nothing more is dispatched.
+   * later tick sees the flag, so once take answers nothing more is dispatched. Back awaits it
+   * before its drop, so the drop sees that tick's result rather than being
+   * overwritten by it.
    */
   settled(): Promise<void> {
     return this.loop.settled();

@@ -26,7 +26,7 @@ Verified against bf87ce2 2026-10-29.
 - `PUT /planner/knobs/:name` (non-operator kind writes policy class only, else 403; triggers replan) `src/controllers/planner.controller.ts:68-100`; `POST /planner/replan` (only if scheduler, omitted at `src/server.ts:277`) `src/controllers/planner.controller.ts:114-121`: `planner:advise`
 - Identity only via `actorOf`/`kindOf`. `src/controllers/events.controller.ts:49`, `src/controllers/planner.controller.ts:83`, `src/controllers/autopilot.controller.ts:78`
 - Startup: M2M token fetched once; unknown caller exits 1. `src/server.ts:402-407`
-- Auth decision: `CLAUDE.md` "## Inbound auth (decision 21)" (CLAUDE.md:575)
+- Auth decision: `CLAUDE.md` "## Inbound auth (decision 21)" (CLAUDE.md:578)
 
 ## Unauthenticated routes
 - `GET /health`, `GET /api/automation/health`. `src/controllers/health.controller.ts:19,26`
@@ -41,9 +41,9 @@ Verified against bf87ce2 2026-10-29.
 - purchase (agent-service) `src/gameClients.ts:422`, called `src/contractTask.ts:95`
 - refuel (fleet-service) `src/gameClients.ts:419`, called `src/taskFsm.ts:186` via `refuelIfNeeded` (mining, contract `src/contractTask.ts:80`, scout `src/scoutTask.ts:35`)
 - acceptContract `src/gameClients.ts:373` called `src/contractDiscovery.ts:62`; deliverContract `src/gameClients.ts:428` called `src/contractTask.ts:121`; fulfillContract `src/gameClients.ts:379` called `src/contractTask.ts:140`; navigate (fuel) `src/gameClients.ts:396` called `src/taskFsm.ts:139`
-- Fleet tick runs only when armed or paused. `src/scheduler.ts:294`
-- Shadow scores and logs, never dispatches. `src/scheduler.ts:326-329`
-- Paused starts nothing new. `src/scheduler.ts:349`
+- Fleet tick runs only when armed or paused. `src/scheduler.ts:296`
+- Shadow scores and logs, never dispatches. `src/scheduler.ts:328-331`
+- Paused starts nothing new. `src/scheduler.ts:351`
 - Guard: knob `credit.reserveFloor` `src/knobs.ts:166`, checked at target choice `src/planner.ts:235,276,333`, `src/scoring.ts:126`
 - Guard: advisory lock, one process drives a ship `src/dispatchLock.ts:4`, `src/scheduler.ts:139`
 - Guard: restart restores live as shadow. `src/autopilotLifecycle.ts:85-94`
@@ -81,19 +81,19 @@ Verified against bf87ce2 2026-10-29.
 - No audit step in CI. `.github/workflows/container.yml:45-90`
 
 ## Patterns
-- `createApp` takes an options object; scheduler deps object; background work on `IntervalLoop`. `CLAUDE.md` "## Conventions" (CLAUDE.md:720)
-- New task kind checklist. `CLAUDE.md:728-737`
+- `createApp` takes an options object; scheduler deps object; background work on `IntervalLoop`. `CLAUDE.md` "## Conventions" (CLAUDE.md:723)
+- New task kind checklist. `CLAUDE.md:731-740`
 - New table goes into `STATE_TABLES`. `src/testSupport/resetDatabase.ts:16`
-- New route: a tsoa controller method with `@Extension("x-auth", …)`, a `routePolicy` entry, then `npm run openapi`; read query and body as `unknown` (a typed binding answers tsoa's own 400); tsoa passes rejections to `next`. `CLAUDE.md:595`, `src/auth.ts:51-71`
+- New route: a tsoa controller method with `@Extension("x-auth", …)`, a `routePolicy` entry, then `npm run openapi`; read query and body as `unknown` (a typed binding answers tsoa's own 400); tsoa passes rejections to `next`. `CLAUDE.md:598`, `src/auth.ts:51-71`
 - Tests force ticks via `app.locals.force*Tick`, never sleep. `src/server.ts:346-369`, `CLAUDE.md` "## Testing" (:666)
 
 ## Traps
 - After every deploy nothing spends until the operator re-arms live. `src/autopilotLifecycle.ts:85-94`
-- Stub 500 means unavailable (long retry patience); use 400 `{error:{message}}` for refusals. `CLAUDE.md:714-718`
+- Stub 500 means unavailable (long retry patience); use 400 `{error:{message}}` for refusals. `CLAUDE.md:717-721`
 - Metrics and anomaly loops are not stopped by abort; tests call `stopBackgroundSchedulers`. `src/server.ts:335-344`
-- Operator `public_metadata`: add `events:write planner:advise`, do not replace. `CLAUDE.md:590`
+- Operator `public_metadata`: add `events:write planner:advise`, do not replace. `CLAUDE.md:593`
 - Webhook URL holds the bot token: never log it or `String(err)`. `src/webhookDelivery.ts:284-286`
-- Shutdown budget 8s; order lifecycle, schedulers, server, pool last. `src/server.ts:51`, `CLAUDE.md:279-290`
+- Shutdown budget 8s; order lifecycle, schedulers, server, pool last. `src/server.ts:51`, `CLAUDE.md:282-293`
 
 ## Reference docs
 - `./README.md` "Knobs": read when tuning a knob or changing a default or bound (defaults live in src/knobs.ts).

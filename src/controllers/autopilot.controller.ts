@@ -170,6 +170,11 @@ export class AutopilotController extends Controller {
       throw new HttpError(400, "shipSymbol is not a ship symbol");
     }
     const { pool, clock, tasks, scheduler } = autopilotOf(req);
+    // Back first lets a tick in flight finish (meta#191): one that read the ship before take landed saves its result
+    // unchecked, and saving it over the dropped row would put the released contract back to work and subtract its
+    // delivered units twice. Once settled, the drop below sees that result. A tick starting meanwhile reads the flag
+    // still set and drops the task itself, which makes the drop below a no-op.
+    if (change === "returned") await scheduler?.settled();
     const result = await withTransaction(pool, async (client) => {
       const repo = new ShipTaskRepo(client, clock);
       // Back drops a task still held from a take while no live tick ran, before the flag clears, so the next tick

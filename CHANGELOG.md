@@ -26,7 +26,8 @@ resumed. The drop is one transaction on the row `FOR UPDATE`, so the tick and a 
 `accepted` with `units_required` reduced by what the task delivered (the row stores what is still owed, and the next task counts from 0);
 one owing nothing starts its next task at `CONTRACT_FULFILL`. Deliveries the operator makes by hand are not seen (a `shortcut:` in
 `contractTask.ts`). Take answers only once `FleetScheduler.settled()` resolves, so the tick in flight when the flag lands finishes its
-one action and nothing more is dispatched. `ship_idle` and `consecutive_failures` skip a manual ship; earnings and `error_rate` are
+one action and nothing more is dispatched. Back waits for it too, before its drop, so that tick's result is what gets dropped and the
+contract is released once, by what was really delivered. `ship_idle` and `consecutive_failures` skip a manual ship; earnings and `error_rate` are
 unchanged.
 
 ## All ships' tasks in one read (meta#217)

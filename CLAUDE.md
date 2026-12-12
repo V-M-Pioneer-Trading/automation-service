@@ -247,7 +247,10 @@ for callers who look there first.
   `manual_task_dropped`) by the first live tick or by back, whichever comes
   first, and never twice. The take route awaits `FleetScheduler.settled()`, so
   the tick in flight when the flag lands finishes its one action, as with
-  pause, and nothing is dispatched once take has answered.
+  pause, and nothing is dispatched once take has answered. Back awaits it too,
+  before its drop: a tick that read the ship before take saves its result
+  unchecked, and saving it over a dropped row would put the released contract
+  back to work with its delivered units subtracted twice.
 
 ## Autopilot lifecycle and restarts (Q29)
 
@@ -318,7 +321,7 @@ wraps an `IntervalLoop`. Semantics you can rely on:
   as `app.locals.forceAnomalyTick`. There is deliberately no `await` between
   a test's state mutation and `forceTick`, so no timer tick can interleave.
 - `settled()` resolves once no tick is in flight and never starts one: what
-  the take-manual-control route waits on (meta#191).
+  the take and back routes wait on (meta#191).
 - The error callback's own rejection is swallowed (it is usually an event-log
   write, which can itself fail).
 

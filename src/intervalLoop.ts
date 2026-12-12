@@ -56,8 +56,8 @@ export class IntervalLoop {
 
   /**
    * Resolves once no tick is in flight; never starts one, and never throws (a
-   * tick's failure is the error handler's). What the take-manual-control route
-   * awaits (meta#191): once it resolves, the tick that read the ship before the
+   * tick's failure is the error handler's). What the take and back routes await
+   * (meta#191): once it resolves, the tick that read the ship before the
    * flag landed has finished, and every later tick reads the flag.
    */
   async settled(): Promise<void> {
