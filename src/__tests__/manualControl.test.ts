@@ -1,3 +1,5 @@
+import http from "http";
+import type { AddressInfo } from "net";
 import request from "supertest";
 import type { Express } from "express";
 import type { Pool } from "pg";
@@ -168,9 +170,10 @@ describe("manual control routes", () => {
         const a = app();
         expect((await take(a, "MINING-1")).status).toBe(200);
         expect(flagAtSettle).toEqual([true]);
-        // Back has nothing to wait for: it only lets the autopilot back in.
+        // Back waits too, before it drops anything or clears the flag.
         expect((await back(a, "MINING-1")).status).toBe(200);
-        expect(settled).toHaveBeenCalledTimes(1);
+        expect(settled).toHaveBeenCalledTimes(2);
+        expect(flagAtSettle).toEqual([true, true]);
       } finally {
         settled.mockRestore();
       }
@@ -208,6 +211,109 @@ describe("manual control routes", () => {
       const row = await pool.query<{ contract_id: string | null; phase: string }>(`SELECT contract_id, phase FROM ship_task`);
       expect(row.rows).toEqual([{ contract_id: null, phase: "TRAVEL_TO_ASTEROID" }]);
       expect(upstream.calls.some((c) => c.url.includes("/deliver"))).toBe(false);
+    });
+
+    it("back waits for a tick held mid-deliver: the drop sees its result, the contract is released once", async () => {
+      // One upstream for all three services: the ship sits docked at the destination with 10 of the good aboard, and
+      // the deliver call is held until the test releases it. Anything else answers 500, which would fail the tick.
+      let deliverReached = (): void => undefined;
+      const reached = new Promise<void>((resolve) => (deliverReached = resolve));
+      let releaseDeliver = (): void => undefined;
+      const held = new Promise<void>((resolve) => (releaseDeliver = resolve));
+      const holding = http.createServer((req, res) => {
+        const json = (status: number, body: unknown) => {
+          res.writeHead(status, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(body));
+        };
+        req.resume();
+        if (req.method === "GET" && req.url === "/ships/MINING-1") {
+          json(200, {
+            symbol: "MINING-1",
+            nav: { systemSymbol: "X1", waypointSymbol: "X1-DEST", status: "DOCKED", route: { arrival: new Date(0).toISOString() } },
+            cooldown: { expiration: null },
+            fuel: { current: 100, capacity: 100 },
+            cargo: { units: 10, capacity: 40, inventory: [{ symbol: "IRON_ORE", units: 10 }] },
+          });
+        } else if (req.method === "POST" && req.url === "/contracts/C-1/deliver") {
+          deliverReached();
+          void held.then(() => { json(200, { data: { contract: {} } }); });
+        } else {
+          json(500, { error: { message: `no call expected: ${String(req.method)} ${String(req.url)}` } });
+        }
+      });
+      await new Promise<void>((resolve) => holding.listen(0, "127.0.0.1", resolve));
+      const url = `http://127.0.0.1:${String((holding.address() as AddressInfo).port)}`;
+      try {
+        const a = createTestApp(pool, undefined, {
+          agentServiceUrl: url,
+          fleetServiceUrl: url,
+          navigationServiceUrl: url,
+          miningShipSymbol: "MINING-1",
+          schedulerIntervalMs: 100_000,
+          replanIntervalMs: 300_000,
+        });
+        apps.push(a);
+        await pool.query(
+          `INSERT INTO contract (contract_id, trade_symbol, destination_waypoint, units_required, total_payment, status,
+                                 expected_profit, cycle_hours, travel_distance, procurement_market, evaluated_at)
+           VALUES ('C-1', 'IRON_ORE', 'X1-DEST', 30, 10000, 'assigned', 5000, 1, 10, 'X1-MARKET', now())`
+        );
+        await pool.query(
+          `INSERT INTO ship_task (ship_symbol, task_kind, phase, contract_id, trade_symbol, market_waypoint,
+                                  destination_waypoint, units_delivered, updated_at)
+           VALUES ('MINING-1', 'contract', 'CONTRACT_DELIVER', 'C-1', 'IRON_ORE', 'X1-MARKET', 'X1-DEST', 10, now())`
+        );
+        expect((await request(a).post(`${base}/arm`).set("Authorization", bearer()).send({ mode: "live" })).status).toBe(200);
+
+        // The tick reads the ship as not manual and blocks in deliver.
+        const tick = (a.locals.forceFleetTick as () => Promise<void>)();
+        await reached;
+
+        // Take commits the flag, then waits in settled(); its first settled() call says the flag is written.
+        let flagWritten = (): void => undefined;
+        const written = new Promise<void>((resolve) => (flagWritten = resolve));
+        const original = Object.getOwnPropertyDescriptor(FleetScheduler.prototype, "settled")?.value as (this: FleetScheduler) => Promise<void>;
+        const settled = jest.spyOn(FleetScheduler.prototype, "settled").mockImplementation(function (this: FleetScheduler) {
+          flagWritten();
+          return original.call(this);
+        });
+        try {
+          const taking = take(a, "MINING-1");
+          await written;
+
+          // A second operator returns the ship while the tick is still held.
+          let backAnswered = false;
+          const returning = back(a, "MINING-1").then((res) => {
+            backAnswered = true;
+            return res;
+          });
+          for (let i = 0; i < 20; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(backAnswered).toBe(false);
+
+          releaseDeliver();
+          await tick;
+          expect((await taking).status).toBe(200);
+          expect((await returning).status).toBe(200);
+        } finally {
+          settled.mockRestore();
+        }
+
+        // The tick delivered 10 more (20 in all); back dropped that result and released the contract once: 30 - 20.
+        const contract = await pool.query<{ status: string; units_required: number }>(
+          `SELECT status, units_required FROM contract WHERE contract_id = 'C-1'`
+        );
+        expect(contract.rows[0]).toEqual({ status: "accepted", units_required: 10 });
+        const row = await pool.query<{ contract_id: string | null; manual: boolean; units_delivered: number }>(
+          `SELECT contract_id, manual, units_delivered FROM ship_task WHERE ship_symbol = 'MINING-1'`
+        );
+        expect(row.rows).toEqual([{ contract_id: null, manual: false, units_delivered: 0 }]);
+        const dropped = ((await request(a).get(`${base}/events`)).body as EventsBody).events.filter((e) => e.type === "manual_task_dropped");
+        expect(dropped).toHaveLength(1);
+      } finally {
+        releaseDeliver();
+        holding.closeAllConnections();
+        await new Promise<void>((resolve) => holding.close(() => { resolve(); }));
+      }
     });
   });
 
