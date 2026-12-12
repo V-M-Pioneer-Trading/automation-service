@@ -5,6 +5,7 @@
  */
 
 import type { Request } from "express";
+import type { Pool } from "pg";
 import type { AutopilotLifecycle } from "../autopilotLifecycle";
 import type { AutopilotState } from "../autopilotState";
 import type { AnomalyRepo } from "../anomaly";
@@ -42,6 +43,9 @@ export interface AutopilotDeps {
   lifecycle: AutopilotLifecycle;
   events: EventLog;
   tasks: ShipTaskRepo;
+  /** For the manual-control routes, which write the flag and its event in one transaction. */
+  pool: Pool;
+  clock: Clock;
 }
 
 export const AUTOPILOT_LOCAL = "autopilotDeps";

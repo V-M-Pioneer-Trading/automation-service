@@ -705,7 +705,10 @@ All routes are under `/api/automation/v1`. `/health` is unversioned.
 | `POST /autopilot/abort` | Stops immediately. An action already in flight can't be un-sent, so its result is discarded and marked, not silently applied. |
 | `GET /autopilot/status` | Current status and mode (`mode` is `null` when disarmed or aborted). Never answers before the process has restored the persisted state. |
 | `GET /autopilot/ships` | `{ tasks }`: the task of every ship that has one, ordered by ship symbol (what the single read answers for each, in one request). `[]` when none has. |
-| `GET /autopilot/ships/:shipSymbol` | One ship's phase, wait state, and cycle progress. |
+| `GET /autopilot/ships/:shipSymbol` | One ship's phase, wait state, and cycle progress. Both ship reads carry `manual` (default `false`). |
+| `POST /autopilot/ships/:shipSymbol/manual` | Take manual control (meta#191): sets the ship's `manual` flag, creating its row if it has none. Operator only (`403` for any other kind, the service's own machine token included); `400` for a symbol outside `^[A-Z0-9][A-Z0-9-]{0,63}$`. Logs `ship_manual_control_taken` `{ shipSymbol, actor }`; a ship already manual is a `200` with no event. Answers `{ task }`. |
+| `POST /autopilot/ships/:shipSymbol/autopilot` | Back to autopilot: clears `manual` and stamps `updatedAt`. Operator only, as above; `404` for a ship with no row. Logs `ship_manual_control_returned`; a ship not manual is a `200` with no event. |
+| `GET /autopilot/ships/:shipSymbol/hand-control` | `{ shipSymbol, allowed, reason, manual, status, mode }`: may an operator act on this ship by hand now. Refused only when the autopilot is live, armed or paused, and the ship is not manual; `reason` then reads `On autopilot (<status>, live). Take manual control of <ship> first.` fleet-service and agent-service ask this before a hand action. Never creates a row, calls no upstream, `Cache-Control: no-store`. |
 | `GET /autopilot/events?limit=` | The event log, newest first. |
 
 **Planner**
@@ -786,10 +789,11 @@ default token (`meta/scripts/mint-dev-token.mjs`) carries them. The
 
 | | Route | Requires |
 |---|---|---|
-| public | `GET /autopilot/status`, `/autopilot/events`, `/autopilot/ships`, `/autopilot/ships/:s` | none |
+| public | `GET /autopilot/status`, `/autopilot/events`, `/autopilot/ships`, `/autopilot/ships/:s`, `/autopilot/ships/:s/hand-control` | none |
 | public | `GET /planner/knobs`, `/planner/model`, `/metrics/context`, `/anomalies/digest` | none |
 | public | `GET /health`, `/api/automation/health` | none |
 | gated | `POST /autopilot/arm`, `/pause`, `/abort` | `fleet:control` |
+| gated | `POST /autopilot/ships/:s/manual`, `/autopilot/ships/:s/autopilot` | `fleet:control`, and `kind: "operator"` |
 | gated | `POST /planner/replan` | `planner:advise` |
 | gated | `PUT /planner/knobs/:name` | `planner:advise`; then any class for `kind: "operator"`, `policy` only for `kind: "machine"` |
 | gated | `POST /events` | `events:write`, any kind |

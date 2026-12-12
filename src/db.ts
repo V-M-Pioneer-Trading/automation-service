@@ -74,6 +74,10 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
     `ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS cycle_travel_distance DOUBLE PRECISION NOT NULL DEFAULT 0`
   );
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS cycle_units_extracted DOUBLE PRECISION NOT NULL DEFAULT 0`);
+  // Per-ship manual control (meta#191): the operator flies this ship by hand,
+  // and the autopilot leaves it alone. Only the take/back routes write it;
+  // save() and recordFailure() never list it, so a tick cannot clear it.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS manual BOOLEAN NOT NULL DEFAULT false`);
 
   // The autopilot's lifecycle (owner decision Q29): one row, the last status
   // and mode an operator (or a restart) set. A boot restores it, except that

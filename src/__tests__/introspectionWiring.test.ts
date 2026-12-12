@@ -362,6 +362,36 @@ describe("introspection wiring", () => {
       expect(center.calls).toHaveLength(0);
     });
 
+    it("serves GET /autopilot/ships/:s/hand-control with a garbage bearer, never asking the center", async () => {
+      const res = await request(miningApp()).get(`${V1}/autopilot/ships/SHIP-1/hand-control`).set("Authorization", "Bearer garbage");
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ shipSymbol: "SHIP-1", allowed: true });
+      expect(center.calls).toHaveLength(0);
+    });
+
+    it.each([`${V1}/autopilot/ships/SHIP-1/manual`, `${V1}/autopilot/ships/SHIP-1/autopilot`])(
+      "refuses POST %s without a header, and to a session without fleet:control",
+      async (path) => {
+        const app = miningApp();
+        expect((await request(app).post(path).send({})).status).toBe(401);
+        const res = await request(app).post(path).set("Authorization", `Bearer ${SESSION_TOKEN}`).send({});
+        expect(res.status).toBe(403);
+        expect(res.body).toEqual({ error: { message: "this action requires a scope this session does not carry" } });
+        expect(center.calls).toHaveLength(1);
+      }
+    );
+
+    it("serves POST /autopilot/ships/:s/manual to the operator's fleet:control", async () => {
+      const res = await request(miningApp())
+        .post(`${V1}/autopilot/ships/SHIP-1/manual`)
+        .set("Authorization", `Bearer ${CONTROL_TOKEN}`)
+        .send({});
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ task: { shipSymbol: "SHIP-1", manual: true } });
+    });
+
     it("serves GET /autopilot/ships with a garbage bearer, never asking the center", async () => {
       const res = await request(miningApp()).get(`${V1}/autopilot/ships`).set("Authorization", "Bearer garbage");
 

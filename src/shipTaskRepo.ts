@@ -60,6 +60,12 @@ export interface ShipTask {
   cycleUnitsExtracted: number;
   /** Last time this task's row changed — drives the ship-idle anomaly check. */
   updatedAt: Date;
+  /**
+   * The operator has taken manual control of this ship (meta#191). Written
+   * only by `takeManualControl`/`returnToAutopilot`: `save()` and
+   * `recordFailure()` never list the column, so no tick can clear it.
+   */
+  manual: boolean;
 }
 
 /** A ship with no assigned target — the only kind the planner (and a replan) will touch. */
@@ -94,7 +100,7 @@ export const idleTask = (task: ShipTask): ShipTask => ({
 
 const TASK_COLUMNS = `ship_symbol, task_kind, phase, waiting_until, survey, trade_symbol, market_waypoint,
        asteroid_waypoint, failure_count, unrelated_failure_count, contract_id, destination_waypoint, units_delivered,
-       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at`;
+       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual`;
 
 interface TaskRow extends QueryResultRow {
   ship_symbol: string;
@@ -115,6 +121,7 @@ interface TaskRow extends QueryResultRow {
   cycle_travel_distance: string | number;
   cycle_units_extracted: string | number;
   updated_at: Date;
+  manual: boolean;
 }
 
 function rowToTask(row: TaskRow): ShipTask {
@@ -137,6 +144,7 @@ function rowToTask(row: TaskRow): ShipTask {
     cycleTravelDistance: Number(row.cycle_travel_distance),
     cycleUnitsExtracted: Number(row.cycle_units_extracted),
     updatedAt: row.updated_at,
+    manual: row.manual,
   };
 }
 
@@ -232,6 +240,42 @@ export class ShipTaskRepo {
         this.clock.now(),
       ]
     );
+  }
+
+  /**
+   * Sets the manual flag (meta#191), creating an idle row for a ship that has
+   * none: in live mode every ship is locked to hand actions, not only the
+   * one this service dispatches. `changed` is false when the ship was already
+   * manual. The task itself is left as it is; dropping it is the scheduler's.
+   */
+  async takeManualControl(shipSymbol: string): Promise<{ task: ShipTask; changed: boolean }> {
+    const { rows } = await this.pool.query<TaskRow>(
+      `INSERT INTO ship_task (ship_symbol, phase, updated_at, manual)
+       VALUES ($1, 'TRAVEL_TO_ASTEROID', $2, true)
+       ON CONFLICT (ship_symbol) DO UPDATE SET manual = true WHERE NOT ship_task.manual
+       RETURNING ${TASK_COLUMNS}`,
+      [shipSymbol, this.clock.now()]
+    );
+    if (rows.length > 0) return { task: rowToTask(rows[0]), changed: true };
+    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- the conflict above means the row exists, and nothing deletes ship_task rows
+    return { task: (await this.get(shipSymbol))!, changed: false };
+  }
+
+  /**
+   * Clears the manual flag and stamps `updated_at`: `ship_idle` measures from
+   * it, and a ship the operator flew for an hour has not been idle under the
+   * autopilot. Null when the ship has no row; `changed` is false when it was
+   * not manual.
+   */
+  async returnToAutopilot(shipSymbol: string): Promise<{ task: ShipTask; changed: boolean } | null> {
+    const { rows } = await this.pool.query<TaskRow>(
+      `UPDATE ship_task SET manual = false, updated_at = $2 WHERE ship_symbol = $1 AND manual
+       RETURNING ${TASK_COLUMNS}`,
+      [shipSymbol, this.clock.now()]
+    );
+    if (rows.length > 0) return { task: rowToTask(rows[0]), changed: true };
+    const task = await this.get(shipSymbol);
+    return task === null ? null : { task, changed: false };
   }
 
   /**

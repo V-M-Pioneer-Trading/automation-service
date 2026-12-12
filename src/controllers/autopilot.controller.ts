@@ -1,10 +1,12 @@
 import { Controller, Extension, Get, Path, Post, Query, Request, Response, Route, Tags } from "@tsoa/runtime";
 import type { Request as ExpressRequest, Response as ExpressResponse } from "express";
-import { actorOf } from "@v-m-pioneer-trading/clerk-client";
+import { actorOf, kindOf } from "@v-m-pioneer-trading/clerk-client";
 import { SCOPE_FLEET_CONTROL } from "../auth";
 import { InvalidTransitionError, type AutopilotMode, type AutopilotStatus } from "../autopilotState";
-import { MAX_EVENT_PAGE, type EventLogEntry } from "../eventLog";
-import type { ShipTask } from "../shipTaskRepo";
+import { EventLog, MAX_EVENT_PAGE, type EventLogEntry } from "../eventLog";
+import { handControlVerdict } from "../handControl";
+import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
+import { withTransaction } from "../transaction";
 import { autopilotOf, clampLimit, HttpError, type ErrorBody } from "./support";
 
 export interface AutopilotSnapshot {
@@ -24,7 +26,21 @@ export interface ShipTaskAnswer {
   task: ShipTask;
 }
 
+/** Whether an operator may act on a ship by hand now (meta#191), and the state that decided it. */
+export interface HandControlAnswer {
+  shipSymbol: string;
+  allowed: boolean;
+  /** Null when allowed; else why not, in words fit to show the operator. */
+  reason: string | null;
+  manual: boolean;
+  status: AutopilotStatus;
+  mode: AutopilotMode | null;
+}
+
 const MAX_EVENTS_LIMIT = MAX_EVENT_PAGE;
+
+/** A SpaceTraders ship symbol as take and back accept it; anything else never reaches the table. */
+const SHIP_SYMBOL_PATTERN = /^[A-Z0-9][A-Z0-9-]{0,63}$/;
 
 /**
  * The autopilot lifecycle. Reads are public (routePolicy in auth.ts: the
@@ -101,6 +117,70 @@ export class AutopilotController extends Controller {
       throw new HttpError(404, "no task for this ship yet");
     }
     return { task };
+  }
+
+  /**
+   * Takes manual control of a ship (meta#191): the autopilot leaves it alone from its next tick. Operator only: the
+   * service's own machine token also holds `fleet:control`. Any ship may be taken, row or not, because live mode locks
+   * every ship to hand actions. Taking a ship already manual changes nothing and logs nothing.
+   */
+  @Extension("x-auth", SCOPE_FLEET_CONTROL)
+  @Post("ships/{shipSymbol}/manual")
+  @Response<ErrorBody>(400, "shipSymbol is not a ship symbol")
+  @Response<ErrorBody>(403, "only an operator may take or return a ship")
+  public async takeManualControl(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskAnswer> {
+    return await this.changeManual(req, shipSymbol, "taken");
+  }
+
+  /** Hands a manual ship back to the autopilot; it is idle until the next assignment. Operator only, like take. A ship that is not manual is a no-op. */
+  @Extension("x-auth", SCOPE_FLEET_CONTROL)
+  @Post("ships/{shipSymbol}/autopilot")
+  @Response<ErrorBody>(400, "shipSymbol is not a ship symbol")
+  @Response<ErrorBody>(403, "only an operator may take or return a ship")
+  @Response<ErrorBody>(404, "no task for this ship yet")
+  public async returnToAutopilot(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskAnswer> {
+    return await this.changeManual(req, shipSymbol, "returned");
+  }
+
+  /**
+   * May an operator act on this ship by hand right now? fleet-service and agent-service ask before every gated hand
+   * action, so the rule lives only here (`handControlVerdict`). Waits for the restore like `status`; never creates a
+   * row (no row reads as not manual) and calls no upstream service.
+   */
+  @Extension("x-auth", "public")
+  @Get("ships/{shipSymbol}/hand-control")
+  public async handControl(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<HandControlAnswer> {
+    const { lifecycle, state, tasks } = autopilotOf(req);
+    await lifecycle.restored.catch(() => undefined);
+    const manual = (await tasks.get(shipSymbol))?.manual ?? false;
+    // Read after the row, so a take that lands in between is seen as manual and a status change as what it is now.
+    const status = state.getStatus();
+    const mode = state.getMode();
+    this.setHeader("Cache-Control", "no-store");
+    return { shipSymbol, ...handControlVerdict(shipSymbol, status, mode, manual), manual, status, mode };
+  }
+
+  private async changeManual(req: ExpressRequest, shipSymbol: string, change: "taken" | "returned"): Promise<ShipTaskAnswer> {
+    const res = req.res as ExpressResponse;
+    if (kindOf(res) !== "operator") {
+      throw new HttpError(403, "only an operator may take or return a ship");
+    }
+    if (!SHIP_SYMBOL_PATTERN.test(shipSymbol)) {
+      throw new HttpError(400, "shipSymbol is not a ship symbol");
+    }
+    const { pool, clock } = autopilotOf(req);
+    const result = await withTransaction(pool, async (client) => {
+      const repo = new ShipTaskRepo(client, clock);
+      const outcome = change === "taken" ? await repo.takeManualControl(shipSymbol) : await repo.returnToAutopilot(shipSymbol);
+      if (outcome?.changed === true) {
+        await new EventLog(client, clock).append(`ship_manual_control_${change}`, { shipSymbol, actor: actorOf(res) });
+      }
+      return outcome;
+    });
+    if (result === null) {
+      throw new HttpError(404, "no task for this ship yet");
+    }
+    return { task: result.task };
   }
 
   private async transition(req: ExpressRequest, action: "pause" | "abort"): Promise<AutopilotSnapshot> {
