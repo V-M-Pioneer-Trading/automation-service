@@ -5,6 +5,7 @@ import { SCOPE_FLEET_CONTROL } from "../auth";
 import { InvalidTransitionError, type AutopilotMode, type AutopilotStatus } from "../autopilotState";
 import { EventLog, MAX_EVENT_PAGE, type EventLogEntry } from "../eventLog";
 import { handControlVerdict } from "../handControl";
+import { dropManualTask } from "../manualTaskDrop";
 import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
 import { withTransaction } from "../transaction";
 import { autopilotOf, clampLimit, HttpError, type ErrorBody } from "./support";
@@ -168,9 +169,12 @@ export class AutopilotController extends Controller {
     if (!SHIP_SYMBOL_PATTERN.test(shipSymbol)) {
       throw new HttpError(400, "shipSymbol is not a ship symbol");
     }
-    const { pool, clock } = autopilotOf(req);
+    const { pool, clock, tasks, scheduler } = autopilotOf(req);
     const result = await withTransaction(pool, async (client) => {
       const repo = new ShipTaskRepo(client, clock);
+      // Back drops a task still held from a take while no live tick ran, before the flag clears, so the next tick
+      // never resumes it (meta#191). A no-op when the scheduler already dropped it.
+      if (change === "returned") await dropManualTask(client, clock, shipSymbol);
       const outcome = change === "taken" ? await repo.takeManualControl(shipSymbol) : await repo.returnToAutopilot(shipSymbol);
       if (outcome?.changed === true) {
         await new EventLog(client, clock).append(`ship_manual_control_${change}`, { shipSymbol, actor: actorOf(res) });
@@ -180,7 +184,11 @@ export class AutopilotController extends Controller {
     if (result === null) {
       throw new HttpError(404, "no task for this ship yet");
     }
-    return { task: result.task };
+    if (change === "returned") return { task: result.task };
+    // Take answers only once the tick that may have read the ship before the flag landed has finished: from then on
+    // nothing more is dispatched for it. That tick's own action lands, as with pause; the answer shows the row after it.
+    await scheduler?.settled();
+    return { task: (await tasks.get(shipSymbol)) ?? result.task };
   }
 
   private async transition(req: ExpressRequest, action: "pause" | "abort"): Promise<AutopilotSnapshot> {

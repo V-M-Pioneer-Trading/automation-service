@@ -170,7 +170,16 @@ async function dispatchFulfill(ctx: TaskContext, contract: ContractRecord): Prom
 export const startContractTask = (task: ShipTask, contract: ContractRecord): ShipTask => ({
   ...idleTask(task),
   taskKind: "contract",
-  phase: "CONTRACT_TRAVEL_TO_MARKET",
+  // A contract released after everything was delivered (meta#191: its ship was
+  // taken by hand at CONTRACT_FULFILL) owes nothing but the fulfil call, and
+  // the market leg would loop forever buying and delivering 0 units.
+  // shortcut: deliveries the operator makes by hand are not seen here, so the
+  // record can still say units are owed that the game has already received.
+  // The game then refuses the over-delivery; CONTRACT_DELIVER holds cargo, so
+  // the task retries instead of abandoning, and `consecutive_failures` pages
+  // the operator. Upgrade by re-reading the contract's deliverable from the
+  // game when a released contract is assigned again.
+  phase: contract.unitsRequired <= 0 ? "CONTRACT_FULFILL" : "CONTRACT_TRAVEL_TO_MARKET",
   tradeSymbol: contract.tradeSymbol,
   marketWaypoint: contract.procurementMarket,
   contractId: contract.contractId,

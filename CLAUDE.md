@@ -57,6 +57,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `autopilotState.ts` | In-memory status/mode, read synchronously by every tick. Changed only through `AutopilotLifecycle` | nothing |
 | `autopilotLifecycle.ts` | `AutopilotLifecycle`: every arm/pause/abort and the boot restore, serialized and persisted; `AutopilotStateRepo` (owns `autopilot_state`); the pure restart rule `restoredAfterRestart` | autopilotState, eventLog, anomaly (repo), transaction |
 | `handControl.ts` | `handControlVerdict`: the one copy of the hand-control rule (meta#191). `GET .../autopilot/ships/:s/hand-control` answers it; fleet-service and agent-service refuse an operator's hand action by that answer instead of restating the rule. Pure | autopilotState (types only) |
+| `manualTaskDrop.ts` | `dropManualTask`: drops the task of a manual ship on the caller's transaction and releases its contract (`ContractRepo.release`: `accepted`, owing `unitsDelivered` fewer). Used by the tick and by the back route (meta#191) | shipTaskRepo, contractRepo, eventLog |
 | `shutdown.ts` | `shutdownGracefully` (the four steps, in order, under a deadline) and `installShutdownHandlers` (SIGTERM/SIGINT → exit code) | nothing |
 | `auth.ts` | `SCOPE_FLEET_CONTROL`, `SCOPE_EVENTS_WRITE`, `SCOPE_PLANNER_ADVISE`: the three scopes this service declares, one literal per route (decisions 20, 22). No verification: auth-service does that (decision 21) | nothing |
 | `config.ts` | `configFromEnv()`; every numeric env var validated positive; `ANOMALY_WEBHOOK_FORMAT` validated against `WEBHOOK_FORMATS`, `ANOMALY_TELEGRAM_CHAT_ID` required iff `telegram`, a `telegram` URL shape-checked (errors never quote it); `loadIntrospectionConfig()` for the center | fs, clerk-client, webhookDelivery (format list) |
@@ -237,6 +238,16 @@ for callers who look there first.
 - **Errors from `getShip` and other pre-FSM calls are infra errors**, caught by
   the loop's `onError` → `mining_tick_error` without a failure count. Only
   throws inside `advance()` count against the target.
+- **A manual ship is never driven** (meta#191). `tick()` looks the flag up
+  first and returns, so no `getShip`, planner, shadow log, replan, discovery
+  or dispatch happens for it; `listIdle` and `listOtherShipSymbols` leave
+  manual rows out; `assignTarget` re-reads the flag after the planner's await;
+  `ship_idle` and `consecutive_failures` skip it. Its task is dropped
+  (`dropManualTask`: row `FOR UPDATE`, contract released, `idleTask`, one
+  `manual_task_dropped`) by the first live tick or by back, whichever comes
+  first, and never twice. The take route awaits `FleetScheduler.settled()`, so
+  the tick in flight when the flag lands finishes its one action, as with
+  pause, and nothing is dispatched once take has answered.
 
 ## Autopilot lifecycle and restarts (Q29)
 
@@ -281,7 +292,8 @@ for callers who look there first.
 ## Scheduler tick order
 
 `tick()` in `scheduler.ts`, in order: status not armed/paused → return; no
-token → return; shadow mode → run shadow cycle (armed only), return; armed →
+token → return; dispatch lock; manual ship (meta#191, read-only `get`) → in
+live mode drop a task it still holds, return; shadow mode → run shadow cycle (armed only), return; armed →
 `maybeReplan` (both a debounced request and the periodic interval are checked
 here; the request flag is cleared either way); if this ship was replanned →
 return; load/create task; idle → assign (armed only), return; paused and not
@@ -305,6 +317,8 @@ wraps an `IntervalLoop`. Semantics you can rely on:
 - `runOnce()` drains any in-flight tick then runs exactly one. Exposed to tests
   as `app.locals.forceAnomalyTick`. There is deliberately no `await` between
   a test's state mutation and `forceTick`, so no timer tick can interleave.
+- `settled()` resolves once no tick is in flight and never starts one: what
+  the take-manual-control route waits on (meta#191).
 - The error callback's own rejection is swallowed (it is usually an event-log
   write, which can itself fail).
 

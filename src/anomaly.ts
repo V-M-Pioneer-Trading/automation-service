@@ -170,14 +170,18 @@ export class AnomalyChecker {
   async runChecks(shipSymbol: string, task: ShipTask | null, knobs: KnobValues): Promise<AnomalyCandidate[]> {
     const now = this.clock.now();
     const miningActive = this.state.getStatus() === "armed" && this.state.getMode() === "live";
+    // A manual ship (meta#191) is the operator's: the autopilot neither expects
+    // it to move nor counts its failures. Fleet-wide checks (earnings, error
+    // rate) are unchanged.
+    const driven = task !== null && !task.manual ? task : null;
 
     // Independent reads (different tables), so run them concurrently.
     const [idle, earnings, failures, errorRate, marketStale, repeatedDenied] = await Promise.all([
-      miningActive && task !== null ? this.checkShipIdle(shipSymbol, task, now, knobs) : Promise.resolve(null),
+      miningActive && driven !== null ? this.checkShipIdle(shipSymbol, driven, now, knobs) : Promise.resolve(null),
       this.checkEarningsStalled(now, knobs),
       // The sum, not either counter: this check's question is "has this ship
       // stopped getting anywhere", and it does not care whose fault that is.
-      this.checkConsecutiveFailures(shipSymbol, (task?.failureCount ?? 0) + (task?.unrelatedFailureCount ?? 0), knobs),
+      this.checkConsecutiveFailures(shipSymbol, (driven?.failureCount ?? 0) + (driven?.unrelatedFailureCount ?? 0), knobs),
       this.checkErrorRate(now, knobs),
       this.checkMarketStaleness(now, knobs),
       this.checkRepeatedDenied(now, knobs),

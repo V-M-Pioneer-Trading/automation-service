@@ -46,6 +46,8 @@ export interface AutopilotDeps {
   /** For the manual-control routes, which write the flag and its event in one transaction. */
   pool: Pool;
   clock: Clock;
+  /** Take awaits `settled()` (meta#191). Null without mining config; the ship routes are then not registered. */
+  scheduler: FleetScheduler | null;
 }
 
 export const AUTOPILOT_LOCAL = "autopilotDeps";

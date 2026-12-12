@@ -284,7 +284,7 @@ export function createApp(options: AppOptions) {
   // The ship and replan routes exist only with a fleet scheduler, metrics
   // context only with metrics, the digest only with anomaly detection; without
   // its collaborator the request falls through to notFound().
-  app.locals[AUTOPILOT_LOCAL] = { state, lifecycle, events, tasks, pool, clock };
+  app.locals[AUTOPILOT_LOCAL] = { state, lifecycle, events, tasks, pool, clock, scheduler };
   app.locals[EVENTS_LOCAL] = { events };
   app.locals[PLANNER_LOCAL] = { knobs, events, observations, scheduler };
   app.locals[OBSERVABILITY_LOCAL] = { metrics: metricsRepo, anomalies: anomalyRepo, events, clock };

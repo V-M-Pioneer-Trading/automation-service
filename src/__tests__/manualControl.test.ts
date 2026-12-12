@@ -7,6 +7,7 @@ import { createPool, migrate } from "../db";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { startStub, type Stub } from "../testSupport/stubServers";
+import { FleetScheduler } from "../scheduler";
 
 // meta#191: per-ship manual control. Take and back set the flag; the hand-control
 // read is what fleet-service and agent-service ask before an operator's hand action.
@@ -155,6 +156,58 @@ describe("manual control routes", () => {
       expect((await take(app(), "MINING-1")).status).toBe(200);
       const res = await request(app()).get(`${base}/ships/MINING-1`);
       expect((res.body as TaskBody).task.manual).toBe(true);
+    });
+
+    it("take waits for the fleet tick in flight, and only after the flag is written", async () => {
+      // The race itself (a tick blocked mid-dispatch) is driven in manualScheduler.test.ts; this pins the route's order.
+      const flagAtSettle: (boolean | undefined)[] = [];
+      const settled = jest.spyOn(FleetScheduler.prototype, "settled").mockImplementation(async () => {
+        flagAtSettle.push((await pool.query<{ manual: boolean }>(`SELECT manual FROM ship_task WHERE ship_symbol = 'MINING-1'`)).rows[0]?.manual);
+      });
+      try {
+        const a = app();
+        expect((await take(a, "MINING-1")).status).toBe(200);
+        expect(flagAtSettle).toEqual([true]);
+        // Back has nothing to wait for: it only lets the autopilot back in.
+        expect((await back(a, "MINING-1")).status).toBe(200);
+        expect(settled).toHaveBeenCalledTimes(1);
+      } finally {
+        settled.mockRestore();
+      }
+    });
+
+    it("take while aborted, back, arm live: the stale contract task is not resumed and its contract is released", async () => {
+      const a = app();
+      await pool.query(
+        `INSERT INTO contract (contract_id, trade_symbol, destination_waypoint, units_required, total_payment, status,
+                               expected_profit, cycle_hours, travel_distance, procurement_market, evaluated_at)
+         VALUES ('C-1', 'IRON_ORE', 'X1-DEST', 30, 10000, 'assigned', 5000, 1, 10, 'X1-MARKET', now())`
+      );
+      await pool.query(
+        `INSERT INTO ship_task (ship_symbol, task_kind, phase, contract_id, trade_symbol, market_waypoint,
+                                destination_waypoint, units_delivered, updated_at)
+         VALUES ('MINING-1', 'contract', 'CONTRACT_DELIVER', 'C-1', 'IRON_ORE', 'X1-MARKET', 'X1-DEST', 10, now())`
+      );
+      await request(a).post(`${base}/arm`).set("Authorization", bearer()).send({ mode: "live" });
+      await request(a).post(`${base}/abort`).set("Authorization", bearer()).send({});
+
+      expect((await take(a, "MINING-1")).status).toBe(200);
+      const returned = await back(a, "MINING-1");
+      expect(returned.status).toBe(200);
+      expect((returned.body as TaskBody & { task: { contractId: string | null } }).task.contractId).toBeNull();
+      const contract = await pool.query<{ status: string; units_required: number }>(
+        `SELECT status, units_required FROM contract WHERE contract_id = 'C-1'`
+      );
+      expect(contract.rows[0]).toEqual({ status: "accepted", units_required: 20 });
+      const types = ((await request(a).get(`${base}/events`)).body as EventsBody).events.map((e) => e.type);
+      expect(types.slice(0, 3)).toEqual(["ship_manual_control_returned", "manual_task_dropped", "ship_manual_control_taken"]);
+
+      await request(a).post(`${base}/arm`).set("Authorization", bearer()).send({ mode: "live" });
+      await (a.locals.forceFleetTick as () => Promise<void>)();
+      // The tick found an idle ship and went to assign it (the stub upstream fails that); nothing resumed the contract.
+      const row = await pool.query<{ contract_id: string | null; phase: string }>(`SELECT contract_id, phase FROM ship_task`);
+      expect(row.rows).toEqual([{ contract_id: null, phase: "TRAVEL_TO_ASTEROID" }]);
+      expect(upstream.calls.some((c) => c.url.includes("/deliver"))).toBe(false);
     });
   });
 
