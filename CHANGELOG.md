@@ -7,6 +7,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Take drops the task inside the call (meta#289)
+
+Take now drops the task the ship holds in every mode (live, shadow, paused, disarmed), so both task reads show the ship idle and `manual` as soon as take answers; before, the old task fields stayed on the reads until the next live tick, and for good in shadow, paused or disarmed. The drop is the existing `dropManualTask` in a second transaction after the flag transaction and after `scheduler.settled()`: a tick in flight saves unchecked, so any earlier drop would be undone. Every take drops, a repeat included; the drop is idempotent, so the contract is released and `manual_task_dropped` logged once, and the tick's own drop stays as a backstop. Take (like back) now also releases the contract of a leftover row for a ship this service does not dispatch. A crash between the two transactions leaves the task until a repeated take, back, or the first live tick; a thrown drop fails the take with a 500. No upstream call, no knob, response shape and `openapi.json` unchanged. Known limit: with two replicas `settled()` waits only for this process's tick (back has the same limit).
+
 ## Per-ship manual control: the flag, take/back, the hand-control read (meta#191)
 
 `ship_task.manual` (additive boot migration, default `false`) marks a ship the operator flies by hand. It is written only by

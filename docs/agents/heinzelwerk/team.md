@@ -12,7 +12,7 @@ How heinzelwerk agents work in this repo. Mode rules (single repo vs workspace) 
   - `npm audit --audit-level=high` (not in CI)
   - `docker buildx build --platform linux/arm64 .` (unverified locally: docker daemon not running)
 - **Verified against**: bf87ce2 2026-10-29 (checks and every ref in this file; retro bumps it)
-- **Coding standards**: `eslint.config.mjs:1` (shared `@v-m-pioneer-trading/eslint-config` `base`), `package.json:19` lint with `--max-warnings 0`; plus `CLAUDE.md` "## Invariants the scheduler depends on" (:77) and "## Conventions" (:720)
+- **Coding standards**: `eslint.config.mjs:1` (shared `@v-m-pioneer-trading/eslint-config` `base`), `package.json:19` lint with `--max-warnings 0`; plus `CLAUDE.md` "## Invariants the scheduler depends on" (:77) and "## Conventions" (:734)
 - **Risk areas** (validator reviews diffs touching these on Opus). Each entry is a path/glob or a described kind of change, plus why it is risky:
   - Merge to `main` deploys to production (SSM redeploy of automation-service): `.github/workflows/container.yml:205-255`
   - Spend paths, live autopilot spends game credits unattended (sell, purchase, refuel, contract accept/deliver/fulfill, navigate fuel): `src/gameClients.ts:410,419,422`, `src/miningTask.ts:200`, `src/contractTask.ts:95,121,140`, `src/taskFsm.ts:186`, `src/contractDiscovery.ts:62`
@@ -28,11 +28,11 @@ How heinzelwerk agents work in this repo. Mode rules (single repo vs workspace) 
   - `POST /events`: `events:write`, `ai_` types only, actor overwritten with the verified sub: `src/controllers/events.controller.ts:34-51`, policy `src/auth.ts:64`
   - Every GET is unauthenticated (`ignoreCredentials()`) and public through CloudFront `/api/automation/v1/*`: a new GET or a leaked field is world-readable: `src/auth.ts:51-71`, `src/controllers/`
   - CloudFront forwards `/api/automation/v1/*` and `/api/automation/health` to this service, which is what makes every GET public: `mradomsky/infrastructure projects/spacetraders/main.tf`, lines 147-148 (verified 2026-10-29 @ 9fae0a1: `gh api repos/mradomsky/infrastructure/contents/projects/spacetraders/main.tf` → lines 147-148 are those two paths)
-  - Auth declaration on every route (`secured()` refuses undeclared routes; one literal scope per route): `src/server.ts:168-171,281`, `src/auth.ts:22-120`; auth decision 21 `CLAUDE.md` "## Inbound auth (decision 21)" (:575)
+  - Auth declaration on every route (`secured()` refuses undeclared routes; one literal scope per route): `src/server.ts:168-171,281`, `src/auth.ts:22-120`; auth decision 21 `CLAUDE.md` "## Inbound auth (decision 21)" (:589)
   - tsoa controllers and the route policy table (a controller method with no `routePolicy` entry refuses startup; its `@Extension("x-auth")` must match the entry, `openapi.test.ts` checks both directions, `x-auth` and the `security` derived from it; `omit` drops the ships and replan routes without a scheduler, metrics context without metrics, the digest without anomaly detection; never `@Security`, whose generated middleware has no module here and crashes the process): `src/controllers/`, `src/auth.ts:51-120`, `src/server.ts:274-281`, `openapi.json`
   - Postgres schema migrates on every boot, idempotent DDL, no runner, no down migration; DDL must stay `IF NOT EXISTS` additive: `src/db.ts:9-242`, `src/server.ts:393`
   - Anomaly webhook URL holds the Telegram bot token: never log it or `String(err)`: `src/webhookDelivery.ts:51,284-286`
-  - Operator `public_metadata` scopes are added to, never replaced: `CLAUDE.md:593`
+  - Operator `public_metadata` scopes are added to, never replaced: `CLAUDE.md:604`
   - infra paths: always a risk area (`../V-M-Pioneer-Trading_infrastructure/automation-service/`)
 - **Contracts** (see team-modes **Contract changes**; validator checks every diff touching these):
   - API: `README.md` "API" (:658); provider backend

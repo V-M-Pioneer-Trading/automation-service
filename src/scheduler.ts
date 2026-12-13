@@ -255,9 +255,9 @@ export class FleetScheduler {
    * Resolves once no tick is in flight, without starting one. The take route
    * awaits it after writing the flag (meta#191): the tick that read the ship
    * before the flag landed finishes its one action, as with pause, and every
-   * later tick sees the flag, so once take answers nothing more is dispatched. Back awaits it
-   * before its drop, so the drop sees that tick's result rather than being
-   * overwritten by it.
+   * later tick sees the flag, so once take answers nothing more is dispatched. Take and back
+   * both drop the task only after it (meta#289), so the drop sees that tick's result rather
+   * than being overwritten by it.
    */
   settled(): Promise<void> {
     return this.loop.settled();
@@ -308,7 +308,8 @@ export class FleetScheduler {
 
     // A manual ship (meta#191) is the operator's: read-only lookup (never
     // getOrCreate), then no getShip, no planner, no shadow log, no dispatch.
-    // In live mode a task it still holds is dropped and its contract released;
+    // Take already dropped the task (meta#289); in live mode a task still held, say after a take whose
+    // drop failed, is dropped here as the backstop and its contract released;
     // shadow leaves the row alone (it never writes ship_task). While the only
     // ship this service dispatches is manual, replans and contract discovery
     // do not run either: both exist to put that ship to work.

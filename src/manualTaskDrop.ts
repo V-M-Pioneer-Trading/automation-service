@@ -6,9 +6,10 @@ import { idleTask, isIdle, ShipTaskRepo } from "./shipTaskRepo";
 
 /**
  * Drops the task of a ship the operator has taken by hand (meta#191), on the
- * caller's transaction. The scheduler runs it on the first live tick after a
- * take; the back route runs it before it clears the flag, so a task left over
- * from a take while no live tick ran is never resumed.
+ * caller's transaction. The take route runs it after the flag and after the
+ * tick in flight has settled, in every mode (meta#289); the first live tick
+ * runs it as a backstop; the back route runs it before it clears the flag, so
+ * a task left over from a take whose drop failed is never resumed.
  *
  * The row is read `FOR UPDATE` and must still be manual and not idle, so the
  * scheduler and a back racing it drop once between them: a second drop finds
