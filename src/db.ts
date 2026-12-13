@@ -246,6 +246,15 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
     )
   `);
 
+  // Where the anomaly check got to in agent-service's reconcile differences
+  // (copyDifferences.ts): one row, so a restart neither loses nor re-raises one.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS copy_difference_cursor (
+      id SMALLINT PRIMARY KEY CHECK (id = 1),
+      last_id BIGINT NOT NULL
+    )
+  `);
+
   // Returned rather than logged here: db.ts has no event log and the caller
   // does. See `KnobClamp` for why a silent clamp is worth an audit entry.
   return knobClamps;

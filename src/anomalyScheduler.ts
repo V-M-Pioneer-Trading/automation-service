@@ -2,6 +2,7 @@ import type { Anomaly, AnomalyChecker, AnomalyRepo } from "./anomaly";
 import type { AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
 import type { EventLog } from "./eventLog";
+import type { CopyDifferenceSource } from "./copyDifferences";
 import { logFailure } from "./failureDetail";
 import type { GameClients } from "./gameClients";
 import { IntervalLoop } from "./intervalLoop";
@@ -90,6 +91,8 @@ export interface AnomalySchedulerDeps {
    * don't need a no-op wired in.
    */
   onAnomalyRecorded?: () => void;
+  /** What agent-service's reconcile found differing in the stored copy (meta#297); absent without game clients. */
+  copyDifferences?: CopyDifferenceSource;
 }
 
 /**
@@ -165,8 +168,11 @@ export class AnomalyScheduler {
     const knobValues = await knobs.getValues();
 
     const task = shipSymbol === null ? null : await tasks.get(shipSymbol);
-    const candidates = await checker.runChecks(shipSymbol ?? "unknown", task, knobValues);
+    const checked = await checker.runChecks(shipSymbol ?? "unknown", task, knobValues);
     if (this.isStopped()) return;
+    const pulled = await this.deps.copyDifferences?.pull();
+    if (this.isStopped()) return;
+    const candidates = [...checked, ...(pulled?.candidates ?? [])];
 
     const cooldownMs = knobValues["anomaly.dedupeCooldownMinutes"] * 60_000;
     const now = clock.now();
@@ -185,6 +191,10 @@ export class AnomalyScheduler {
       // sent; redelivery picks them up on a later tick.
       if (!rateLimited) rateLimited = await this.attemptDelivery(anomaly, signal);
     }
+
+    // Past every pulled row, deduped or not; skipped by a stop above, so a
+    // row not yet handled is pulled again rather than lost.
+    await pulled?.commit();
 
     if (!rateLimited) await this.redeliverMissed(signal);
   }

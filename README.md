@@ -238,6 +238,7 @@ change lands in the event log with the caller's verified `sub` as its actor.
 | `anomaly.errorRateWindowMinutes` | `5` | Window that fraction is computed over. |
 | `anomaly.marketStalenessMinutes` | `30` | Minutes since a ship last read an in-use market in person before it's flagged stale. |
 | `anomaly.dedupeCooldownMinutes` | `15` | How long a fired anomaly stays suppressed. |
+| `reconcile.intervalMinutes` | `5` | Minutes between full reconciles of agent-service's stored copy with the game; `0` switches the timer off (the reconcile on agent-service's start stays). Alert class: only an operator writes it. Whole minutes, 0 to 1440. |
 
 **Scouting is priced, not switched.** `scout.creditsPerRefresh` is both the
 value of a refresh and scouting's only weight. A separate weight would just

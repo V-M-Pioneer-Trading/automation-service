@@ -298,12 +298,12 @@ describe("the scheduler branches on the verdict, not the status code", () => {
 
       await tick(s, 5);
 
-      expect(agentService.calls.map((c) => c.url)).toEqual(Array(5).fill(`/ships/${SHIP}`));
+      expect(agentService.calls.map((c) => c.url)).toEqual(Array(5).fill(`/copy/ships/${SHIP}`));
       const errors = await detailsOf(events, "mining_tick_error");
       expect(errors).toHaveLength(5);
       for (const e of errors) {
         expect(e.failureKind).toBe("denied");
-        expect(e.request).toBe(`GET /ships/${SHIP}: 403`); // the game's sentence is in the container log only (#45)
+        expect(e.request).toBe(`GET /copy/ships/${SHIP}: 403`); // the game's sentence is in the container log only (#45)
       }
       const task = await tasks.get(SHIP);
       expect(task?.asteroidWaypoint).toBe("X1-BELT");

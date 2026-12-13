@@ -68,6 +68,27 @@ export interface AgentSnapshot {
   credits: number;
 }
 
+/**
+ * agent-service's stored copy of the game's state (meta#297): when it was last
+ * reconciled with the game, whether a reconcile is running, when agent-service
+ * started, and the id of its newest recorded difference.
+ */
+export interface CopyStatus {
+  lastReconciledAt: string | null;
+  reconciling: boolean;
+  startedAt: string;
+  latestDifferenceId: number;
+}
+
+/** One value the game held that the copy did not, found by a reconcile. */
+export interface CopyDifference {
+  id: number;
+  detectedAt: string;
+  kind: "ship" | "contract" | "agent";
+  subject: string;
+  fields: string[];
+}
+
 export interface MarketData {
   symbol: string;
   tradeGoods?: { symbol: string; sellPrice: number; purchasePrice: number }[];
@@ -247,6 +268,13 @@ export class UpstreamCallError extends Error {
   requestedShip?: string;
 
   /**
+   * The HTTP status of an answer that came back, absent when none did. Branch on
+   * `kind`, not on this: the one reader is the copy check (copyReconcile.ts),
+   * which must tell "agent-service has no /copy routes" (404) from a failure.
+   */
+  status?: number;
+
+  /**
    * `message` is the whole story — the internal URL and the upstream's body —
    * and goes to the container log only. `requestLine` is what may be shown to
    * anyone (#45): method, path, and the status with SpaceTraders' numeric
@@ -258,9 +286,10 @@ export class UpstreamCallError extends Error {
     message: string,
     public kind: UpstreamFailureKind,
     public requestLine?: string,
-    options?: { cause?: unknown }
+    options?: { cause?: unknown; status?: number }
   ) {
     super(message, options);
+    this.status = options?.status;
   }
 }
 
@@ -334,7 +363,8 @@ export function createGameClients(config: {
       throw new UpstreamCallError(
         `${init?.method ?? "GET"} ${url}: ${String(res.status)} ${text}`,
         classifyUpstreamStatus(res.status, text),
-        `${requestOf(init?.method ?? "GET", url)}: ${String(res.status)}${gameCode === undefined ? "" : ` (code ${String(gameCode)})`}`
+        `${requestOf(init?.method ?? "GET", url)}: ${String(res.status)}${gameCode === undefined ? "" : ` (code ${String(gameCode)})`}`,
+        { status: res.status }
       );
     }
     return text.length > 0 ? (JSON.parse(text) as T) : (undefined as T);
@@ -357,7 +387,7 @@ export function createGameClients(config: {
   return {
     getShip: async (shipSymbol: string) => {
       try {
-        return await callJson<ShipSnapshot>(`${config.agentServiceUrl}/ships/${shipSymbol}`);
+        return await callJson<ShipSnapshot>(`${config.agentServiceUrl}/copy/ships/${shipSymbol}`);
       } catch (err) {
         // So an event can name the ship that was actually asked about, not
         // whichever ship the scheduler is configured for.
@@ -366,9 +396,21 @@ export function createGameClients(config: {
       }
     },
 
-    getAgent: () => callJson<AgentSnapshot>(`${config.agentServiceUrl}/agent`),
+    // The reads come from agent-service's stored copy, never from the game
+    // (meta#297): a read spends no game request. A 503 while no copy exists yet
+    // is `unavailable`, which spends no retry budget.
+    getAgent: () => callJson<AgentSnapshot>(`${config.agentServiceUrl}/copy/agent`),
 
-    getContracts: () => callJson<Contract[]>(`${config.agentServiceUrl}/contracts`),
+    getContracts: () => callJson<Contract[]>(`${config.agentServiceUrl}/copy/contracts`),
+
+    getCopyStatus: () => callJson<CopyStatus>(`${config.agentServiceUrl}/copy`),
+
+    /** The one call that makes agent-service read the game in full. Only copyReconcile.ts sends it. */
+    reconcileCopy: () =>
+      callJson<{ lastReconciledAt: string }>(`${config.agentServiceUrl}/copy/reconcile`, { method: "POST" }),
+
+    getCopyDifferences: (after: number) =>
+      callJson<CopyDifference[]>(`${config.agentServiceUrl}/copy/differences?after=${String(after)}`),
 
     acceptContract: (contractId: string) =>
       callJson<{ agent: AgentSnapshot; contract: Contract }>(

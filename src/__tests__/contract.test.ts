@@ -111,14 +111,14 @@ describe("automation-service contract loop (meta#11)", () => {
 
     agent = startStubServer((req, body, res) => {
       const parsed = (body.length > 0 ? JSON.parse(body) : undefined) as StubBody;
-      if (req.url === "/agent" && req.method === "GET") {
+      if (req.url === "/copy/agent" && req.method === "GET") {
         respondJson(res, 200, { credits: 100_000 });
-      } else if (req.url === "/ships/MINING-1" && req.method === "GET") {
+      } else if (req.url === "/copy/ships/MINING-1" && req.method === "GET") {
         if (ship.nav.status === "IN_TRANSIT" && clock.now() >= new Date(ship.nav.route.arrival)) {
           ship.nav.status = "IN_ORBIT";
         }
         respondJson(res, 200, ship);
-      } else if (req.url === "/contracts" && req.method === "GET") {
+      } else if (req.url === "/copy/contracts" && req.method === "GET") {
         respondJson(res, 200, contracts);
       } else if (req.url?.match(/^\/contracts\/[\w-]+\/accept$/) && req.method === "POST") {
         const id = req.url.split("/")[2];
@@ -694,11 +694,11 @@ describe("automation-service contract loop (meta#11)", () => {
         ...fleet.calls.slice(before.fleet).map((c) => `fleet ${c.method} ${c.url}`),
         ...nav.calls.slice(before.nav).map((c) => `nav ${c.method} ${c.url}`),
       ].sort();
-      expect(log.filter((l) => l === "agent GET /contracts")).toHaveLength(1);
+      expect(log.filter((l) => l === "agent GET /copy/contracts")).toHaveLength(1);
       expect(log).toEqual(EXPECTED_IDLE_TICK_REQUESTS);
     }, 20_000);
   });
 });
 
 /** What one idle tick with nothing new to discover requests, pinned on main before meta#279: the refresh adds none. */
-const EXPECTED_IDLE_TICK_REQUESTS = ["agent GET /agent", "agent GET /contracts", "agent GET /ships/MINING-1", "nav GET /systems/X1-TEST/waypoints"];
+const EXPECTED_IDLE_TICK_REQUESTS = ["agent GET /copy/agent", "agent GET /copy/contracts", "agent GET /copy/ships/MINING-1", "nav GET /systems/X1-TEST/waypoints"];

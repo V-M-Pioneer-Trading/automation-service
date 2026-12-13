@@ -270,6 +270,14 @@ export const KNOB_DEFINITIONS = [
       "deciding on is flagged stale.",
   },
   {
+    name: "reconcile.intervalMinutes",
+    class: "alert",
+    default: 5,
+    min: 0,
+    max: 1440,
+    description: "Minutes between full reconciles of the stored copy with the game. 0 switches the timer off.",
+  },
+  {
     name: "anomaly.dedupeCooldownMinutes",
     class: "alert",
     default: 15,
@@ -343,6 +351,16 @@ export class KnobClassForbiddenError extends Error {
 export class KnobOutOfRangeError extends Error {
   constructor(name: string, value: number, min: number, max: number) {
     super(`${name} must be between ${String(min)} and ${String(max)}, got ${String(value)}`);
+  }
+}
+
+/** Knobs that count whole units; a fraction is refused at the write (the reconcile period is whole minutes). */
+const WHOLE_NUMBER_KNOBS: ReadonlySet<string> = new Set(["reconcile.intervalMinutes"]);
+
+export class KnobNotWholeError extends KnobOutOfRangeError {
+  constructor(name: string, value: number) {
+    super(name, value, 0, 0);
+    this.message = `${name} must be a whole number, got ${String(value)}`;
   }
 }
 
@@ -445,6 +463,7 @@ export class KnobRepo {
       if (allowedClasses !== undefined && !allowedClasses.includes(knob.class)) {
         throw new KnobClassForbiddenError(name, knob.class, allowedClasses);
       }
+      if (WHOLE_NUMBER_KNOBS.has(name) && !Number.isInteger(value)) throw new KnobNotWholeError(name, value);
       if (value < knob.min || value > knob.max) {
         throw new KnobOutOfRangeError(name, value, knob.min, knob.max);
       }

@@ -124,11 +124,11 @@ describe("automation-service mining loop", () => {
     multiGoodMode = false;
 
     agent = startStubServer((req, body, res) => {
-      if (req.url === "/agent" && req.method === "GET") {
+      if (req.url === "/copy/agent" && req.method === "GET") {
         respondJson(res, 200, { credits: 100_000 });
         return;
       }
-      if (req.url === "/ships/MINING-1" && req.method === "GET") {
+      if (req.url === "/copy/ships/MINING-1" && req.method === "GET") {
         // Real SpaceTraders auto-flips IN_TRANSIT -> IN_ORBIT once the arrival
         // time passes, with no client action required. Mirror that here against
         // the same fake clock the test controls, instead of leaving nav.status
@@ -142,7 +142,7 @@ describe("automation-service mining loop", () => {
         else respond();
         return;
       }
-      if (req.url === "/contracts" && req.method === "GET") {
+      if (req.url === "/copy/contracts" && req.method === "GET") {
         respondJson(res, 200, []); // no contracts in this suite — mining-only fixtures
         return;
       }

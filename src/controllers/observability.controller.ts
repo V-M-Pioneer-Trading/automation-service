@@ -65,6 +65,9 @@ const NOTABLE_EVENT_TYPES = [
   //     confident while drifting away from reality.
   "contract_discovery_error",
   "observation_write_error",
+  //   copy_reconcile_error: the stored copy is no longer being reconciled with
+  //     the game; reads keep answering from it, so nothing else shows it going stale.
+  "copy_reconcile_error",
 
   // An operational condition, not a failure: another replica holds the dispatch
   // lock and this process is standing by. Logged once per spell, not per tick.

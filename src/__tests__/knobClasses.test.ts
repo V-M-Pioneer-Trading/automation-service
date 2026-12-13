@@ -148,6 +148,16 @@ describe("knob classes", () => {
       expect(knob.value).toBe(0.1); // the rejected write never took effect
     });
 
+    it("refuses to let the supervisor write the reconcile period, the operator's decision (meta#297)", async () => {
+      for (const value of [0, 1, 60]) {
+        const res = await machineWrite("reconcile.intervalMinutes", value);
+        expect(res.status).toBe(403);
+        expect((res.body as ErrorBody).error.message).toMatch(/is an alert knob/);
+      }
+      const after = await request(app()).get("/api/automation/v1/planner/knobs");
+      expect(findKnob(after.body as KnobsBody, "reconcile.intervalMinutes").value).toBe(5);
+    });
+
     it("refuses to let the supervisor rewrite what the planner believes about the universe", async () => {
       const res = await machineWrite("travel.speedUnitsPerHourPrior", 999);
       expect(res.status).toBe(403);
@@ -237,6 +247,24 @@ describe("knob classes", () => {
     const events = await request(app()).get("/api/automation/v1/autopilot/events?limit=10");
     const changed = findChanged(events.body as EventsBody);
     expect(changed.detail).toMatchObject({ name: "anomaly.errorRateThreshold", newValue: 0.2, actor: TEST_ACTOR });
+  });
+
+  describe("reconcile.intervalMinutes (meta#297)", () => {
+    const put = (value: number) =>
+      request(app()).put("/api/automation/v1/planner/knobs/reconcile.intervalMinutes").set("Authorization", bearer()).send({ value });
+
+    it("is an alert knob, default 5, bounded 0 to 1440", async () => {
+      const res = await request(app()).get("/api/automation/v1/planner/knobs");
+      expect(findKnob(res.body as KnobsBody, "reconcile.intervalMinutes")).toMatchObject({ class: "alert", value: 5, default: 5, min: 0, max: 1440 });
+    });
+
+    it("lets an operator switch the timer off with 0", async () => {
+      expect((await put(0)).status).toBe(200);
+    });
+
+    it.each([2.5, -1, 1441])("refuses %s: whole minutes within bounds only", async (value) => {
+      expect((await put(value)).status).toBe(400);
+    });
   });
 
   it("deletes knobs dropped from the definitions, so no orphan lever survives a redeploy", async () => {

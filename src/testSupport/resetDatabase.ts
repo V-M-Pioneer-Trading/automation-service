@@ -24,6 +24,7 @@ const STATE_TABLES = [
   "travel_observation",
   "autopilot_state",
   "maintenance_progress",
+  "copy_difference_cursor",
 ];
 
 export interface ResetOptions {

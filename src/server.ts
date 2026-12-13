@@ -14,6 +14,8 @@ import type { Pool } from "pg";
 import { AnomalyChecker, AnomalyRepo } from "./anomaly";
 import type { AnomalyConfig } from "./anomalyScheduler";
 import { AnomalyScheduler } from "./anomalyScheduler";
+import { CopyDifferenceCursor, CopyDifferenceSource } from "./copyDifferences";
+import { CopyReconciler } from "./copyReconcile";
 import { declaring, routePolicy, type Policy, type Registrar } from "./auth";
 import { AutopilotLifecycle, LifecycleClosedError } from "./autopilotLifecycle";
 import { AutopilotState } from "./autopilotState";
@@ -245,6 +247,11 @@ export function createApp(options: AppOptions) {
       : null;
   retentionScheduler?.start();
 
+  // The stored copy's reconcile clock (meta#297), on the same footing: needs
+  // only the game clients, not an armed autopilot.
+  const copyReconciler = gameClients !== null ? new CopyReconciler({ clients: gameClients, knobs, events, clock }) : null;
+  copyReconciler?.start();
+
   const anomalyScheduler =
     anomaly !== undefined
       ? new AnomalyScheduler({
@@ -262,6 +269,8 @@ export function createApp(options: AppOptions) {
           shipSymbol: mining?.miningShipSymbol ?? null,
           intervalMs: anomaly.intervalMs,
           onAnomalyRecorded: () => scheduler?.requestReplan("anomaly"),
+          copyDifferences:
+            gameClients !== null ? new CopyDifferenceSource(gameClients, new CopyDifferenceCursor(pool)) : undefined,
         })
       : null;
   anomalyScheduler?.start();
@@ -364,7 +373,7 @@ export function createApp(options: AppOptions) {
   // Deliberately does NOT stop the fleet scheduler — that IS tied to
   // arm/abort, so a test that configures mining should POST /autopilot/abort.
   app.locals.stopBackgroundSchedulers = async () => {
-    await Promise.all([metricsScheduler?.stop(), anomalyScheduler?.stop(), retentionScheduler?.stop()]);
+    await Promise.all([metricsScheduler?.stop(), anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop()]);
   };
 
   // Test-only escape hatches from the real intervals — a test forces exactly
@@ -386,6 +395,11 @@ export function createApp(options: AppOptions) {
       await scheduler.forceTick();
     };
   }
+  if (copyReconciler !== null) {
+    app.locals.forceCopyReconcileTick = async () => {
+      await copyReconciler.forceTick();
+    };
+  }
   if (metricsScheduler !== null) {
     app.locals.forceMetricsTick = async () => {
       await metricsScheduler.forceTick();
@@ -402,7 +416,7 @@ export function createApp(options: AppOptions) {
     // The scrub's stop() returns at once rather than waiting out a batch, so
     // it never spends the shutdown deadline.
     stopSchedulers: async () => {
-      await Promise.all([scheduler?.stop(), metricsScheduler?.stop(), anomalyScheduler?.stop(), retentionScheduler?.stop(), legacyScrub.stop()]);
+      await Promise.all([scheduler?.stop(), metricsScheduler?.stop(), anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop(), legacyScrub.stop()]);
     },
   });
 

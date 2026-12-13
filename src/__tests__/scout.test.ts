@@ -92,11 +92,11 @@ describe("automation-service market scouting loop (meta#12)", () => {
     ship = makeShip();
 
     agent = startStubServer((req, _body, res) => {
-      if (req.url === "/agent" && req.method === "GET") {
+      if (req.url === "/copy/agent" && req.method === "GET") {
         respondJson(res, 200, { credits: 100_000 });
-      } else if (req.url === "/ships/MINING-1" && req.method === "GET") {
+      } else if (req.url === "/copy/ships/MINING-1" && req.method === "GET") {
         respondJson(res, 200, ship);
-      } else if (req.url === "/contracts" && req.method === "GET") {
+      } else if (req.url === "/copy/contracts" && req.method === "GET") {
         respondJson(res, 200, []);
       } else {
         respondJson(res, 404, { error: "unhandled: " + String(req.url) });
