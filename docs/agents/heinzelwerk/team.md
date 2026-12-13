@@ -35,6 +35,7 @@ How heinzelwerk agents work in this repo. Mode rules (single repo vs workspace) 
   - Anomaly webhook URL holds the Telegram bot token: never log it or `String(err)`: `src/webhookDelivery.ts:51,284-286`
   - Operator `public_metadata` scopes are added to, never replaced: `CLAUDE.md:604`
   - infra paths: always a risk area (`../V-M-Pioneer-Trading_infrastructure/automation-service/`)
+  - `src/copyReconcile.ts`: the only sender of `POST /copy/reconcile` (`src/gameClients.ts:416-417`), the one call that spends game requests on a timer (meta#297). A new caller (on a rejection, an error, an anomaly) or a looser `due` (`src/copyReconcile.ts:107-116`: one start reconcile per `startedAt`, this process's clock only) multiplies upstream calls; the backoff (`src/copyReconcile.ts:26-31`) and the 120 s deadline (`src/gameClients.ts:324`) bound a failing one. Started only by the real server (`src/server.ts:258-259`)
 - **Contracts** (see team-modes **Contract changes**; validator checks every diff touching these):
   - API: `README.md` "API" (:658); provider backend
   - Provided: `/api/automation/v1/*` and `/api/automation/health` in `src/controllers/health.controller.ts:14-26`, `src/controllers/autopilot.controller.ts:56`, `src/controllers/events.controller.ts:25`, `src/controllers/planner.controller.ts:46`, `src/controllers/observability.controller.ts:98` · consumers command-interface (`../command-interface/src/api/automationService.ts:14`), ai-service (out of scope: `../ai-service/src/automationServiceClient.ts:83-122`)
