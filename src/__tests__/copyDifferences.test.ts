@@ -104,7 +104,7 @@ describe("copy differences as anomalies", () => {
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({
       type: "copy_difference",
-      dedupeKey: "copy_difference:ship:SHIP-1",
+      dedupeKey: "copy_difference:ship:SHIP-1:cargo",
       detail: { kind: "ship", subject: "SHIP-1", fields: ["cargo"], differenceId: 1, detectedAt: "2026-01-01T00:00:00.000Z" },
     });
 
@@ -125,7 +125,7 @@ describe("copy differences as anomalies", () => {
 
   it("does not re-raise a row the dedupe cooldown suppressed after a restart", async () => {
     await boot().forceTick();
-    stub.rows = [diff(1, "SHIP-1", ["cargo"]), diff(2, "SHIP-1", ["fuel"])]; // same ship: the second is suppressed
+    stub.rows = [diff(1, "SHIP-1", ["cargo"]), diff(2, "SHIP-1", ["cargo"])]; // same ship, same fields: the second is suppressed
     stub.latest = 2;
     await boot().forceTick();
     expect(await anomalies()).toHaveLength(1);
@@ -134,6 +134,24 @@ describe("copy differences as anomalies", () => {
     await boot().forceTick();
     expect(await anomalies()).toHaveLength(1);
     expect(await new CopyDifferenceCursor(pool).get()).toBe(2);
+  });
+
+  it("keys on the sorted field set: another set of fields on the same ship raises its own anomaly, the same set does not", async () => {
+    await boot().forceTick();
+    stub.rows = [
+      diff(1, "SHIP-1", ["fuel", "cargo"]),
+      diff(2, "SHIP-1", ["cargo", "fuel"]), // same set in another order: deduped
+      diff(3, "SHIP-1", ["cargo"]), // another set: its own anomaly
+      diff(4, "SHIP-2", ["cargo"]), // another ship: its own anomaly
+    ];
+    stub.latest = 4;
+    await boot().forceTick();
+    const found = await anomalies();
+    expect(found.map((a) => a.dedupeKey).sort()).toEqual([
+      "copy_difference:ship:SHIP-1:cargo",
+      "copy_difference:ship:SHIP-1:cargo,fuel",
+      "copy_difference:ship:SHIP-2:cargo",
+    ]);
   });
 
   it("does not lose a row that arrives while this service is down", async () => {

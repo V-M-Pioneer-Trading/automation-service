@@ -36,7 +36,9 @@ const NOTHING: PulledDifferences = { candidates: [], commit: () => Promise.resol
 
 export const candidateOf = (d: CopyDifference): AnomalyCandidate => ({
   type: COPY_DIFFERENCE_ANOMALY,
-  dedupeKey: `${COPY_DIFFERENCE_ANOMALY}:${d.kind}:${d.subject}`,
+  // The field set is part of the key: another set of fields on the same entity inside the
+  // cooldown is a different finding and raises its own anomaly; the same set is deduped.
+  dedupeKey: `${COPY_DIFFERENCE_ANOMALY}:${d.kind}:${d.subject}:${[...d.fields].sort().join(",")}`,
   detail: { kind: d.kind, subject: d.subject, fields: d.fields, differenceId: d.id, detectedAt: d.detectedAt },
 });
 
