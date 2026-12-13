@@ -57,7 +57,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `autopilotState.ts` | In-memory status/mode, read synchronously by every tick. Changed only through `AutopilotLifecycle` | nothing |
 | `autopilotLifecycle.ts` | `AutopilotLifecycle`: every arm/pause/abort and the boot restore, serialized and persisted; `AutopilotStateRepo` (owns `autopilot_state`); the pure restart rule `restoredAfterRestart` | autopilotState, eventLog, anomaly (repo), transaction |
 | `handControl.ts` | `handControlVerdict`: the one copy of the hand-control rule (meta#191). `GET .../autopilot/ships/:s/hand-control` answers it; fleet-service and agent-service refuse an operator's hand action by that answer instead of restating the rule. Pure | autopilotState (types only) |
-| `manualTaskDrop.ts` | `dropManualTask`: drops the task of a manual ship on the caller's transaction and releases its contract (`ContractRepo.release`: `accepted`, owing `unitsDelivered` fewer). Used by the tick and by the back route (meta#191) | shipTaskRepo, contractRepo, eventLog |
+| `manualTaskDrop.ts` | `dropManualTask`: drops the task of a manual ship on the caller's transaction and releases its contract (`ContractRepo.release`: `accepted`, owing `unitsDelivered` fewer). Used by the take route (after `settled()`, meta#289), by the tick as a backstop and by the back route (meta#191) | shipTaskRepo, contractRepo, eventLog |
 | `shutdown.ts` | `shutdownGracefully` (the four steps, in order, under a deadline) and `installShutdownHandlers` (SIGTERM/SIGINT → exit code) | nothing |
 | `auth.ts` | `SCOPE_FLEET_CONTROL`, `SCOPE_EVENTS_WRITE`, `SCOPE_PLANNER_ADVISE`: the three scopes this service declares, one literal per route (decisions 20, 22). No verification: auth-service does that (decision 21) | nothing |
 | `config.ts` | `configFromEnv()`; every numeric env var validated positive; `ANOMALY_WEBHOOK_FORMAT` validated against `WEBHOOK_FORMATS`, `ANOMALY_TELEGRAM_CHAT_ID` required iff `telegram`, a `telegram` URL shape-checked (errors never quote it); `loadIntrospectionConfig()` for the center | fs, clerk-client, webhookDelivery (format list) |
@@ -244,13 +244,24 @@ for callers who look there first.
   manual rows out; `assignTarget` re-reads the flag after the planner's await;
   `ship_idle` and `consecutive_failures` skip it. Its task is dropped
   (`dropManualTask`: row `FOR UPDATE`, contract released, `idleTask`, one
-  `manual_task_dropped`) by the first live tick or by back, whichever comes
-  first, and never twice. The take route awaits `FleetScheduler.settled()`, so
-  the tick in flight when the flag lands finishes its one action, as with
-  pause, and nothing is dispatched once take has answered. Back awaits it too,
-  before its drop: a tick that read the ship before take saves its result
-  unchecked, and saving it over a dropped row would put the released contract
-  back to work with its delivered units subtracted twice.
+  `manual_task_dropped`) by the take route, in every mode, so both task reads
+  show the ship idle once take has answered (meta#289); the first live tick
+  and back drop it too as backstops, and never twice. The take route awaits
+  `FleetScheduler.settled()` and only then drops, in a second transaction after
+  the flag's: the tick in flight when the flag lands finishes its one action,
+  as with pause, and nothing is dispatched once take has answered. The order
+  is the fix: a tick that read the ship before take saves its result
+  unchecked, and saving it over an already dropped row would put the released
+  contract back to work with its delivered units subtracted twice. Back
+  awaits `settled()` before its drop for the same reason. Every take drops,
+  a repeat take included, which heals a take that crashed between the two
+  transactions; a thrown drop fails the take with a 500 (the flag is saved,
+  a retry drops). Take (like back) also releases the contract of a leftover
+  row for a ship this service does not dispatch. **Known limit:** with two
+  replicas `settled()` waits only for this process's tick, so a standby
+  serving take could drop while the lock holder's tick is mid-deliver, and
+  its save would put the task back with the released contract owing too many
+  units. Production runs one container; back has the same limit.
 
 ## Autopilot lifecycle and restarts (Q29)
 

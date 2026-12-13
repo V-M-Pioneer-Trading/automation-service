@@ -259,7 +259,7 @@ export class ShipTaskRepo {
    * Sets the manual flag (meta#191), creating an idle row for a ship that has
    * none: in live mode every ship is locked to hand actions, not only the
    * one this service dispatches. `changed` is false when the ship was already
-   * manual. The task itself is left as it is; dropping it is the scheduler's.
+   * manual. The task itself is left as it is here; the take route drops it after the flag (meta#289).
    */
   async takeManualControl(shipSymbol: string): Promise<{ task: ShipTask; changed: boolean }> {
     const { rows } = await this.pool.query<TaskRow>(

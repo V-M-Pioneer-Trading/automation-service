@@ -58,7 +58,15 @@ describe("manual control routes", () => {
   const base = "/api/automation/v1/autopilot";
 
   interface TaskBody {
-    task: { shipSymbol: string; manual: boolean; phase: string; updatedAt: string };
+    task: {
+      shipSymbol: string;
+      manual: boolean;
+      phase: string;
+      updatedAt: string;
+      contractId?: string | null;
+      asteroidWaypoint?: string | null;
+      unitsDelivered?: number;
+    };
   }
   interface EventsBody {
     events: { type: string; detail: Record<string, unknown> }[];
@@ -85,14 +93,14 @@ describe("manual control routes", () => {
       ]);
     });
 
-    it("take on an existing row keeps its task and sets manual", async () => {
+    it("take on an existing row drops its task and sets manual (meta#289)", async () => {
       await pool.query(
         `INSERT INTO ship_task (ship_symbol, phase, asteroid_waypoint, updated_at) VALUES ('MINING-1', 'SURVEY', 'X1-BELT', now())`
       );
       const a = app();
       const res = await take(a, "MINING-1");
       expect(res.status).toBe(200);
-      expect((res.body as TaskBody).task).toMatchObject({ manual: true, phase: "SURVEY" });
+      expect((res.body as TaskBody).task).toMatchObject({ manual: true, phase: "TRAVEL_TO_ASTEROID", asteroidWaypoint: null });
     });
 
     it("a second take is a no-op: 200, no second event", async () => {
@@ -163,13 +171,21 @@ describe("manual control routes", () => {
     it("take waits for the fleet tick in flight, and only after the flag is written", async () => {
       // The race itself (a tick blocked mid-dispatch) is driven in manualScheduler.test.ts; this pins the route's order.
       const flagAtSettle: (boolean | undefined)[] = [];
+      const droppedAtSettle: number[] = [];
       const settled = jest.spyOn(FleetScheduler.prototype, "settled").mockImplementation(async () => {
         flagAtSettle.push((await pool.query<{ manual: boolean }>(`SELECT manual FROM ship_task WHERE ship_symbol = 'MINING-1'`)).rows[0]?.manual);
+        droppedAtSettle.push((await pool.query(`SELECT 1 FROM event_log WHERE type = 'manual_task_dropped'`)).rowCount ?? -1);
       });
       try {
         const a = app();
+        await pool.query(
+          `INSERT INTO ship_task (ship_symbol, phase, asteroid_waypoint, updated_at) VALUES ('MINING-1', 'SURVEY', 'X1-BELT', now())`
+        );
         expect((await take(a, "MINING-1")).status).toBe(200);
         expect(flagAtSettle).toEqual([true]);
+        // The drop comes after settled() (meta#289): a tick in flight saves unchecked, so a drop before it would be undone.
+        expect(droppedAtSettle).toEqual([0]);
+        expect((await pool.query(`SELECT 1 FROM event_log WHERE type = 'manual_task_dropped'`)).rowCount).toBe(1);
         // Back waits too, before it drops anything or clears the flag.
         expect((await back(a, "MINING-1")).status).toBe(200);
         expect(settled).toHaveBeenCalledTimes(2);
@@ -195,6 +211,13 @@ describe("manual control routes", () => {
       await request(a).post(`${base}/abort`).set("Authorization", bearer()).send({});
 
       expect((await take(a, "MINING-1")).status).toBe(200);
+      // Take dropped the task (meta#289); put it back on the manual row, as a take that ran no drop would have left it,
+      // so back's own drop stays covered.
+      await pool.query(`UPDATE contract SET status = 'assigned', units_required = 30 WHERE contract_id = 'C-1'`);
+      await pool.query(
+        `UPDATE ship_task SET task_kind = 'contract', phase = 'CONTRACT_DELIVER', contract_id = 'C-1', trade_symbol = 'IRON_ORE',
+                market_waypoint = 'X1-MARKET', destination_waypoint = 'X1-DEST', units_delivered = 10 WHERE ship_symbol = 'MINING-1'`
+      );
       const returned = await back(a, "MINING-1");
       expect(returned.status).toBe(200);
       expect((returned.body as TaskBody & { task: { contractId: string | null } }).task.contractId).toBeNull();
@@ -203,7 +226,12 @@ describe("manual control routes", () => {
       );
       expect(contract.rows[0]).toEqual({ status: "accepted", units_required: 20 });
       const types = ((await request(a).get(`${base}/events`)).body as EventsBody).events.map((e) => e.type);
-      expect(types.slice(0, 3)).toEqual(["ship_manual_control_returned", "manual_task_dropped", "ship_manual_control_taken"]);
+      expect(types.slice(0, 4)).toEqual([
+        "ship_manual_control_returned",
+        "manual_task_dropped",
+        "manual_task_dropped",
+        "ship_manual_control_taken",
+      ]);
 
       await request(a).post(`${base}/arm`).set("Authorization", bearer()).send({ mode: "live" });
       await (a.locals.forceFleetTick as () => Promise<void>)();
@@ -310,6 +338,175 @@ describe("manual control routes", () => {
         expect(row.rows).toEqual([{ contract_id: null, manual: false, units_delivered: 0 }]);
         const dropped = ((await request(a).get(`${base}/events`)).body as EventsBody).events.filter((e) => e.type === "manual_task_dropped");
         expect(dropped).toHaveLength(1);
+      } finally {
+        releaseDeliver();
+        holding.closeAllConnections();
+        await new Promise<void>((resolve) => holding.close(() => { resolve(); }));
+      }
+    });
+  });
+
+  // meta#289: take drops the task inside the call, in every mode, so both task reads show the ship idle at once.
+  describe("take drops the task (meta#289)", () => {
+    const seedContractTask = async (): Promise<void> => {
+      await pool.query(
+        `INSERT INTO contract (contract_id, trade_symbol, destination_waypoint, units_required, total_payment, status,
+                               expected_profit, cycle_hours, travel_distance, procurement_market, evaluated_at)
+         VALUES ('C-1', 'IRON_ORE', 'X1-DEST', 30, 10000, 'assigned', 5000, 1, 10, 'X1-MARKET', now())`
+      );
+      await pool.query(
+        `INSERT INTO ship_task (ship_symbol, task_kind, phase, contract_id, trade_symbol, market_waypoint,
+                                destination_waypoint, units_delivered, updated_at)
+         VALUES ('MINING-1', 'contract', 'CONTRACT_DELIVER', 'C-1', 'IRON_ORE', 'X1-MARKET', 'X1-DEST', 10, now())`
+      );
+    };
+    const contractRow = async () =>
+      (await pool.query<{ status: string; units_required: number }>(`SELECT status, units_required FROM contract WHERE contract_id = 'C-1'`)).rows[0];
+    const droppedCount = async (a: Express) =>
+      ((await request(a).get(`${base}/events`)).body as EventsBody).events.filter((e) => e.type === "manual_task_dropped").length;
+    const arm = (a: Express, mode: "live" | "shadow") => request(a).post(`${base}/arm`).set("Authorization", bearer()).send({ mode });
+    const pause = (a: Express) => request(a).post(`${base}/pause`).set("Authorization", bearer()).send({});
+
+    it.each([
+      ["live, armed", async (a: Express) => { await arm(a, "live"); }],
+      ["live, paused", async (a: Express) => { await arm(a, "live"); await pause(a); }],
+      ["shadow, armed", async (a: Express) => { await arm(a, "shadow"); }],
+      ["disarmed", () => Promise.resolve()],
+    ])("%s: both reads show the ship idle and manual right after take, the contract released once", async (_name, setup) => {
+      const a = app();
+      await seedContractTask();
+      await setup(a);
+
+      const res = await take(a, "MINING-1");
+      expect(res.status).toBe(200);
+      expect((res.body as TaskBody).task).toMatchObject({ manual: true, contractId: null, asteroidWaypoint: null, unitsDelivered: 0 });
+      const single = (await request(a).get(`${base}/ships/MINING-1`)).body as TaskBody;
+      expect(single.task).toMatchObject({ manual: true, contractId: null, asteroidWaypoint: null, unitsDelivered: 0 });
+      const all = (await request(a).get(`${base}/ships`)).body as { tasks: TaskBody["task"][] };
+      expect(all.tasks).toEqual([expect.objectContaining({ shipSymbol: "MINING-1", manual: true, contractId: null, unitsDelivered: 0 })]);
+      expect(await contractRow()).toEqual({ status: "accepted", units_required: 20 });
+      expect(await droppedCount(a)).toBe(1);
+      // The drop is database-only: no upstream call.
+      expect(upstream.calls).toHaveLength(0);
+    });
+
+    it("a second take is a no-op: no second drop, no second taken event, units owed unchanged", async () => {
+      const a = app();
+      await seedContractTask();
+      expect((await take(a, "MINING-1")).status).toBe(200);
+      const again = await take(a, "MINING-1");
+      expect(again.status).toBe(200);
+      expect(await contractRow()).toEqual({ status: "accepted", units_required: 20 });
+      expect(await droppedCount(a)).toBe(1);
+      expect(await manualEvents(a)).toHaveLength(1);
+    });
+
+    it("a repeat take heals a take whose drop never ran", async () => {
+      const a = app();
+      await seedContractTask();
+      expect((await take(a, "MINING-1")).status).toBe(200);
+      // As a crash between the flag and the drop would have left it.
+      await pool.query(`UPDATE contract SET status = 'assigned', units_required = 30 WHERE contract_id = 'C-1'`);
+      await pool.query(
+        `UPDATE ship_task SET task_kind = 'contract', phase = 'CONTRACT_DELIVER', contract_id = 'C-1', units_delivered = 10 WHERE ship_symbol = 'MINING-1'`
+      );
+      const again = await take(a, "MINING-1");
+      expect((again.body as TaskBody).task).toMatchObject({ manual: true, contractId: null });
+      expect(await contractRow()).toEqual({ status: "accepted", units_required: 20 });
+      expect(await droppedCount(a)).toBe(2);
+      expect(await manualEvents(a)).toHaveLength(1);
+    });
+
+    it("take, then arm live and tick: the scheduler finds the row idle, still one drop and one release", async () => {
+      const a = app();
+      await seedContractTask();
+      expect((await take(a, "MINING-1")).status).toBe(200);
+      expect((await arm(a, "live")).status).toBe(200);
+      await (a.locals.forceFleetTick as () => Promise<void>)();
+      expect(await contractRow()).toEqual({ status: "accepted", units_required: 20 });
+      expect(await droppedCount(a)).toBe(1);
+      expect(upstream.calls).toHaveLength(0);
+    });
+
+    it("take waits for a tick held mid-deliver: its units are subtracted once, the row is idle, one drop", async () => {
+      // Same harness as 'back waits for a tick held mid-deliver': the ship is docked at the destination with 10 aboard
+      // and the deliver call is held until the test releases it.
+      let deliverReached = (): void => undefined;
+      const reached = new Promise<void>((resolve) => (deliverReached = resolve));
+      let releaseDeliver = (): void => undefined;
+      const held = new Promise<void>((resolve) => (releaseDeliver = resolve));
+      const holding = http.createServer((req, res) => {
+        const json = (status: number, body: unknown) => {
+          res.writeHead(status, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(body));
+        };
+        req.resume();
+        if (req.method === "GET" && req.url === "/ships/MINING-1") {
+          json(200, {
+            symbol: "MINING-1",
+            nav: { systemSymbol: "X1", waypointSymbol: "X1-DEST", status: "DOCKED", route: { arrival: new Date(0).toISOString() } },
+            cooldown: { expiration: null },
+            fuel: { current: 100, capacity: 100 },
+            cargo: { units: 10, capacity: 40, inventory: [{ symbol: "IRON_ORE", units: 10 }] },
+          });
+        } else if (req.method === "POST" && req.url === "/contracts/C-1/deliver") {
+          deliverReached();
+          void held.then(() => { json(200, { data: { contract: {} } }); });
+        } else {
+          json(500, { error: { message: `no call expected: ${String(req.method)} ${String(req.url)}` } });
+        }
+      });
+      await new Promise<void>((resolve) => holding.listen(0, "127.0.0.1", resolve));
+      const url = `http://127.0.0.1:${String((holding.address() as AddressInfo).port)}`;
+      try {
+        const a = createTestApp(pool, undefined, {
+          agentServiceUrl: url,
+          fleetServiceUrl: url,
+          navigationServiceUrl: url,
+          miningShipSymbol: "MINING-1",
+          schedulerIntervalMs: 100_000,
+          replanIntervalMs: 300_000,
+        });
+        apps.push(a);
+        await seedContractTask();
+        expect((await arm(a, "live")).status).toBe(200);
+
+        const tick = (a.locals.forceFleetTick as () => Promise<void>)();
+        await reached;
+
+        let flagWritten = (): void => undefined;
+        const written = new Promise<void>((resolve) => (flagWritten = resolve));
+        const original = Object.getOwnPropertyDescriptor(FleetScheduler.prototype, "settled")?.value as (this: FleetScheduler) => Promise<void>;
+        const settled = jest.spyOn(FleetScheduler.prototype, "settled").mockImplementation(function (this: FleetScheduler) {
+          flagWritten();
+          return original.call(this);
+        });
+        try {
+          let takeAnswered = false;
+          const taking = take(a, "MINING-1").then((res) => {
+            takeAnswered = true;
+            return res;
+          });
+          await written;
+          for (let i = 0; i < 20; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(takeAnswered).toBe(false);
+
+          releaseDeliver();
+          await tick;
+          const res = await taking;
+          expect(res.status).toBe(200);
+          expect((res.body as TaskBody).task).toMatchObject({ manual: true, contractId: null, unitsDelivered: 0 });
+        } finally {
+          settled.mockRestore();
+        }
+
+        // The tick delivered 10 more (20 in all); the drop after it saw that and released once: 30 - 20.
+        expect(await contractRow()).toEqual({ status: "accepted", units_required: 10 });
+        const row = await pool.query<{ contract_id: string | null; manual: boolean; units_delivered: number }>(
+          `SELECT contract_id, manual, units_delivered FROM ship_task WHERE ship_symbol = 'MINING-1'`
+        );
+        expect(row.rows).toEqual([{ contract_id: null, manual: true, units_delivered: 0 }]);
+        expect(await droppedCount(a)).toBe(1);
       } finally {
         releaseDeliver();
         holding.closeAllConnections();

@@ -193,6 +193,12 @@ export class AutopilotController extends Controller {
     // Take answers only once the tick that may have read the ship before the flag landed has finished: from then on
     // nothing more is dispatched for it. That tick's own action lands, as with pause; the answer shows the row after it.
     await scheduler?.settled();
+    // Then the task goes, in every mode and on every take, a repeat included (meta#289): both task reads show the ship
+    // idle once take has answered, not after the next live tick. It must come after settled(): that tick saves its
+    // result unchecked, so a drop before it would be undone and the released contract put back to work. The drop is
+    // idempotent (a second one finds the row idle), so a repeat take also heals one that crashed between the two
+    // transactions. A thrown drop fails the take: the flag is saved, a retry drops. The tick's own drop stays a backstop.
+    await withTransaction(pool, (client) => dropManualTask(client, clock, shipSymbol));
     return { task: (await tasks.get(shipSymbol)) ?? result.task };
   }
 
