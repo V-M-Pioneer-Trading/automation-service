@@ -316,13 +316,20 @@ function gameCodeOf(body: string): number | undefined {
 
 const CALL_TIMEOUT_MS = 15_000;
 
+/**
+ * A full reconcile walks every ship and contract at the gateway's rate (about 9 s for 60 ships,
+ * about 30 s for 1,100 contracts), so it gets its own deadline. On the shared one a reconcile
+ * still running would be reported as a failure.
+ */
+export const RECONCILE_TIMEOUT_MS = 120_000;
+
 export function createGameClients(config: {
   navigationServiceUrl: string;
   agentServiceUrl: string;
   fleetServiceUrl: string;
   authTokenSource: M2MTokenSource;
 }) {
-  async function callJson<T>(url: string, init?: RequestInit): Promise<T> {
+  async function callJson<T>(url: string, init?: RequestInit, timeoutMs = CALL_TIMEOUT_MS): Promise<T> {
     let m2mToken: string;
     try {
       m2mToken = await config.authTokenSource.getToken();
@@ -350,7 +357,7 @@ export function createGameClients(config: {
         // A hung navigation/agent/fleet-service call would otherwise block the
         // scheduler's re-entrancy guard forever, silently freezing all mining
         // progress with no recovery short of a restart.
-        signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
       throw new UpstreamCallError(`${init?.method ?? "GET"} ${url}: ${String(err)}`, "unavailable", `${requestOf(init?.method ?? "GET", url)}: no response`, {
@@ -407,7 +414,7 @@ export function createGameClients(config: {
 
     /** The one call that makes agent-service read the game in full. Only copyReconcile.ts sends it. */
     reconcileCopy: () =>
-      callJson<{ lastReconciledAt: string }>(`${config.agentServiceUrl}/copy/reconcile`, { method: "POST" }),
+      callJson<{ lastReconciledAt: string }>(`${config.agentServiceUrl}/copy/reconcile`, { method: "POST" }, RECONCILE_TIMEOUT_MS),
 
     getCopyDifferences: (after: number) =>
       callJson<CopyDifference[]>(`${config.agentServiceUrl}/copy/differences?after=${String(after)}`),

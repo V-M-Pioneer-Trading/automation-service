@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import type { AnomalyCandidate } from "./anomaly";
-import type { CopyDifference, GameClients } from "./gameClients";
+import { logFailure } from "./failureDetail";
+import { UpstreamCallError, type CopyDifference, type GameClients } from "./gameClients";
 
 /** agent-service answers at most this many differences per read; fewer means the walk is done. */
 const PAGE_SIZE = 100;
@@ -56,6 +57,9 @@ export const candidateOf = (d: CopyDifference): AnomalyCandidate => ({
  * yet, rolled back, or without a copy is not an anomaly of the fleet.
  */
 export class CopyDifferenceSource {
+  /** True after a failed read of the rows was logged, until one succeeds: one log per spell, not per tick. */
+  private readFailing = false;
+
   constructor(
     private readonly clients: Pick<GameClients, "getCopyStatus" | "getCopyDifferences">,
     private readonly cursor: CopyDifferenceCursor
@@ -84,8 +88,14 @@ export class CopyDifferenceSource {
         if (page.length < PAGE_SIZE || fresh.length === 0) break;
         after = Math.max(...fresh.map((d) => d.id));
       }
-    } catch {
-      // Keep what was read: the cursor moves only past rows actually held.
+      this.readFailing = false;
+    } catch (err) {
+      // Keep what was read: the cursor moves only past rows actually held. A copy
+      // that is absent or has none yet is not a failure; anything else would hold
+      // the cursor with nothing to say so, so it is logged once per spell.
+      const absent = err instanceof UpstreamCallError && (err.status === 404 || err.status === 503);
+      if (!absent && !this.readFailing) logFailure("copy_difference_read_error", err);
+      if (!absent) this.readFailing = true;
     }
     if (rows.length === 0) return NOTHING;
     const last = Math.max(...rows.map((d) => d.id));

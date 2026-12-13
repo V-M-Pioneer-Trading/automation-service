@@ -33,7 +33,7 @@ describe("copy differences as anomalies", () => {
   let pool: Pool;
   let clock: FakeClock;
   let repo: AnomalyRepo;
-  let stub: { rows: CopyDifference[]; latest: number; down: UpstreamCallError | null };
+  let stub: { rows: CopyDifference[]; latest: number; down: UpstreamCallError | null; readError: UpstreamCallError | null };
   let differencesCalls: number[];
   let reconcileCalls: jest.Mock;
   const schedulers: AnomalyScheduler[] = [];
@@ -50,7 +50,7 @@ describe("copy differences as anomalies", () => {
     await resetDatabase(pool);
     clock = new FakeClock(new Date("2026-01-01T00:00:00Z"));
     repo = new AnomalyRepo(pool, clock);
-    stub = { rows: [], latest: 0, down: null };
+    stub = { rows: [], latest: 0, down: null, readError: null };
     differencesCalls = [];
     reconcileCalls = jest.fn();
   });
@@ -68,6 +68,7 @@ describe("copy differences as anomalies", () => {
           : Promise.resolve<CopyStatus>({ lastReconciledAt: null, reconciling: false, startedAt: "2026-01-01T00:00:00Z", latestDifferenceId: stub.latest }),
       getCopyDifferences: (after: number) => {
         differencesCalls.push(after);
+        if (stub.readError !== null) return Promise.reject(stub.readError);
         return Promise.resolve(stub.rows.filter((d) => d.id > after).slice(0, 100));
       },
       reconcileCopy: reconcileCalls as never,
@@ -181,6 +182,24 @@ describe("copy differences as anomalies", () => {
     expect(await new EventLog(pool, clock).list(10)).toEqual([]);
     expect(error).not.toHaveBeenCalled();
     stub.down = null;
+    error.mockRestore();
+  });
+
+  it("logs a failing read of the rows once per spell and keeps the cursor where it was", async () => {
+    const error = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const scheduler = boot();
+    await scheduler.forceTick();
+    stub.rows = [diff(1, "SHIP-1", ["cargo"])];
+    stub.latest = 1;
+    stub.readError = new UpstreamCallError("500", "unavailable", "GET /copy/differences: 500", { status: 500 });
+    await scheduler.forceTick();
+    await scheduler.forceTick();
+    await scheduler.forceTick();
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(await new CopyDifferenceCursor(pool).get()).toBe(0);
+    stub.readError = null;
+    await scheduler.forceTick();
+    expect(await anomalies()).toHaveLength(1);
     error.mockRestore();
   });
 

@@ -27,6 +27,10 @@ describe("copy reconcile check", () => {
   let reconciler: CopyReconciler;
   /** Minutes since T0 at which a reconcile was sent. */
   let sentAt: number[];
+  /** Minutes at which a reconcile was tried, failed or not. */
+  let triedAt: number[];
+  /** What agent-service stamps as `lastReconciledAt` on a reconcile; `null` stamps nothing. */
+  let stamp: (() => string) | null;
   let copy: { last: string | null; startedAt: string; reconciling: boolean; absent: boolean; failReconcile: boolean };
   let reconcileCalls: jest.Mock;
 
@@ -44,15 +48,18 @@ describe("copy reconcile check", () => {
     knobs = new KnobRepo(pool);
     events = new EventLog(pool, clock);
     sentAt = [];
+    triedAt = [];
+    stamp = () => clock.now().toISOString();
     copy = { last: null, startedAt: T0.toISOString(), reconciling: false, absent: false, failReconcile: false };
     const gone = () =>
       new UpstreamCallError("GET /copy: 404", "malformed", "GET /copy: 404", { status: 404 });
     reconcileCalls = jest.fn(() => {
+      triedAt.push((clock.now().getTime() - T0.getTime()) / MINUTE);
       if (copy.absent) return Promise.reject(gone());
       if (copy.failReconcile) return Promise.reject(new UpstreamCallError("POST /copy/reconcile: 502", "unavailable", "POST /copy/reconcile: 502", { status: 502 }));
       sentAt.push((clock.now().getTime() - T0.getTime()) / MINUTE);
-      copy.last = clock.now().toISOString();
-      return Promise.resolve({ lastReconciledAt: copy.last });
+      if (stamp !== null) copy.last = stamp();
+      return Promise.resolve({ lastReconciledAt: copy.last ?? "" });
     });
     reconciler = new CopyReconciler({
       clients: fakeGameClients({
@@ -163,6 +170,28 @@ describe("copy reconcile check", () => {
     expect(sentAt).toEqual([0, 9]);
   });
 
+  it("fires once per period when this host's clock is ahead of agent-service's by more than the period", async () => {
+    stamp = () => new Date(clock.now().getTime() - 10 * MINUTE).toISOString(); // agent-service stamps ten minutes in the past
+    await run(11);
+    expect(sentAt).toEqual([0, 5, 10]);
+  });
+
+  it("fires once per period when agent-service's timestamp cannot be read, never at every check", async () => {
+    stamp = () => "not a date";
+    await run(11);
+    expect(sentAt).toEqual([0, 5, 10]);
+  });
+
+  it("sends at most one start reconcile per agent-service start, however long its answer stays stale", async () => {
+    await setKnob(0);
+    stamp = null; // agent-service never records the reconcile, so the start rule stays true there
+    await run(30);
+    expect(sentAt).toEqual([0]);
+    copy.startedAt = clock.now().toISOString(); // a new start
+    await run(5);
+    expect(sentAt).toEqual([0, 30]);
+  });
+
   it("does not send while a reconcile is already running", async () => {
     copy.reconciling = true;
     await run(10);
@@ -191,20 +220,37 @@ describe("copy reconcile check", () => {
       copy.failReconcile = true;
     });
 
+    it("spaces the attempts 1, 2, 4, 8, then 15 minutes", async () => {
+      await run(31);
+      expect(triedAt).toEqual([0, 1, 3, 7, 15, 30]);
+    });
+
+    it("starts the spacing over after a success", async () => {
+      await run(7);
+      expect(triedAt).toEqual([0, 1, 3, 7]);
+      copy.failReconcile = false;
+      await run(8); // minutes 8 to 15: the next attempt is due at 15 and succeeds
+      expect(sentAt).toEqual([15]);
+      copy.failReconcile = true;
+      copy.startedAt = new Date(clock.now().getTime() + 30_000).toISOString(); // a start after the last reconcile: due at once
+      await run(3);
+      expect(triedAt.slice(-3)).toEqual([15, 16, 18]); // a first failure waits 1 minute again, then 2
+    });
+
     it("is one attempt per check, never a tight loop", async () => {
       await reconciler.forceTick();
       expect(reconcileCalls).toHaveBeenCalledTimes(1);
       await run(4);
-      expect(reconcileCalls).toHaveBeenCalledTimes(6); // the first check plus one per minute
+      expect(reconcileCalls).toHaveBeenCalledTimes(3); // minutes 0, 1 and 3: the checks between wait out the backoff
     });
 
     it("records one event for the spell, not one per minute, and the next check succeeds when agent-service is back", async () => {
       await run(4);
       expect((await events.list(10)).map((e) => e.type)).toEqual(["copy_reconcile_error"]);
       copy.failReconcile = false;
-      clock.advance(MINUTE);
+      clock.advance(3 * MINUTE); // the backoff after the third failure ends at minute 7
       await reconciler.forceTick();
-      expect(sentAt).toEqual([5]);
+      expect(sentAt).toEqual([7]);
     });
   });
 });

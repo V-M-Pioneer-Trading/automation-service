@@ -18,27 +18,24 @@ export const COPY_CHECK_INTERVAL_MS = 60_000;
 export const COPY_ABSENT_LOG_INTERVAL_MS = 60 * 60 * 1000;
 
 /**
- * Whether a full reconcile is due. Pure, so the whole rule reads in one place:
- *
- *  - **start**: never reconciled, or agent-service started after its last
- *    reconcile (it has been restarted, so what it holds may be stale);
- *  - **timer**: the knob is above 0 and a period has passed since the last
- *    reconcile. The period counts from agent-service's own `lastReconciledAt`,
- *    so a restart of this service, a press of the button, or a reconcile on
- *    start all reset it, and the same period is never reconciled twice.
- *
- * With the knob at 0 only the start rule can fire.
+ * After a failed send the next attempt waits 1, 2, 4, 8 minutes, then this long
+ * and stays there. Fixed, not a knob: a walk that keeps failing (the game
+ * down, or a fleet that changed mid-walk) must not be retried every check, each
+ * try can spend a partial walk of game requests.
  */
-export function reconcileDue(status: CopyStatus, now: Date, intervalMinutes: number): boolean {
-  if (status.reconciling) return false;
-  if (status.lastReconciledAt === null) return true;
-  const last = Date.parse(status.lastReconciledAt);
-  const started = Date.parse(status.startedAt);
-  // An unreadable timestamp is not evidence that the copy is fresh.
-  if (Number.isNaN(last) || Number.isNaN(started)) return true;
-  if (last < started) return true;
-  return intervalMinutes > 0 && now.getTime() - last >= intervalMinutes * 60_000;
-}
+export const COPY_RETRY_CAP_MINUTES = 15;
+
+const MINUTE_MS = 60_000;
+
+/** The wait after the `failures`-th failure in a row: 1, 2, 4, 8, then the cap. */
+export const retryDelayMs = (failures: number): number => Math.min(2 ** (failures - 1), COPY_RETRY_CAP_MINUTES) * MINUTE_MS;
+
+/** A timestamp from agent-service as epoch ms, or null when absent or unreadable: unknown, never evidence. */
+const instantOf = (value: string | null): number | null => {
+  if (value === null) return null;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : ms;
+};
 
 const isAbsent = (err: unknown): boolean => err instanceof UpstreamCallError && err.status === 404;
 
@@ -61,6 +58,12 @@ export class CopyReconciler {
   private lastAbsentLogAt: number | null = null;
   /** True after a failure was recorded, until a check succeeds: one event per spell, not per minute. */
   private failing = false;
+  /** When this process's last successful send finished, on its own clock. The guard against a skewed remote timestamp. */
+  private lastSentAt: number | null = null;
+  /** The agent-service `startedAt` a successful reconcile has answered; one start reconcile per distinct value. */
+  private startAnswered: string | null = null;
+  private failuresInARow = 0;
+  private retryNotBefore = 0;
 
   constructor(private readonly deps: CopyReconcilerDeps) {
     this.loop = new IntervalLoop(COPY_CHECK_INTERVAL_MS, () => this.tick());
@@ -84,19 +87,63 @@ export class CopyReconciler {
     return this.loop.stopped;
   }
 
+  /**
+   * Whether a full reconcile is due. Only this process's clock decides the
+   * earliest send, so a remote timestamp can delay a send but never bring one
+   * forward:
+   *
+   *  - **start**: agent-service started (a `startedAt` this process has not
+   *    seen answered) and its copy was never reconciled, or last before that
+   *    start. At most one successful start reconcile per `startedAt`.
+   *  - **timer**: the knob is above 0 and a period has passed since this
+   *    process's last send *and* since agent-service's own `lastReconciledAt`
+   *    (a button press or a start reconcile there pushes the next send later).
+   *    A host clock ahead of agent-service's cannot make every check due: the
+   *    local guard holds the next send one period after the last.
+   *
+   * An unreadable remote timestamp is unknown: the local guard alone decides.
+   * With the knob at 0 only the start rule can fire.
+   */
+  private due(status: CopyStatus, nowMs: number, intervalMinutes: number): boolean {
+    if (status.reconciling) return false;
+    const last = instantOf(status.lastReconciledAt);
+    const started = instantOf(status.startedAt);
+    if (status.startedAt !== this.startAnswered) {
+      if (status.lastReconciledAt === null) return true;
+      if (last !== null && started !== null && last < started) return true;
+    }
+    if (intervalMinutes <= 0) return false;
+    const period = intervalMinutes * MINUTE_MS;
+    if (this.lastSentAt !== null && nowMs < this.lastSentAt + period) return false;
+    return last === null || nowMs >= last + period;
+  }
+
   private async tick(): Promise<void> {
     const { clients, knobs, clock } = this.deps;
     try {
+      if (clock.now().getTime() < this.retryNotBefore) return;
       const status = await clients.getCopyStatus();
       if (this.isStopped()) return;
       const minutes = (await knobs.getValues())["reconcile.intervalMinutes"];
       if (this.isStopped()) return;
-      if (!reconcileDue(status, clock.now(), minutes)) {
+      if (!this.due(status, clock.now().getTime(), minutes)) {
         this.failing = false;
         return;
       }
-      await clients.reconcileCopy();
+      try {
+        await clients.reconcileCopy();
+      } catch (err) {
+        if (!isAbsent(err)) {
+          this.failuresInARow += 1;
+          this.retryNotBefore = clock.now().getTime() + retryDelayMs(this.failuresInARow);
+        }
+        throw err;
+      }
       this.failing = false;
+      this.failuresInARow = 0;
+      this.retryNotBefore = 0;
+      this.lastSentAt = clock.now().getTime();
+      this.startAnswered = status.startedAt;
     } catch (err) {
       if (isAbsent(err)) {
         this.noteAbsent();

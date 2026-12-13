@@ -143,6 +143,11 @@ export interface AppOptions {
   retention?: RetentionConfig;
   /** Optional: needs a webhook URL, so a deployment without one doesn't run checks that can't deliver anywhere. */
   anomaly?: AnomalyConfig;
+  /**
+   * Starts the reconcile clock (copyReconcile.ts). Only the real server asks: a test app that
+   * builds game clients would otherwise leave a live loop behind it. `forceTick` works without it.
+   */
+  copyReconcile?: boolean;
   corsAllowedOrigin?: string;
   /**
    * What gameClients presents as `Authorization` on every outbound call to
@@ -167,6 +172,7 @@ export function createApp(options: AppOptions) {
     metrics,
     retention,
     anomaly,
+    copyReconcile = false,
     corsAllowedOrigin = "http://localhost:3000",
     authTokenSource,
     policy = routePolicy,
@@ -250,7 +256,7 @@ export function createApp(options: AppOptions) {
   // The stored copy's reconcile clock (meta#297), on the same footing: needs
   // only the game clients, not an armed autopilot.
   const copyReconciler = gameClients !== null ? new CopyReconciler({ clients: gameClients, knobs, events, clock }) : null;
-  copyReconciler?.start();
+  if (copyReconcile) copyReconciler?.start();
 
   const anomalyScheduler =
     anomaly !== undefined
@@ -460,6 +466,7 @@ if (require.main === module) {
             telegramChatId: config.anomalyTelegramChatId,
             intervalMs: config.anomalyIntervalMs,
           },
+          copyReconcile: true,
           corsAllowedOrigin: config.corsAllowedOrigin,
           authTokenSource,
         });
