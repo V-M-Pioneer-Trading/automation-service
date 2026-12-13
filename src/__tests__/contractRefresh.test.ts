@@ -116,7 +116,7 @@ describe("contract refresh from the game's unitsFulfilled (meta#279)", () => {
   });
 
   it("ignores an offered contract with no row", async () => {
-    await discover([offered("C-9", 30, 20)]);
+    await repo.refreshFromGame([offered("C-9", 30, 20)]);
     expect((await pool.query("SELECT 1 FROM contract")).rowCount).toBe(0);
   });
 

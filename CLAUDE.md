@@ -86,6 +86,9 @@ for callers who look there first.
   *before* releasing, or a standby would start dispatching alongside an
   in-flight tick. The lock holds a pooled connection for as long as it is
   held, so a `pool.end()` without a preceding `stop()` will wait forever.
+- **Discovery refreshes owed units from the list it already read** (meta#279):
+  `refreshFromGame` lowers an `accepted` row to the game's remaining units (never
+  raises it, never touches `assigned` rows) and marks a hand-fulfilled one `fulfilled`.
 - **Contract discovery runs once per tick, not once per ship.** What is on
   offer belongs to the agent, not to whichever ship is idle. `assignTarget`
   takes an already-read ship so one assignment costs one ship read.

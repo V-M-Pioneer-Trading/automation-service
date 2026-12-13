@@ -622,18 +622,18 @@ describe("automation-service contract loop (meta#11)", () => {
       await seedRow("assigned", 10, { required: 10, fulfilled: 4 });
       await seedTask("CONTRACT_PURCHASE", 4);
       failPurchase = true;
-      let hit = false;
+      const hits: string[] = [];
       // ShipTaskRepo.save is the only statement that sets task_kind; the failed ticks before it use recordFailure.
       const flakyPool = makeFlakyPool(pool, (sql) => {
-        hit = hit || sql.includes("SET task_kind");
+        if (sql.includes("SET task_kind")) hits.push(sql);
         return sql.includes("SET task_kind");
       });
       const gateway = createTestApp(flakyPool, clock, options());
       gateways.push(gateway);
       await retryLimitOne(gateway);
       await arm(gateway);
-      for (let i = 0; i < 20 && !hit; i++) await forceFleetTick(gateway);
-      expect(hit).toBe(true);
+      for (let i = 0; i < 20 && hits.length === 0; i++) await forceFleetTick(gateway);
+      expect(hits).toHaveLength(1);
       expect(await contractRow()).toEqual({ status: "assigned", units_required: 10 }); // main: already released
       expect(await taskRow()).toEqual({ contract_id: "C-1", units_delivered: 4 });
     }, 20_000);
