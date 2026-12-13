@@ -171,3 +171,31 @@ describe("gameClients outbound credential", () => {
     });
   });
 });
+
+describe("gameClients call deadlines", () => {
+  let upstream: Stub | null = null;
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await upstream?.close();
+    upstream = null;
+  });
+
+  it("gives the reconcile its own 120 s deadline and keeps 15 s for every other call", async () => {
+    upstream = await startStub(() => ({ status: 200, body: {} }));
+    const timeout = jest.spyOn(AbortSignal, "timeout");
+    const clients = createGameClients({
+      navigationServiceUrl: upstream.url,
+      agentServiceUrl: upstream.url,
+      fleetServiceUrl: upstream.url,
+      authTokenSource: { getToken: () => Promise.resolve("t") },
+    });
+
+    await clients.reconcileCopy();
+    await clients.getAgent();
+    await clients.getCopyStatus();
+    await clients.getCopyDifferences(0);
+    await clients.getShip("S-1");
+
+    expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([120_000, 15_000, 15_000, 15_000, 15_000]);
+  });
+});

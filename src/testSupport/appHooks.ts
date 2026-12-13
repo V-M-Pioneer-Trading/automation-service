@@ -9,7 +9,7 @@
 
 import type { Express } from "express";
 
-type HookName = "stopBackgroundSchedulers" | "forceAnomalyTick" | "forceFleetTick" | "forceMetricsTick";
+type HookName = "stopBackgroundSchedulers" | "forceAnomalyTick" | "forceCopyReconcileTick" | "forceFleetTick" | "forceMetricsTick";
 
 function callHook(app: Express, name: HookName): Promise<void> {
   const hook = (app.locals as Partial<Record<HookName, () => Promise<void>>>)[name];
@@ -19,5 +19,6 @@ function callHook(app: Express, name: HookName): Promise<void> {
 
 export const stopBackgroundSchedulers = (app: Express): Promise<void> => callHook(app, "stopBackgroundSchedulers");
 export const forceAnomalyTick = (app: Express): Promise<void> => callHook(app, "forceAnomalyTick");
+export const forceCopyReconcileTick = (app: Express): Promise<void> => callHook(app, "forceCopyReconcileTick");
 export const forceFleetTick = (app: Express): Promise<void> => callHook(app, "forceFleetTick");
 export const forceMetricsTick = (app: Express): Promise<void> => callHook(app, "forceMetricsTick");

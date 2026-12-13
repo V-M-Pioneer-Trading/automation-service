@@ -76,7 +76,7 @@ describe("automation-service anomaly detection (meta#15)", () => {
       res.end();
     });
     agent = startStubServer((req, _body, res) => {
-      if (req.url === "/agent" && req.method === "GET") {
+      if (req.url === "/copy/agent" && req.method === "GET") {
         respondJson(res, 200, { credits });
         return;
       }

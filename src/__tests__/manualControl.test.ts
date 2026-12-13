@@ -254,7 +254,7 @@ describe("manual control routes", () => {
           res.end(JSON.stringify(body));
         };
         req.resume();
-        if (req.method === "GET" && req.url === "/ships/MINING-1") {
+        if (req.method === "GET" && req.url === "/copy/ships/MINING-1") {
           json(200, {
             symbol: "MINING-1",
             nav: { systemSymbol: "X1", waypointSymbol: "X1-DEST", status: "DOCKED", route: { arrival: new Date(0).toISOString() } },
@@ -441,7 +441,7 @@ describe("manual control routes", () => {
           res.end(JSON.stringify(body));
         };
         req.resume();
-        if (req.method === "GET" && req.url === "/ships/MINING-1") {
+        if (req.method === "GET" && req.url === "/copy/ships/MINING-1") {
           json(200, {
             symbol: "MINING-1",
             nav: { systemSymbol: "X1", waypointSymbol: "X1-DEST", status: "DOCKED", route: { arrival: new Date(0).toISOString() } },

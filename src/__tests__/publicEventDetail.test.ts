@@ -110,7 +110,7 @@ describe("public event detail never names an internal address (#45)", () => {
     // Agent- and navigation-service: everything is a 500 carrying every leak,
     // except what a test lets answer.
     upstream = await startStub((req: Recorded) => {
-      if (shipAnswers && req.method === "GET" && req.url === `/ships/${SHIP}`) return { status: 200, body: ship() };
+      if (shipAnswers && req.method === "GET" && req.url === `/copy/ships/${SHIP}`) return { status: 200, body: ship() };
       if (req.method === "GET" && req.url === `/waypoints/${MARKET}/market`) return marketReply;
       return { status: 500, body: LEAKY_BODY };
     });
@@ -179,7 +179,7 @@ describe("public event detail never names an internal address (#45)", () => {
     const events = await publicEvents(g);
     const errors = events.filter((e) => e.type === "mining_tick_error");
     expect(errors).toHaveLength(1);
-    expect(errors[0].detail.request).toBe(`GET /ships/${SHIP}: 500 (code 4000)`);
+    expect(errors[0].detail.request).toBe(`GET /copy/ships/${SHIP}: 500 (code 4000)`);
     expect(errors[0].detail).not.toHaveProperty("message");
     expect(loggedFailures(LEAKS[0])).toHaveLength(1);
   });
@@ -192,7 +192,7 @@ describe("public event detail never names an internal address (#45)", () => {
     const events = await publicEvents(g);
     const discovery = events.filter((e) => e.type === "contract_discovery_error");
     expect(discovery).toHaveLength(1);
-    expect(discovery[0].detail.request).toBe("GET /contracts: 500 (code 4000)");
+    expect(discovery[0].detail.request).toBe("GET /copy/contracts: 500 (code 4000)");
     expect(discovery[0].detail.failureKind).toBe("unavailable");
     // Once per failure event: discovery, then the planner's failed read.
     expect(errorEvents(events).length).toBeGreaterThanOrEqual(2);
@@ -301,7 +301,7 @@ describe("describeFailure", () => {
       const err = await upstreamFailure(504, body);
       if (body === leak) expect(String(err)).toContain(leak); // the full text is still there, for the log
       const out = describeFailure(err);
-      expect(out).toMatch(new RegExp(`^GET /ships/${SHIP}: 504( \\(code 4214\\))?$`));
+      expect(out).toMatch(new RegExp(`^GET /copy/ships/${SHIP}: 504( \\(code 4214\\))?$`));
       expect(out).toMatch(new RegExp(PUBLIC_REQUEST_PATTERN)); // so the read-side guard keeps it
       expectClean(out);
     }
@@ -328,7 +328,7 @@ describe("describeFailure", () => {
         (e: unknown) => e
       );
     })();
-    expect(describeFailure(err)).toBe(`GET /ships/${SHIP}: no response (ECONNREFUSED)`);
+    expect(describeFailure(err)).toBe(`GET /copy/ships/${SHIP}: no response (ECONNREFUSED)`);
     expect(describeFailure(err)).toMatch(new RegExp(PUBLIC_REQUEST_PATTERN));
   });
 
@@ -343,6 +343,6 @@ describe("describeFailure", () => {
 
   it("a SpaceTraders code survives; its message does not", async () => {
     const err = await upstreamFailure(403, { error: { message: "Agent does not own or cannot access ship MINING-1.", code: 4225 } });
-    expect(describeFailure(err)).toBe(`GET /ships/${SHIP}: 403 (code 4225)`);
+    expect(describeFailure(err)).toBe(`GET /copy/ships/${SHIP}: 403 (code 4225)`);
   });
 });

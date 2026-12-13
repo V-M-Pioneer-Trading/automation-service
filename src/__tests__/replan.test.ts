@@ -88,11 +88,11 @@ describe("automation-service fleet replan (meta#13)", () => {
     includeAsteroidField = true;
 
     agent = startStubServer((req, _body, res) => {
-      if (req.url === "/agent" && req.method === "GET") {
+      if (req.url === "/copy/agent" && req.method === "GET") {
         respondJson(res, 200, { credits: 100_000 });
-      } else if (req.url === "/ships/MINING-1" && req.method === "GET") {
+      } else if (req.url === "/copy/ships/MINING-1" && req.method === "GET") {
         respondJson(res, 200, makeShip());
-      } else if (req.url === "/contracts" && req.method === "GET") {
+      } else if (req.url === "/copy/contracts" && req.method === "GET") {
         respondJson(res, 200, []);
       } else {
         respondJson(res, 404, { error: "unhandled: " + String(req.url) });
@@ -266,10 +266,10 @@ describe("automation-service fleet replan (meta#13)", () => {
     // Wait for the first natural tick: it creates the ship_task row via
     // getOrCreate and calls assignTarget once through the normal per-ship path
     // (no replan has been requested yet).
-    for (let t = 0; t < 50 && agent.calls.filter((c) => c.url === "/contracts").length < 1; t++) {
+    for (let t = 0; t < 50 && agent.calls.filter((c) => c.url === "/copy/contracts").length < 1; t++) {
       await forceFleetTick(gateway);
     }
-    expect(agent.calls.filter((c) => c.url === "/contracts").length).toBe(1);
+    expect(agent.calls.filter((c) => c.url === "/copy/contracts").length).toBe(1);
 
     // Request a replan between tick 1 and tick 2. The next tick (tick 2) will
     // run the replan, which considers the still-idle ship. With the fix, that
@@ -284,6 +284,6 @@ describe("automation-service fleet replan (meta#13)", () => {
     // would produce (replan's call plus a second, duplicate normal-path call
     // in the same tick). Checked promptly, well before tick 3 (~4500ms) could
     // add a third call of its own.
-    expect(agent.calls.filter((c) => c.url === "/contracts").length).toBe(2);
+    expect(agent.calls.filter((c) => c.url === "/copy/contracts").length).toBe(2);
   }, 10_000);
 });

@@ -115,15 +115,15 @@ describe("automation-service planner (meta#10)", () => {
     fleetShouldFail = false;
 
     agent = startStubServer((req, _body, res) => {
-      if (req.url === "/agent" && req.method === "GET") {
+      if (req.url === "/copy/agent" && req.method === "GET") {
         respondJson(res, 200, { credits });
         return;
       }
-      if (req.url === "/ships/MINING-1" && req.method === "GET") {
+      if (req.url === "/copy/ships/MINING-1" && req.method === "GET") {
         respondJson(res, 200, makeShip());
         return;
       }
-      if (req.url === "/contracts" && req.method === "GET") {
+      if (req.url === "/copy/contracts" && req.method === "GET") {
         respondJson(res, 200, []); // no contracts in this suite — mining-only fixtures
         return;
       }

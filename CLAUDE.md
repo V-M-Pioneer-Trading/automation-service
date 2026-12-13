@@ -644,8 +644,11 @@ any `detail.actor` in the body.
 
 ## Upstream services and SpaceTraders facts
 
-- Reads and buy/sell go to **agent-service** (`/ships/:s`, `/agent`,
-  `/contracts`, `/ships/:s/sell|purchase`); ship movement and mining actions
+- Reads come from agent-service's stored copy (`/copy/ships/:s`, `/copy/agent`,
+  `/copy/contracts`; no read of ours reaches the game, meta#297) and buy/sell go
+  to **agent-service** (`/ships/:s/sell|purchase`); `copyReconcile.ts` is the only
+  sender of `POST /copy/reconcile`, from its own 60 s check and never from a
+  rejection, error or anomaly; ship movement and mining actions
   go to **fleet-service** (`/ships/:s/orbit|dock|navigate|survey|extract/survey|refuel`,
   `/contracts/:id/deliver`); waypoints and markets go to
   **navigation-service**.
