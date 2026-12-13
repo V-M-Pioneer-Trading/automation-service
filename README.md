@@ -898,7 +898,9 @@ Everything the implementation deliberately doesn't do yet, in one place.
   fan-out.
 - **One system.** Every candidate must be in the ship's current system.
 - **Contracts evaluate only their first deliverable.** Multi-good contracts
-  aren't supported.
+  aren't supported. Only the first deliverable's `unitsFulfilled` is read back from the game (meta#279), so a contract with two
+  deliverables whose first was delivered by hand shows 0 owed and is retried at `CONTRACT_FULFILL` (known limit).
+  The refresh also reaches only contracts the list shows: one missing from it or expired is not refreshed.
 - **Shadow mode doesn't discover contracts.** Accepting one is a real mutation,
   so a shadow preview scores only contracts already accepted; live mode would
   also have evaluated anything new on offer.

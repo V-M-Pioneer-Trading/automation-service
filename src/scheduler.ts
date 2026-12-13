@@ -574,9 +574,14 @@ export class FleetScheduler {
         // Both writes must land together (meta#30) — a crash between them would
         // otherwise leave the contract "assigned" with no ship_task pointing at
         // it, and assigned contracts are never re-offered to the planner.
+        // The claim is guarded and the task is built from the row it returns:
+        // `contract` is the planner's earlier read, and a refresh or another
+        // ship may have changed it since (meta#279). Null: not ours any more,
+        // the ship stays idle and is replanned next tick.
         await withTransaction(pool, async (client) => {
-          await new ContractRepo(client, clock).setStatus(contract.contractId, "assigned");
-          await new ShipTaskRepo(client, clock).save(startContractTask(task, contract));
+          const claimed = await new ContractRepo(client, clock).claim(contract.contractId);
+          if (claimed === null) return;
+          await new ShipTaskRepo(client, clock).save(startContractTask(task, claimed));
         });
         return;
       }
@@ -606,7 +611,7 @@ export class FleetScheduler {
    * never coming back.
    */
   private async handleTickFailure(task: ShipTask, err: unknown): Promise<void> {
-    const { events, knobs, tasks, contracts, shipSymbol } = this.deps;
+    const { events, knobs, tasks, pool, clock, shipSymbol } = this.deps;
     const kind = verdictOf(err);
     // Which budget this failure is spent against. Both counters keep moving —
     // their sum is what lets the `consecutive_failures` alarm name a stuck
@@ -651,11 +656,15 @@ export class FleetScheduler {
       return;
     }
     // Release an abandoned contract back to the pool rather than leaving it
-    // permanently "assigned" to a ship that's given up on it.
-    if (task.taskKind === "contract" && task.contractId !== null) {
-      await contracts.setStatus(task.contractId, "accepted");
-    }
-    await tasks.save(idleTask(task));
+    // permanently "assigned" to a ship that's given up on it, owing what was
+    // not delivered (meta#279). One transaction with the task save: after a crash
+    // between them the row would be lowered while the task still counts the same units.
+    await withTransaction(pool, async (client) => {
+      if (task.taskKind === "contract" && task.contractId !== null) {
+        await new ContractRepo(client, clock).release(task.contractId, task.unitsDelivered);
+      }
+      await new ShipTaskRepo(client, clock).save(idleTask(task));
+    });
     await events.append("mining_task_failed", {
       shipSymbol,
       asteroidWaypoint: task.asteroidWaypoint,

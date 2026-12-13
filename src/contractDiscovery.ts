@@ -28,6 +28,10 @@ export async function discoverAndEvaluateContracts(deps: {
 
   const [offered, known] = await Promise.all([clients.getContracts(), contracts.knownIds()]);
 
+  // Hand deliveries and hand fulfilments (meta#279): from the read just made, no
+  // further request. Before the early return, so it runs on every idle tick.
+  await contracts.refreshFromGame(offered);
+
   // Contracts SpaceTraders already shows as accepted but this agent has no
   // local row for (meta#28): a prior run's acceptContract succeeded but the
   // following record write failed — accept and record are not atomic. They

@@ -540,4 +540,165 @@ describe("automation-service contract loop (meta#11)", () => {
     // recovery end to end regardless of which status was observed above.
     await waitForTaskPhase(gateway, "CONTRACT_PURCHASE");
   }, 20_000);
+
+  describe("meta#279: units owed follow the game, the claim is guarded", () => {
+    const base = "/api/automation/v1/autopilot";
+    const options = () => ({
+      agentServiceUrl: agentUrl,
+      fleetServiceUrl: fleetUrl,
+      navigationServiceUrl: navUrl,
+      miningShipSymbol: "MINING-1",
+      schedulerIntervalMs: 100_000,
+      replanIntervalMs: 300_000,
+    });
+
+    /** A contract the game lists as accepted with `fulfilled` of `required` delivered, and the row this service holds for it. */
+    const seedRow = async (status: string, unitsRequired: number, game: { required: number; fulfilled: number; fulfilledFlag?: boolean }) => {
+      contracts = [
+        makeContract({
+          id: "C-1",
+          accepted: true,
+          fulfilled: game.fulfilledFlag ?? false,
+          terms: {
+            deadline: "2026-06-01T00:00:00Z",
+            payment: { onAccepted: 1000, onFulfilled: 19000 },
+            deliver: [{ tradeSymbol: "IRON_ORE", destinationSymbol: "X1-TEST-DEST", unitsRequired: game.required, unitsFulfilled: game.fulfilled }],
+          },
+        }),
+      ];
+      await pool.query(
+        `INSERT INTO contract (contract_id, trade_symbol, destination_waypoint, units_required, total_payment, status,
+                               expected_profit, cycle_hours, travel_distance, procurement_market, evaluated_at)
+         VALUES ('C-1', 'IRON_ORE', 'X1-TEST-DEST', $1, 20000, $2, 5000, 1, 20, 'X1-TEST-MARKET', now())`,
+        [unitsRequired, status]
+      );
+    };
+    const seedTask = (phase: string, unitsDelivered: number) =>
+      pool.query(
+        `INSERT INTO ship_task (ship_symbol, task_kind, phase, contract_id, trade_symbol, market_waypoint,
+                                destination_waypoint, units_delivered, updated_at)
+         VALUES ('MINING-1', 'contract', $1, 'C-1', 'IRON_ORE', 'X1-TEST-MARKET', 'X1-TEST-DEST', $2, now())`,
+        [phase, unitsDelivered]
+      );
+    const contractRow = async () =>
+      (await pool.query<{ status: string; units_required: number }>("SELECT status, units_required FROM contract WHERE contract_id = 'C-1'")).rows[0];
+    const taskRow = async () =>
+      (await pool.query<{ contract_id: string | null; units_delivered: number }>("SELECT contract_id, units_delivered FROM ship_task")).rows[0];
+    const arm = (g: ReturnType<typeof createTestApp>) => request(g).post(`${base}/arm`).set("Authorization", bearer()).send({});
+    const retryLimitOne = (g: ReturnType<typeof createTestApp>) =>
+      request(g).put("/api/automation/v1/planner/knobs/mine.failureRetryLimit").set("Authorization", bearer()).send({ value: 1 });
+
+    it("T1: a hand delivery between take and back is counted: the reassigned contract owes the game's remaining units", async () => {
+      await seedRow("assigned", 30, { required: 30, fulfilled: 10 });
+      await seedTask("CONTRACT_DELIVER", 10);
+      const gateway = app();
+      await arm(gateway);
+      await request(gateway).post(`${base}/ships/MINING-1/manual`).set("Authorization", bearer()).send({});
+      expect(await contractRow()).toEqual({ status: "accepted", units_required: 20 }); // the task's own 10, released
+
+      contracts[0].terms.deliver[0].unitsFulfilled = 20; // the operator delivered 10 more by hand
+      await request(gateway).post(`${base}/ships/MINING-1/autopilot`).set("Authorization", bearer()).send({});
+      await tick(gateway, 2);
+
+      expect((await contractRow()).units_required).toBe(10); // main: 20, and the ship then over-delivers
+      expect((await taskRow()).contract_id).toBe("C-1");
+      const bought = agent.calls.filter((c) => c.url === "/ships/MINING-1/purchase").map((c) => (JSON.parse(c.body) as StubBody).units);
+      expect(bought.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(10);
+    }, 20_000);
+
+    it("T2: an abandoned contract task releases the contract owing only what is left", async () => {
+      await seedRow("assigned", 10, { required: 10, fulfilled: 4 });
+      await seedTask("CONTRACT_PURCHASE", 4);
+      failPurchase = true;
+      const gateway = app();
+      await retryLimitOne(gateway);
+      await arm(gateway);
+      await waitForEvent(gateway, "mining_task_failed");
+      expect(await contractRow()).toEqual({ status: "accepted", units_required: 6 }); // main: 10, the next ship re-buys the delivered 4
+      expect(await taskRow()).toEqual({ contract_id: null, units_delivered: 0 });
+    }, 20_000);
+
+    it("T2: a failure after the release rolls the release back with the task save", async () => {
+      await seedRow("assigned", 10, { required: 10, fulfilled: 4 });
+      await seedTask("CONTRACT_PURCHASE", 4);
+      failPurchase = true;
+      const hits: string[] = [];
+      // ShipTaskRepo.save is the only statement that sets task_kind; the failed ticks before it use recordFailure.
+      const flakyPool = makeFlakyPool(pool, (sql) => {
+        if (sql.includes("SET task_kind")) hits.push(sql);
+        return sql.includes("SET task_kind");
+      });
+      const gateway = createTestApp(flakyPool, clock, options());
+      gateways.push(gateway);
+      await retryLimitOne(gateway);
+      await arm(gateway);
+      for (let i = 0; i < 20 && hits.length === 0; i++) await forceFleetTick(gateway);
+      expect(hits).toHaveLength(1);
+      expect(await contractRow()).toEqual({ status: "assigned", units_required: 10 }); // main: already released
+      expect(await taskRow()).toEqual({ contract_id: "C-1", units_delivered: 4 });
+    }, 20_000);
+
+    it("T3: a contract fulfilled by hand is marked fulfilled and never holds the ship at CONTRACT_FULFILL", async () => {
+      await seedRow("accepted", 0, { required: 2, fulfilled: 2, fulfilledFlag: true });
+      const gateway = app();
+      await arm(gateway);
+      await tick(gateway, 4);
+      expect((await contractRow()).status).toBe("fulfilled"); // main: assigned, then fulfil is called
+      expect(agent.calls.some((c) => c.url === "/contracts/C-1/fulfill")).toBe(false);
+      expect((await taskRow()).contract_id).toBeNull();
+    }, 20_000);
+
+    it("T3: a contract owing 0 that the game does not show as fulfilled still goes to CONTRACT_FULFILL (meta#191)", async () => {
+      await seedRow("accepted", 0, { required: 2, fulfilled: 2 });
+      const gateway = app();
+      await arm(gateway);
+      await tick(gateway, 3);
+      expect(agent.calls.filter((c) => c.url === "/contracts/C-1/fulfill")).toHaveLength(1);
+    }, 20_000);
+
+    it("T5: a row refreshed to fulfilled between the planner's read and the claim is not resurrected", async () => {
+      await seedRow("accepted", 4, { required: 4, fulfilled: 0 });
+      let raced = false;
+      const racingPool = new Proxy(pool, {
+        get(target, prop, receiver) {
+          if (prop !== "query") return Reflect.get(target, prop, receiver) as unknown;
+          return async (...args: unknown[]) => {
+            const result = await (target.query.bind(target) as (...a: unknown[]) => Promise<unknown>)(...args);
+            if (!raced && typeof args[0] === "string" && args[0].includes("FROM contract WHERE status = 'accepted'")) {
+              raced = true;
+              await target.query("UPDATE contract SET status = 'fulfilled' WHERE contract_id = 'C-1'");
+            }
+            return result;
+          };
+        },
+      });
+      const gateway = createTestApp(racingPool, clock, options());
+      gateways.push(gateway);
+      await arm(gateway);
+      await tick(gateway, 1);
+      expect(raced).toBe(true);
+      expect((await contractRow()).status).toBe("fulfilled"); // main: assigned again
+      expect((await taskRow()).contract_id).toBeNull();
+    }, 20_000);
+
+    it("T6: an idle tick that discovers nothing new reads the contracts once and makes no request beyond the ones it made before", async () => {
+      await seedRow("accepted", 2, { required: 2, fulfilled: 0 });
+      const gateway = app();
+      await arm(gateway);
+      const seen = () => agent.calls.length + fleet.calls.length + nav.calls.length;
+      const before = { agent: agent.calls.length, fleet: fleet.calls.length, nav: nav.calls.length };
+      await tick(gateway, 1);
+      expect(seen()).toBeGreaterThan(0);
+      const log = [
+        ...agent.calls.slice(before.agent).map((c) => `agent ${c.method} ${c.url}`),
+        ...fleet.calls.slice(before.fleet).map((c) => `fleet ${c.method} ${c.url}`),
+        ...nav.calls.slice(before.nav).map((c) => `nav ${c.method} ${c.url}`),
+      ].sort();
+      expect(log.filter((l) => l === "agent GET /contracts")).toHaveLength(1);
+      expect(log).toEqual(EXPECTED_IDLE_TICK_REQUESTS);
+    }, 20_000);
+  });
 });
+
+/** What one idle tick with nothing new to discover requests, pinned on main before meta#279: the refresh adds none. */
+const EXPECTED_IDLE_TICK_REQUESTS = ["agent GET /agent", "agent GET /contracts", "agent GET /ships/MINING-1", "nav GET /systems/X1-TEST/waypoints"];

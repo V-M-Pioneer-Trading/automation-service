@@ -40,7 +40,7 @@ Verified against bf87ce2 2026-10-29.
 - sell (agent-service) `src/gameClients.ts:410`, called `src/miningTask.ts:200`
 - purchase (agent-service) `src/gameClients.ts:422`, called `src/contractTask.ts:95`
 - refuel (fleet-service) `src/gameClients.ts:419`, called `src/taskFsm.ts:186` via `refuelIfNeeded` (mining, contract `src/contractTask.ts:80`, scout `src/scoutTask.ts:35`)
-- acceptContract `src/gameClients.ts:373` called `src/contractDiscovery.ts:62`; deliverContract `src/gameClients.ts:428` called `src/contractTask.ts:121`; fulfillContract `src/gameClients.ts:379` called `src/contractTask.ts:140`; navigate (fuel) `src/gameClients.ts:396` called `src/taskFsm.ts:139`
+- acceptContract `src/gameClients.ts:373` called `src/contractDiscovery.ts:66`; deliverContract `src/gameClients.ts:428` called `src/contractTask.ts:121`; fulfillContract `src/gameClients.ts:379` called `src/contractTask.ts:140`; navigate (fuel) `src/gameClients.ts:396` called `src/taskFsm.ts:139`
 - Fleet tick runs only when armed or paused. `src/scheduler.ts:296`
 - Shadow scores and logs, never dispatches. `src/scheduler.ts:328-331`
 - Paused starts nothing new. `src/scheduler.ts:351`

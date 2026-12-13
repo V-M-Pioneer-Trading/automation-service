@@ -1,5 +1,6 @@
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { Clock } from "./clock";
+import type { Contract } from "./gameClients";
 
 export type ContractStatus = "declined" | "accepted" | "assigned" | "fulfilled";
 
@@ -77,6 +78,49 @@ export class ContractRepo {
        WHERE contract_id = $1 AND status = 'assigned'`,
       [contractId, unitsDelivered]
     );
+  }
+
+  /**
+   * Takes an accepted contract for a ship (meta#279) and returns the row as it is
+   * now, or null when it is no longer `accepted`. The planner picked it from a
+   * read made before the assignment transaction, and a refresh (or another ship)
+   * can change the row in between: an unguarded status write would put a row
+   * fulfilled by hand back to work. The task is built from the returned row, so
+   * it opens with the units owed at claim time.
+   */
+  async claim(contractId: string): Promise<ContractRecord | null> {
+    const { rows } = await this.pool.query<ContractRow>(
+      `UPDATE contract SET status = 'assigned' WHERE contract_id = $1 AND status = 'accepted' RETURNING *`,
+      [contractId]
+    );
+    return rows.length === 0 ? null : rowToRecord(rows[0]);
+  }
+
+  /**
+   * Refreshes what is owed on known `accepted` contracts from the game's own
+   * count (meta#279): the operator can deliver or fulfil by hand, which this
+   * service never sees otherwise. A plain function over a contract list, so a
+   * later source for the list (meta#297) changes the caller only.
+   *
+   * Monotonic: the game's remaining units only fall, so a snapshot read before
+   * a release can never raise the number, and nothing is written when nothing
+   * changed. `assigned` rows are never touched: the running task counts its own
+   * `unitsDelivered` against `units_required`, so an overwrite would count the
+   * same units twice. Tracks only the first deliverable, like `toRecord`.
+   */
+  async refreshFromGame(offered: Contract[]): Promise<void> {
+    for (const contract of offered) {
+      // `.at(0)`, unlike `[0]`, is typed as possibly absent, which an empty `deliver` list is.
+      const deliverable = contract.terms.deliver.at(0);
+      if (deliverable === undefined) continue;
+      await this.pool.query(
+        `UPDATE contract SET units_required = $2 WHERE contract_id = $1 AND status = 'accepted' AND units_required > $2`,
+        [contract.id, deliverable.unitsRequired - deliverable.unitsFulfilled]
+      );
+      if (contract.fulfilled) {
+        await this.pool.query(`UPDATE contract SET status = 'fulfilled' WHERE contract_id = $1 AND status = 'accepted'`, [contract.id]);
+      }
+    }
   }
 
   /** Accepted contracts not yet assigned to a ship — candidates for the planner's scoring. */
