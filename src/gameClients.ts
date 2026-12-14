@@ -89,6 +89,15 @@ export interface CopyDifference {
   fields: string[];
 }
 
+/**
+ * One system navigation-service knows (`GET /systems`). `charted` is the one field read here: true means the service
+ * holds the system's full waypoint walk, so reading its waypoints is served from its cache and never walks SpaceTraders.
+ */
+export interface KnownSystem {
+  symbol: string;
+  charted: boolean;
+}
+
 export interface MarketData {
   symbol: string;
   tradeGoods?: { symbol: string; sellPrice: number; purchasePrice: number }[];
@@ -269,7 +278,7 @@ export class UpstreamCallError extends Error {
 
   /**
    * The HTTP status of an answer that came back, absent when none did. Branch on
-   * `kind`, not on this: the one reader is the copy check (copyReconcile.ts),
+   * `kind`, not on this: the readers are the copy checks (copyReconcile.ts, copyDifferences.ts) and `getShips`, which turns a 503 into `CopyNotFilledError`,
    * which must tell "agent-service has no /copy routes" (404) from a failure.
    */
   status?: number;
@@ -292,6 +301,12 @@ export class UpstreamCallError extends Error {
     this.status = options?.status;
   }
 }
+
+/**
+ * agent-service's stored copy answered 503: it has not been filled once yet. Decided here, where the
+ * answer is still in hand (like the verdict), so a caller asks `instanceof`, never a status.
+ */
+export class CopyNotFilledError extends UpstreamCallError {}
 
 /** `GET /ships/X`: the path only, never the internal origin it was sent to. */
 function requestOf(method: string, url: string): string {
@@ -409,6 +424,18 @@ export function createGameClients(config: {
     getAgent: () => callJson<AgentSnapshot>(`${config.agentServiceUrl}/copy/agent`),
 
     getContracts: () => callJson<Contract[]>(`${config.agentServiceUrl}/copy/contracts`),
+
+    /** Every ship of the stored copy, in one read (meta#192): what an evaluation reads instead of one `getShip` per ship. */
+    getShips: () =>
+      callJson<ShipSnapshot[]>(`${config.agentServiceUrl}/copy/ships`).catch((err: unknown) => {
+        if (err instanceof UpstreamCallError && err.status === 503) {
+          throw new CopyNotFilledError(err.message, err.kind, err.requestLine, { cause: err, status: err.status });
+        }
+        throw err;
+      }),
+
+    /** Every system navigation-service knows, answered from its store alone: it never calls SpaceTraders. */
+    getKnownSystems: () => callJson<{ data: KnownSystem[] }>(`${config.navigationServiceUrl}/systems`).then((r) => r.data),
 
     getCopyStatus: () => callJson<CopyStatus>(`${config.agentServiceUrl}/copy`),
 

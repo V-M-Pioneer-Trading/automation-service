@@ -7,7 +7,7 @@ import { EventLog, MAX_EVENT_PAGE, type EventLogEntry } from "../eventLog";
 import { handControlVerdict } from "../handControl";
 import { dropManualTask } from "../manualTaskDrop";
 import { pauseStateOf, type PauseState } from "../pauseState";
-import { ShipTaskRepo, type ShipTask as ShipTaskRow } from "../shipTaskRepo";
+import { ShipTaskRepo, type ShipTask as ShipTaskRow, type TaskKind } from "../shipTaskRepo";
 import { withTransaction } from "../transaction";
 import { autopilotOf, clampLimit, HttpError, type AutopilotDeps, type ErrorBody } from "./support";
 
@@ -59,6 +59,10 @@ function withPauseState({ state, scheduler }: AutopilotDeps, rows: ShipTaskRow[]
 
 /** A SpaceTraders ship symbol as take and back accept it; anything else never reaches the table. */
 const SHIP_SYMBOL_PATTERN = /^[A-Z0-9][A-Z0-9-]{0,63}$/;
+
+/** The kinds of work a ship can be pinned to (meta#192): the planner's own, on the wire as stored. "trade" is not one: nothing assigns it. */
+const PINNABLE_KINDS: readonly TaskKind[] = ["mining", "contract", "scout"];
+const isPinnableKind = (kind: unknown): kind is TaskKind => PINNABLE_KINDS.some((k) => k === kind);
 
 /**
  * The autopilot lifecycle. Reads are public (routePolicy in auth.ts: the
@@ -167,6 +171,37 @@ export class AutopilotController extends Controller {
   }
 
   /**
+   * Pins a ship to one kind of work (meta#192). The body is `{ "kind": "mining" | "contract" | "scout" }`. From the next
+   * assignment on, the planner gives the ship that kind or nothing, and never another. The pin is stored and survives a
+   * restart, a replan, a pause and manual control (it applies again after back to autopilot). It preempts nothing: a task
+   * under way finishes. Pinning a pinned ship replaces the pin; pinning to the same kind changes nothing and logs nothing.
+   * Operator only, like take. Makes no call to any upstream service.
+   */
+  @Extension("x-auth", SCOPE_FLEET_CONTROL)
+  @Post("ships/{shipSymbol}/pin")
+  @Response<ErrorBody>(400, "shipSymbol is not a ship symbol; kind must be mining, contract or scout")
+  @Response<ErrorBody>(403, "only an operator may pin or release a ship")
+  public async pinShip(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskAnswer> {
+    this.requireOperator(req, shipSymbol);
+    const kind: unknown = (req.body as { kind?: unknown } | undefined)?.kind;
+    if (!isPinnableKind(kind)) {
+      throw new HttpError(400, "kind must be mining, contract or scout");
+    }
+    return await this.changePin(req, shipSymbol, kind);
+  }
+
+  /** Releases a ship's pin (meta#192). Operator only. A ship with no row is a 404; one with no pin is a no-op. A task under way is untouched. */
+  @Extension("x-auth", SCOPE_FLEET_CONTROL)
+  @Post("ships/{shipSymbol}/unpin")
+  @Response<ErrorBody>(400, "shipSymbol is not a ship symbol")
+  @Response<ErrorBody>(403, "only an operator may pin or release a ship")
+  @Response<ErrorBody>(404, "no task for this ship yet")
+  public async unpinShip(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskAnswer> {
+    this.requireOperator(req, shipSymbol);
+    return await this.changePin(req, shipSymbol, null);
+  }
+
+  /**
    * May an operator act on this ship by hand right now? fleet-service and agent-service ask before every gated hand
    * action, so the rule lives only here (`handControlVerdict`). Waits for the restore like `status`; never creates a
    * row (no row reads as not manual) and calls no upstream service.
@@ -182,6 +217,45 @@ export class AutopilotController extends Controller {
     const mode = state.getMode();
     this.setHeader("Cache-Control", "no-store");
     return { shipSymbol, ...handControlVerdict(shipSymbol, status, mode, manual), manual, status, mode };
+  }
+
+  private requireOperator(req: ExpressRequest, shipSymbol: string): void {
+    if (kindOf(req.res as ExpressResponse) !== "operator") {
+      throw new HttpError(403, "only an operator may pin or release a ship");
+    }
+    if (!SHIP_SYMBOL_PATTERN.test(shipSymbol)) {
+      throw new HttpError(400, "shipSymbol is not a ship symbol");
+    }
+  }
+
+  /**
+   * One transaction: the row is locked first (the assignment write takes the same lock, so a pin and an assignment
+   * serialize), the pin and its event land together, and no event is written when nothing changed. No `settled()`:
+   * nothing is dropped, so there is no tick to wait for.
+   */
+  private async changePin(req: ExpressRequest, shipSymbol: string, kind: TaskKind | null): Promise<ShipTaskAnswer> {
+    const { pool, clock } = autopilotOf(req);
+    const actor = actorOf(req.res as ExpressResponse);
+    const task = await withTransaction(pool, async (client) => {
+      const repo = new ShipTaskRepo(client, clock);
+      // Pinning creates an idle row for a ship with none, as take does; releasing does not.
+      if (kind !== null) await repo.getOrCreate(shipSymbol);
+      const before = await repo.getForUpdate(shipSymbol);
+      if (before === null) return null;
+      if (before.pinnedKind === kind) return before;
+      const after = await repo.setPin(shipSymbol, kind);
+      await new EventLog(client, clock).append(kind === null ? "ship_unpinned" : "ship_pinned", {
+        shipSymbol,
+        ...(kind === null ? {} : { kind }),
+        previousKind: before.pinnedKind,
+        actor,
+      });
+      return after;
+    });
+    if (task === null) {
+      throw new HttpError(404, "no task for this ship yet");
+    }
+    return { task: withPauseState(autopilotOf(req), [task])[0] };
   }
 
   private async changeManual(req: ExpressRequest, shipSymbol: string, change: "taken" | "returned"): Promise<ShipTaskAnswer> {

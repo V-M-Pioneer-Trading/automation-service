@@ -37,6 +37,33 @@
             }
           }
         },
+        "/api/automation/v1/autopilot/ships/{shipSymbol}/pin": {
+          "post": {
+            "requestBody": {
+              "required": true,
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "required": [
+                      "kind"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "mining",
+                          "contract",
+                          "scout"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "/api/automation/v1/events": {
           "post": {
             "requestBody": {

@@ -39,6 +39,7 @@ const task = (overrides: Partial<ShipTask> = {}): ShipTask => ({
   cycleUnitsExtracted: 0,
   updatedAt: NOW,
   manual: false,
+  pinnedKind: null,
   ...overrides,
 });
 
@@ -259,6 +260,7 @@ describe("how each task kind starts", () => {
     cycleUnitsExtracted: 0,
     updatedAt: finished.updatedAt,
     manual: finished.manual,
+    pinnedKind: finished.pinnedKind,
     ...overrides,
   });
 

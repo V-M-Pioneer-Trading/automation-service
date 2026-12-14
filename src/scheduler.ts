@@ -6,7 +6,7 @@ import { ContractRepo } from "./contractRepo";
 import { DispatchLock } from "./dispatchLock";
 import { describeFailure, logFailure } from "./failureDetail";
 import { advanceContractTask, contractCargoAtStake, startContractTask } from "./contractTask";
-import type { EventLog } from "./eventLog";
+import { EventLog } from "./eventLog";
 import type { GameClients, ShipSnapshot, UpstreamFailureKind } from "./gameClients";
 import { UNRELATED_FAILURE_KINDS, UpstreamCallError } from "./gameClients";
 import { REPEATED_DENIED_EVENT } from "./fleetEvents";
@@ -17,9 +17,10 @@ import type { MarketIntelRepo } from "./marketIntelRepo";
 import { advanceMiningTask, miningCargoAtStake, startMiningTask } from "./miningTask";
 import type { ObservationRepo } from "./observations";
 import type { Planner } from "./planner";
+import { taskKindOf } from "./planner";
 import { advanceScoutTask, scoutCargoAtStake, startScoutTask } from "./scoutTask";
-import type { ShipTask } from "./shipTaskRepo";
-import { hasPendingWait, idleTask, isIdle, ShipTaskRepo } from "./shipTaskRepo";
+import type { ShipTask, TaskKind } from "./shipTaskRepo";
+import { hasPendingWait, idleTask, isIdle, mayTakeContract, ShipTaskRepo } from "./shipTaskRepo";
 import type { TickObservations, TickResult } from "./taskFsm";
 import { withTransaction } from "./transaction";
 
@@ -134,6 +135,10 @@ export class FleetScheduler {
   private lifecycle: string | null = null;
   // Stale rows already reported, so the replan logs each once, not every run.
   private readonly reportedStale = new Set<string>();
+  // Pinned ships already reported as having nothing viable, ship -> the pin it was reported under (meta#192). A pinned
+  // ship waiting for work gets one `planner_no_viable_target`, not two events every tick; an assignment or a changed
+  // pin clears it. In memory on purpose, like the denied streaks: a restart reports once more.
+  private readonly reportedNoTarget = new Map<string, TaskKind>();
 
   constructor(private readonly deps: FleetSchedulerDeps) {
     this.dispatchLock = new DispatchLock(deps.pool, `dispatch:${deps.shipSymbol}`);
@@ -332,7 +337,7 @@ export class FleetScheduler {
     // preview of what live mode would do. Paused shadow does nothing, same as
     // paused live starts nothing new.
     if (state.getMode() === "shadow") {
-      if (status === "armed") await this.runShadowCycle();
+      if (status === "armed") await this.runShadowCycle(current?.pinnedKind ?? null);
       return;
     }
 
@@ -356,7 +361,10 @@ export class FleetScheduler {
     if (isIdle(task)) {
       if (status === "paused") return; // never start a new assignment while paused
       const idleShip = await clients.getShip(shipSymbol);
-      await this.discoverContracts(idleShip);
+      // Not for a ship pinned away from contracts (meta#192). The pin is read again here: the row read above is older than the
+      // getShip await. Known limit: a pin committing during the accept itself still lets that accept finish.
+      const fresh = await tasks.get(shipSymbol);
+      if (fresh !== null && mayTakeContract(fresh)) await this.discoverContracts(idleShip);
       await this.assignTarget(task, idleShip);
       return;
     }
@@ -495,20 +503,24 @@ export class FleetScheduler {
       console.warn(`automation-service: replan ignoring ship_task row for ${symbol}: not a ship this service dispatches`);
     }
     const idle = await this.deps.tasks.listIdle(dispatched);
-    if (idle.length > 0) {
-      // One discovery pass for the whole replan, not one per ship.
-      const ship = await this.deps.clients.getShip(idle[0].shipSymbol);
-      await this.discoverContracts(ship);
+    // Only when some idle ship may take a contract (meta#192): ships all pinned away from them must not cause an accept.
+    const taker = idle.find(mayTakeContract);
+    if (taker !== undefined) {
+      // One discovery pass for the whole replan, not one per ship. The pin is read again after the getShip await.
+      const ship = await this.deps.clients.getShip(taker.shipSymbol);
+      const fresh = await this.deps.tasks.get(taker.shipSymbol);
+      if (fresh !== null && mayTakeContract(fresh)) await this.discoverContracts(ship);
     }
     for (const task of idle) await this.assignTarget(task);
     await this.deps.events.append("replan_executed", { reason, shipsConsidered: idle.length });
     return new Set(idle.map((t) => t.shipSymbol));
   }
 
-  private async runShadowCycle(): Promise<void> {
+  /** `pin` is the stored row's, so the preview matches what live mode would decide (meta#192). */
+  private async runShadowCycle(pin: TaskKind | null): Promise<void> {
     const { clients, planner, clock, state, events, shipSymbol } = this.deps;
     const ship = await clients.getShip(shipSymbol);
-    const assignment = await planner.assignTarget({ ship, now: clock.now() });
+    const assignment = await planner.assignTarget({ ship, now: clock.now(), pin });
     // A switch back to live, a pause, or an abort mid-flight all mean this
     // decision is stale — fine to have computed (it's read-only), just not
     // worth logging as "what shadow just decided".
@@ -545,10 +557,11 @@ export class FleetScheduler {
 
   /** `ship` is passed in wherever the caller already read it, so one assignment costs one ship read. */
   private async assignTarget(task: ShipTask, preloadedShip?: ShipSnapshot): Promise<void> {
-    const { clients, planner, clock, state, events, tasks, pool } = this.deps;
+    const { clients, planner, clock, state, events, pool } = this.deps;
     const ship = preloadedShip ?? (await clients.getShip(task.shipSymbol));
 
-    const assignment = await planner.assignTarget({ ship, now: clock.now() });
+    const pin = task.pinnedKind;
+    const assignment = await planner.assignTarget({ ship, now: clock.now(), pin });
 
     // "Don't start anything new while paused" applies here too: a pause,
     // abort, or switch to shadow landing during these awaits must stop the
@@ -561,49 +574,73 @@ export class FleetScheduler {
       });
       return;
     }
-    // Taken by hand while the planner was deciding (meta#191). The take route
-    // waits for this tick, so this check is what keeps it from assigning.
-    if ((await tasks.get(task.shipSymbol))?.manual === true) {
-      await events.append("planner_discarded_manual_ship", { shipSymbol: task.shipSymbol });
-      return;
-    }
 
-    await events.append("planner_assignment", assignment.detail);
-    switch (assignment.kind) {
-      case "none":
-        await events.append("planner_no_viable_target", { shipSymbol: task.shipSymbol });
-        return;
-      case "mine":
-        await tasks.save(startMiningTask(task, assignment.asteroidWaypoint));
-        return;
-      case "scout":
-        await tasks.save(startScoutTask(task, assignment.scoutWaypoint));
-        return;
-      case "contract": {
-        const { contract } = assignment;
-        // Both writes must land together (meta#30) — a crash between them would
-        // otherwise leave the contract "assigned" with no ship_task pointing at
-        // it, and assigned contracts are never re-offered to the planner.
-        // The claim is guarded and the task is built from the row it returns:
-        // `contract` is the planner's earlier read, and a refresh or another
-        // ship may have changed it since (meta#279). Null: not ours any more,
-        // the ship stays idle and is replanned next tick.
-        await withTransaction(pool, async (client) => {
-          const claimed = await new ContractRepo(client, clock).claim(contract.contractId);
-          if (claimed === null) return;
-          await new ShipTaskRepo(client, clock).save(startContractTask(task, claimed));
-        });
-        return;
+    // One transaction for every kind, opened by locking the ship's row: the
+    // manual flag (meta#191) and the pin (meta#192) are re-read under that lock,
+    // so a take or a pin committing while the planner decided is seen here, and
+    // one committing after this lock is taken lets this one assignment stand
+    // (no preemption). The row comes first and the contract second, the order
+    // dropManualTask takes them in. `planner_assignment` is logged only once the checks pass.
+    const outcome = await withTransaction(pool, async (client) => {
+      const repo = new ShipTaskRepo(client, clock);
+      const log = new EventLog(client, clock);
+      const row = await repo.getForUpdate(task.shipSymbol);
+      if (row?.manual === true) return "manual" as const;
+      if (assignment.kind !== "none" && row !== null && row.pinnedKind !== null && row.pinnedKind !== taskKindOf(assignment.kind)) {
+        return { pinChanged: row.pinnedKind };
       }
-      default: {
-        // Unlike `advance` and `cargoAtStake`, this switch returns void, so
-        // TypeScript is content to let a missing arm fall straight through: a
-        // new task kind would be planned, match nothing, save nothing, and
-        // leave the ship idle to be replanned every tick with no event and no
-        // error. This makes the omission a compile error instead.
-        const unreachable: never = assignment;
-        throw new Error(`planner returned an unknown assignment kind: ${JSON.stringify(unreachable)}`);
+
+      if (assignment.kind === "none") {
+        if (pin !== null && this.reportedNoTarget.get(task.shipSymbol) === pin) return "repeat" as const;
+        await log.append("planner_assignment", assignment.detail);
+        await log.append("planner_no_viable_target", { shipSymbol: task.shipSymbol, ...(pin !== null ? { pinnedKind: pin } : {}) });
+        return "none" as const;
       }
+      await log.append("planner_assignment", assignment.detail);
+      switch (assignment.kind) {
+        case "mine":
+          await repo.save(startMiningTask(task, assignment.asteroidWaypoint));
+          return "saved" as const;
+        case "scout":
+          await repo.save(startScoutTask(task, assignment.scoutWaypoint));
+          return "saved" as const;
+        case "contract": {
+          // Both writes must land together (meta#30) — a crash between them would
+          // otherwise leave the contract "assigned" with no ship_task pointing at
+          // it, and assigned contracts are never re-offered to the planner.
+          // The claim is guarded and the task is built from the row it returns:
+          // `contract` is the planner's earlier read, and a refresh or another
+          // ship may have changed it since (meta#279). Null: not ours any more,
+          // the ship stays idle and is replanned next tick.
+          const claimed = await new ContractRepo(client, clock).claim(assignment.contract.contractId);
+          if (claimed === null) return "saved" as const;
+          await repo.save(startContractTask(task, claimed));
+          return "saved" as const;
+        }
+        default: {
+          // Unlike `advance` and `cargoAtStake`, this switch returns void, so
+          // TypeScript is content to let a missing arm fall straight through: a
+          // new task kind would be planned, match nothing, save nothing, and
+          // leave the ship idle to be replanned every tick with no event and no
+          // error. This makes the omission a compile error instead.
+          const unreachable: never = assignment;
+          throw new Error(`planner returned an unknown assignment kind: ${JSON.stringify(unreachable)}`);
+        }
+      }
+    });
+
+    if (outcome === "manual") {
+      await events.append("planner_discarded_manual_ship", { shipSymbol: task.shipSymbol });
+    } else if (typeof outcome === "object") {
+      await events.append("planner_discarded_pin_changed", {
+        shipSymbol: task.shipSymbol,
+        decidedKind: assignment.kind === "none" ? null : taskKindOf(assignment.kind),
+        pinnedKind: outcome.pinChanged,
+      });
+    } else if (outcome === "none" && pin !== null) {
+      this.reportedNoTarget.set(task.shipSymbol, pin);
+    } else if (outcome !== "repeat") {
+      this.reportedNoTarget.delete(task.shipSymbol);
     }
   }
 

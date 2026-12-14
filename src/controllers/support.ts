@@ -10,6 +10,7 @@ import type { AutopilotLifecycle } from "../autopilotLifecycle";
 import type { AutopilotState } from "../autopilotState";
 import type { AnomalyRepo } from "../anomaly";
 import type { Clock } from "../clock";
+import type { ShipEvaluation } from "../evaluation";
 import type { EventLog } from "../eventLog";
 import type { KnobRepo } from "../knobs";
 import type { MetricsRepo } from "../metrics";
@@ -30,7 +31,7 @@ export interface ErrorBody {
  */
 export class HttpError extends Error {
   constructor(
-    readonly status: 400 | 403 | 404 | 409,
+    readonly status: 400 | 403 | 404 | 409 | 502 | 503,
     message: string
   ) {
     super(message);
@@ -69,6 +70,8 @@ export interface PlannerDeps {
   events: EventLog;
   observations: ObservationRepo;
   scheduler: FleetScheduler | null;
+  /** Evaluate (meta#192): the symbols are distinct and valid. Null without mining config; the route is then not registered. */
+  evaluate: ((symbols: string[]) => Promise<ShipEvaluation[]>) | null;
 }
 
 export const PLANNER_LOCAL = "plannerDeps";

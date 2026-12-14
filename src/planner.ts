@@ -10,6 +10,8 @@ import { breachesReserveFloor, cycleHours, contractScore, isViableCandidate, min
 import type { MiningDecisionRecord, PlannerCandidate } from "./plannerDecision";
 import { decisionDetail } from "./plannerDecision";
 import { lookup } from "./lookup";
+import type { ShipTask, TaskKind } from "./shipTaskRepo";
+import { isIdle } from "./shipTaskRepo";
 
 /**
  * Decides what a ship should do next.
@@ -56,6 +58,32 @@ export type TargetAssignment =
   | { kind: "scout"; scoutWaypoint: string; detail: Record<string, unknown> }
   | { kind: "none"; detail: Record<string, unknown> };
 
+/** One kind of work a ship could do now, as an evaluation reports it (meta#192). Credits per hour is the planner's own currency: weighted by the kind's task weight. */
+export interface EvaluationOption {
+  kind: TaskKind;
+  /** The field, the contract id or the market the planner would send the ship to. */
+  target: string;
+  creditsPerHour: number;
+  /** How far below the best option this one scores, in percent with one decimal; 0 for the best. */
+  differencePercent: number;
+}
+
+/** What the ship is doing now, scored the way the planner scores that target from where the ship is. */
+export interface EvaluationCurrent {
+  kind: TaskKind;
+  target: string;
+  /** Null when the target cannot be scored from here (an unreachable field, a contract with nowhere to buy the good). */
+  creditsPerHour: number | null;
+}
+
+const round = (value: number, decimals: number): number => Math.round(value * 10 ** decimals) / 10 ** decimals;
+
+/**
+ * The one place the planner's assignment kinds meet the stored task kinds
+ * (`ship_task.task_kind`, and so the kind an operator pins a ship to, meta#192): they differ in one word.
+ */
+export const taskKindOf = (kind: "mine" | "contract" | "scout"): TaskKind => (kind === "mine" ? "mining" : kind);
+
 /**
  * Everything a decision depends on, fetched once. Every task kind is scored
  * against exactly the same snapshot of the world, which is what makes the
@@ -71,10 +99,25 @@ export interface DecisionContext {
   model: CalibratedModel;
 }
 
+/** The part of a {@link DecisionContext} that is the same in every system. */
+export interface SharedContext {
+  credits: number;
+  knobs: KnobValues;
+  model: CalibratedModel;
+}
+
 const isMarketplace = (w: WaypointSummary): boolean => w.traits.some((t) => t.symbol === "MARKETPLACE");
 
 const toRouteWaypoints = (waypoints: WaypointSummary[]): RouteWaypoint[] =>
   waypoints.map((w) => ({ symbol: w.symbol, x: w.x, y: w.y, hasFuelStation: isMarketplace(w) }));
+
+export const contextOf = (systemSymbol: string, waypoints: WaypointSummary[], shared: SharedContext): DecisionContext => ({
+  systemSymbol,
+  waypoints,
+  marketplaces: waypoints.filter(isMarketplace),
+  routeWaypoints: toRouteWaypoints(waypoints),
+  ...shared,
+});
 
 /** The subset of the calibrated model a decision is logged with, so a replay can reproduce the beliefs it ran on. */
 const modelSummary = (model: CalibratedModel) => ({
@@ -101,21 +144,18 @@ export class Planner {
 
   /** One fetch of everything a decision depends on: one waypoint lookup, one credit balance, one calibration. */
   async loadContext(systemSymbol: string): Promise<DecisionContext> {
-    const [waypoints, agent, knobs] = await Promise.all([
-      this.clients.getSystemWaypoints(systemSymbol),
-      this.clients.getAgent(),
-      this.knobs.getValues(),
-    ]);
+    const [waypoints, shared] = await Promise.all([this.clients.getSystemWaypoints(systemSymbol), this.loadShared()]);
+    return contextOf(systemSymbol, waypoints, shared);
+  }
+
+  /**
+   * What a decision needs that does not depend on the system: the balance, the knobs and the calibration. Split out
+   * of `loadContext` so an evaluation of ships in several systems reads it once (meta#192); `contextOf` adds a system.
+   */
+  async loadShared(): Promise<SharedContext> {
+    const [agent, knobs] = await Promise.all([this.clients.getAgent(), this.knobs.getValues()]);
     const model = await this.observations.calibrate(priorsFromKnobs(knobs));
-    return {
-      systemSymbol,
-      waypoints,
-      marketplaces: waypoints.filter(isMarketplace),
-      routeWaypoints: toRouteWaypoints(waypoints),
-      credits: agent.credits,
-      knobs,
-      model,
-    };
+    return { credits: agent.credits, knobs, model };
   }
 
   /**
@@ -123,27 +163,35 @@ export class Planner {
    * best accepted-but-unassigned contract, and the most worthwhile market to
    * re-price, compared in the same credits-per-hour units.
    */
-  async assignTarget(params: { ship: ShipSnapshot; now: Date }): Promise<TargetAssignment> {
-    const { ship, now } = params;
+  async assignTarget(params: { ship: ShipSnapshot; now: Date; pin?: TaskKind | null }): Promise<TargetAssignment> {
+    const { ship, now, pin = null } = params;
     const [context, acceptedContracts, marketIntel] = await Promise.all([
       this.loadContext(ship.nav.systemSymbol),
       this.contracts.listAccepted(),
       this.marketIntel.getAll(),
     ]);
 
-    const mining = this.scoreMining(ship, context);
-    const bestContract = this.scoreContracts(acceptedContracts, context);
-    const bestScout = this.scoreScouting(ship, marketIntel, now, context);
+    const scored = this.scoreKinds(ship, now, context, acceptedContracts, marketIntel);
+    const { mining } = scored;
+    // A pin (meta#192) masks the other kinds before anything is compared, so
+    // the tie rules below are the ones every unpinned decision uses. Pinned
+    // with nothing viable of that kind is "none", never another kind.
+    const allowed = (kind: TaskKind): boolean => pin === null || pin === kind;
+    const chosenField = allowed("mining") ? mining.chosen : null;
+    const bestContract = allowed("contract") ? scored.contract : null;
+    const bestScout = allowed("scout") ? scored.scout : null;
 
     const scores = {
-      mine: mining.chosen?.score ?? -Infinity,
+      mine: chosenField?.score ?? -Infinity,
       contract: bestContract?.score ?? -Infinity,
       scout: bestScout?.score ?? -Infinity,
     };
+    // What each kind scored on its own, masked or not: the record says what the pin gave up.
     const comparison = {
       miningScore: mining.chosen?.score ?? null,
-      contractScore: bestContract?.score ?? null,
-      scoutScore: bestScout?.score ?? null,
+      contractScore: scored.contract?.score ?? null,
+      scoutScore: scored.scout?.score ?? null,
+      pinnedKind: pin,
     };
 
     if (bestContract !== null && scores.contract > scores.mine && scores.contract > scores.scout) {
@@ -170,20 +218,92 @@ export class Planner {
         }),
       };
     }
-    if (mining.chosen !== null) {
+    if (chosenField !== null) {
       return {
         kind: "mine",
-        asteroidWaypoint: mining.chosen.waypoint,
+        asteroidWaypoint: chosenField.waypoint,
         detail: decisionDetail("mine", mining.detail, comparison),
       };
     }
     return {
       kind: "none",
-      detail: decisionDetail("none", mining.detail, {
+      // Under a pin that masked mining, the best field is not what was chosen: the record must not claim one.
+      detail: decisionDetail("none", allowed("mining") ? mining.detail : { ...mining.detail, chosen: null }, {
         ...comparison,
         contractsConsidered: acceptedContracts.length,
         marketsConsidered: context.marketplaces.length,
       }),
+    };
+  }
+
+  /**
+   * What a ship could do now and what it is doing, from the same scoring `assignTarget` decides by (meta#192): one
+   * option per kind that has viable work, best first (at most three), none for a kind with nothing worthwhile. Pure
+   * over what the caller already read: it calls no client and writes nothing. A pin does not filter the options: the
+   * operator sees what each kind is worth, and what the pin gives up.
+   */
+  evaluateShip(params: {
+    ship: ShipSnapshot;
+    task: ShipTask | null;
+    /** The contract row the task works, whatever its status; null when the task is not a contract task or the row is gone. */
+    taskContract: ContractRecord | null;
+    context: DecisionContext;
+    accepted: ContractRecord[];
+    marketIntel: MarketIntel[];
+    now: Date;
+  }): { current: EvaluationCurrent | null; options: EvaluationOption[] } {
+    const { ship, task, taskContract, context, accepted, marketIntel, now } = params;
+    const scored = this.scoreKinds(ship, now, context, accepted, marketIntel);
+
+    const found: { kind: TaskKind; target: string; score: number }[] = [];
+    if (scored.mining.chosen !== null) found.push({ kind: "mining", target: scored.mining.chosen.waypoint, score: scored.mining.chosen.score });
+    if (scored.contract !== null) found.push({ kind: "contract", target: scored.contract.record.contractId, score: scored.contract.score });
+    if (scored.scout !== null) found.push({ kind: "scout", target: scored.scout.waypoint, score: scored.scout.score });
+    found.sort((a, b) => b.score - a.score);
+    const best = found.at(0)?.score ?? 0;
+    const options = found.map((o) => ({
+      kind: o.kind,
+      target: o.target,
+      creditsPerHour: round(o.score, 2),
+      differencePercent: round(((best - o.score) / best) * 100, 1),
+    }));
+
+    if (task === null || isIdle(task)) return { current: null, options };
+    let score: number | null = null;
+    let target: string;
+    switch (task.taskKind) {
+      case "mining":
+        target = task.asteroidWaypoint ?? "";
+        score = scored.mining.detail.candidates.find((c) => c.waypoint === target)?.score ?? null;
+        break;
+      case "scout": {
+        target = task.asteroidWaypoint ?? "";
+        score = this.scoutCandidate(ship, target, marketIntel, now, context)?.score ?? null;
+        break;
+      }
+      case "contract":
+        target = task.contractId ?? "";
+        score = taskContract === null ? null : this.contractScoreOf(taskContract, context);
+        break;
+    }
+    return {
+      current: { kind: task.taskKind, target, creditsPerHour: score !== null && Number.isFinite(score) ? round(score, 2) : null },
+      options,
+    };
+  }
+
+  /** Every kind scored against the same context: the one step `assignTarget` decides from. */
+  private scoreKinds(
+    ship: ShipSnapshot,
+    now: Date,
+    context: DecisionContext,
+    accepted: ContractRecord[],
+    marketIntel: MarketIntel[]
+  ): { mining: MiningScoring; contract: { record: ContractRecord; score: number } | null; scout: { waypoint: string; score: number; elapsedHours: number } | null } {
+    return {
+      mining: this.scoreMining(ship, context),
+      contract: this.scoreContracts(accepted, context),
+      scout: this.scoreScouting(ship, marketIntel, now, context),
     };
   }
 
@@ -274,29 +394,39 @@ export class Planner {
       if (record.procurementMarket === null) continue; // evaluated as unworkable — nowhere to buy the good
       const estimatedCost = record.totalPayment - record.expectedProfit;
       if (breachesReserveFloor({ currentCredits: credits, estimatedCost, reserveFloor: knobs["credit.reserveFloor"] })) continue;
-      // Cycle time is re-derived from the frozen route under the *current*
-      // model, not read back as frozen at discovery. Mining is always scored
-      // on today's calibration, so a contract evaluated on a cold fleet at the
-      // prior speed used to be compared against mining scores that had since
-      // doubled — half-fresh and half-stale, and systematically so. What stays
-      // frozen is expectedProfit, which depends on market prices this decision
-      // has not re-read and so cannot honestly recompute.
-      const cycleHoursNow =
-        record.travelDistance > 0
-          ? cycleHours({
-              distance: record.travelDistance,
-              speedUnitsPerHour: context.model.speedUnitsPerHour,
-              overheadHours: knobs["cycle.transactOverheadHoursPrior"],
-            })
-          : record.cycleHours; // recorded before travel_distance existed
-      const score = contractScore({
-        expectedProfit: record.expectedProfit,
-        cycleHours: cycleHoursNow,
-        taskWeight: knobs["contract.taskWeight"],
-      });
+      const score = this.contractScoreOf(record, context);
       if (score > 0 && (best === null || score > best.score)) best = { record, score };
     }
     return best;
+  }
+
+  /**
+   * One contract's score, with no viability rule applied: what `scoreContracts` ranks by, and what an evaluation reports
+   * for the contract a ship is working (meta#192), whatever its status.
+   *
+   * Cycle time is re-derived from the frozen route under the *current*
+   * model, not read back as frozen at discovery. Mining is always scored
+   * on today's calibration, so a contract evaluated on a cold fleet at the
+   * prior speed used to be compared against mining scores that had since
+   * doubled — half-fresh and half-stale, and systematically so. What stays
+   * frozen is expectedProfit, which depends on market prices this decision
+   * has not re-read and so cannot honestly recompute.
+   */
+  private contractScoreOf(record: ContractRecord, context: DecisionContext): number {
+    const { knobs } = context;
+    const cycleHoursNow =
+      record.travelDistance > 0
+        ? cycleHours({
+            distance: record.travelDistance,
+            speedUnitsPerHour: context.model.speedUnitsPerHour,
+            overheadHours: knobs["cycle.transactOverheadHoursPrior"],
+          })
+        : record.cycleHours; // recorded before travel_distance existed
+    return contractScore({
+      expectedProfit: record.expectedProfit,
+      cycleHours: cycleHoursNow,
+      taskWeight: knobs["contract.taskWeight"],
+    });
   }
 
   /**
@@ -311,43 +441,60 @@ export class Planner {
     now: Date,
     context: DecisionContext
   ): { waypoint: string; score: number; elapsedHours: number } | null {
+    let best: { waypoint: string; score: number; elapsedHours: number } | null = null;
+    for (const marketplace of context.marketplaces) {
+      const scored = this.scoutCandidate(ship, marketplace.symbol, marketIntel, now, context);
+      if (scored !== null && scored.score > 0 && (best === null || scored.score > best.score)) {
+        best = { waypoint: marketplace.symbol, ...scored };
+      }
+    }
+    return best;
+  }
+
+  /**
+   * What re-pricing one market is worth to this ship, or null when it is not an option at all (scouting switched
+   * off, not reachable, would breach the reserve floor, priced this instant). No positivity rule: `scoreScouting` ranks
+   * by it, an evaluation reports it for the market a ship is working (meta#192).
+   */
+  private scoutCandidate(
+    ship: ShipSnapshot,
+    marketplaceSymbol: string,
+    marketIntel: MarketIntel[],
+    now: Date,
+    context: DecisionContext
+  ): { score: number; elapsedHours: number } | null {
     const { knobs, model, routeWaypoints, credits } = context;
     const creditsPerRefresh = knobs["scout.creditsPerRefresh"];
     const stalenessThresholdHours = knobs["scout.stalenessThresholdHours"];
     if (creditsPerRefresh <= 0 || stalenessThresholdHours <= 0) return null;
 
-    const lastRefreshed = new Map(marketIntel.map((m) => [m.waypoint, m.lastRefreshedAt]));
-    let best: { waypoint: string; score: number; elapsedHours: number } | null = null;
-    for (const marketplace of context.marketplaces) {
-      // A market nobody has ever priced is the most valuable to visit, but the
-      // value has to stay finite or it would beat every other kind of work
-      // forever. Ten thresholds' worth is "very stale" without being infinite.
-      const refreshedAt = lastRefreshed.get(marketplace.symbol);
-      const elapsedHours =
-        refreshedAt !== undefined ? (now.getTime() - refreshedAt.getTime()) / 3_600_000 : stalenessThresholdHours * 10;
-      if (elapsedHours <= 0) continue;
+    // A market nobody has ever priced is the most valuable to visit, but the
+    // value has to stay finite or it would beat every other kind of work
+    // forever. Ten thresholds' worth is "very stale" without being infinite.
+    const refreshedAt = marketIntel.find((m) => m.waypoint === marketplaceSymbol)?.lastRefreshedAt;
+    const elapsedHours =
+      refreshedAt !== undefined ? (now.getTime() - refreshedAt.getTime()) / 3_600_000 : stalenessThresholdHours * 10;
+    if (elapsedHours <= 0) return null;
 
-      const route = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, marketplace.symbol, ship.fuel.current, ship.fuel.capacity);
-      if (route === null) continue;
-      const estimatedCost = route.distance * model.fuelCreditsPerUnitDistance;
-      if (breachesReserveFloor({ currentCredits: credits, estimatedCost, reserveFloor: knobs["credit.reserveFloor"] })) continue;
+    const route = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, marketplaceSymbol, ship.fuel.current, ship.fuel.capacity);
+    if (route === null) return null;
+    const estimatedCost = route.distance * model.fuelCreditsPerUnitDistance;
+    if (breachesReserveFloor({ currentCredits: credits, estimatedCost, reserveFloor: knobs["credit.reserveFloor"] })) return null;
 
-      const { score } = scoutScore({
-        distance: route.distance,
-        elapsedHours,
-        stalenessThresholdHours,
-        creditsPerRefresh,
-        speedUnitsPerHour: model.speedUnitsPerHour,
-        // Not the mining overhead: that is calibrated as the residual of
-        // mining cycles, so it includes survey, extraction and cooldown a
-        // scout never performs. Charging it here inflated a ten-minute
-        // pricing trip to something like half an hour and biased every
-        // comparison toward mining, systematically rather than as noise.
-        overheadHours: knobs["cycle.transactOverheadHoursPrior"],
-      });
-      if (score > 0 && (best === null || score > best.score)) best = { waypoint: marketplace.symbol, score, elapsedHours };
-    }
-    return best;
+    const { score } = scoutScore({
+      distance: route.distance,
+      elapsedHours,
+      stalenessThresholdHours,
+      creditsPerRefresh,
+      speedUnitsPerHour: model.speedUnitsPerHour,
+      // Not the mining overhead: that is calibrated as the residual of
+      // mining cycles, so it includes survey, extraction and cooldown a
+      // scout never performs. Charging it here inflated a ten-minute
+      // pricing trip to something like half an hour and biased every
+      // comparison toward mining, systematically rather than as noise.
+      overheadHours: knobs["cycle.transactOverheadHoursPrior"],
+    });
+    return { score, elapsedHours };
   }
 
   /**

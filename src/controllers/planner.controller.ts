@@ -1,7 +1,10 @@
 import { Controller, Extension, Get, Path, Post, Put, Query, Request, Response, Route, Tags } from "@tsoa/runtime";
 import type { Request as ExpressRequest, Response as ExpressResponse } from "express";
 import { actorOf, kindOf } from "@v-m-pioneer-trading/clerk-client";
-import { SCOPE_PLANNER_ADVISE } from "../auth";
+import { SCOPE_FLEET_CONTROL, SCOPE_PLANNER_ADVISE } from "../auth";
+import { MAX_EVALUATED_SHIPS, type ShipEvaluation } from "../evaluation";
+import { logFailure } from "../failureDetail";
+import { CopyNotFilledError, UpstreamCallError } from "../gameClients";
 import { isKnobClass, KnobClassForbiddenError, KnobNotFoundError, KnobOutOfRangeError, type Knob, type KnobClass } from "../knobs";
 import { priorsFromKnobs, type CalibratedModel } from "../observations";
 import { HttpError, plannerOf, type ErrorBody } from "./support";
@@ -21,6 +24,14 @@ export interface ModelAnswer {
 export interface ReplanAnswer {
   requested: true;
 }
+
+export interface EvaluationAnswer {
+  /** One entry per asked ship, in the asked order, duplicates left out. */
+  evaluations: ShipEvaluation[];
+}
+
+/** A SpaceTraders ship symbol as Evaluate accepts it; anything else never reaches a read. */
+const SHIP_SYMBOL_PATTERN = /^[A-Z0-9][A-Z0-9-]{0,63}$/;
 
 /**
  * Two kinds of caller may tune, and they are not trusted equally.
@@ -107,6 +118,41 @@ export class PlannerController extends Controller {
   public async plannerModel(@Request() req: ExpressRequest): Promise<ModelAnswer> {
     const { observations, knobs } = plannerOf(req);
     return { model: await observations.calibrate(priorsFromKnobs(await knobs.getValues())) };
+  }
+
+  /**
+   * What each kind of work is worth to each named ship now, and what the ship is doing (meta#192): `?ships=A,B,C`, at
+   * most 100 distinct symbols, answered in the asked order. Per ship, one option per kind of work that has something
+   * worthwhile (mining, contract, scout), best first and at most three, scored as the planner scores them
+   * (`creditsPerHour` is its weighted currency, `differencePercent` the gap to the best). `status` says why a ship has no
+   * options: `manual` (the operator flies it), `unknown-ship` (not in the stored copy), `system-not-charted` (its
+   * system's waypoints are not stored; nothing is walked for it). A read: nothing is assigned, written or logged, and
+   * no SpaceTraders call is made: ships come from agent-service's stored copy and waypoints from navigation-service's
+   * cache. Needs `fleet:control`, for any kind of caller. Served only when the service has a fleet scheduler.
+   */
+  @Extension("x-auth", SCOPE_FLEET_CONTROL)
+  @Get("evaluation")
+  @Response<ErrorBody>(400, "ships must be a comma-separated list of 1 to 100 distinct ship symbols")
+  @Response<ErrorBody>(502, "a store the evaluation reads did not answer")
+  @Response<ErrorBody>(503, "the stored copy does not exist yet")
+  public async plannerEvaluation(@Request() req: ExpressRequest, @Query("ships") ships?: unknown): Promise<EvaluationAnswer> {
+    this.setHeader("Cache-Control", "no-store");
+    const symbols = typeof ships === "string" ? [...new Set(ships.split(","))] : [];
+    // Before any read: a bad list never costs an upstream request.
+    if (symbols.length === 0 || symbols.length > MAX_EVALUATED_SHIPS || !symbols.every((s) => SHIP_SYMBOL_PATTERN.test(s))) {
+      throw new HttpError(400, `ships must be a comma-separated list of 1 to ${String(MAX_EVALUATED_SHIPS)} distinct ship symbols`);
+    }
+    // Never null here: the route is not registered without a scheduler (server.ts).
+    const { evaluate } = plannerOf(req);
+    try {
+      return { evaluations: (await evaluate?.(symbols)) ?? [] };
+    } catch (err) {
+      if (!(err instanceof UpstreamCallError)) throw err;
+      logFailure("planner_evaluation_error", err);
+      // `getShips` classifies the copy's own 503 (not filled once yet); a 503 from any other store is a failed read like the rest. Anything else is a failed read, worded without the upstream's text.
+      if (err instanceof CopyNotFilledError) throw new HttpError(503, "the stored copy does not exist yet; try again shortly");
+      throw new HttpError(502, "a store the evaluation reads did not answer");
+    }
   }
 
   /** Asks the fleet scheduler to replan now. Served only when the service has a fleet scheduler (mining configured). */
