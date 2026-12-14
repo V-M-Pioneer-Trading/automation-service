@@ -378,7 +378,7 @@ export function createApp(options: AppOptions) {
   // own expired token rather than their session.
   //
   // A caller's malformed or oversized body is a caller's fault, reported by
-  // express.json() before any route runs. Answer it as one, in the same
+  // express.json(), held until the route's guard let the caller in, then raised after it. Answer it as one, in the same
   // envelope, rather than as a 500 carrying the parser's own wording.
   const BODY_ERRORS: Record<string, [number, string]> = {
     "entity.parse.failed": [400, "malformed JSON body"],

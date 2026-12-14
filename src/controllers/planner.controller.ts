@@ -128,7 +128,7 @@ export class PlannerController extends Controller {
    * options: `manual` (the operator flies it), `unknown-ship` (not in the stored copy), `system-not-charted` (its
    * system's waypoints are not stored; nothing is walked for it). A read: nothing is assigned, written or logged, and
    * no SpaceTraders call is made: ships come from agent-service's stored copy and waypoints from navigation-service's
-   * Public, like every read: it reads stores only and uses this service's own machine token, never the caller's header. Served only when the service has a fleet scheduler.
+   * cache. Public, like every read: it reads stores only and uses this service's own machine token, never the caller's header. Served only when the service has a fleet scheduler.
    */
   @Extension("x-auth", "public")
   @Get("evaluation")
