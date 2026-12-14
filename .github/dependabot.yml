@@ -5,3 +5,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Minor and patch bumps of every action arrive as one PR; a major still
+    # opens its own PR, since it needs a human review.
+    groups:
+      github-actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
