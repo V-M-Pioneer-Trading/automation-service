@@ -4,6 +4,7 @@ import type { Clock } from "./clock";
 import type { KnobValues } from "./knobs";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import type { ShipTask } from "./shipTaskRepo";
+import { isWaitingOnPin } from "./shipTaskRepo";
 import type { EventLog } from "./eventLog";
 import { legacyErrorTextRemoved, REPEATED_DENIED_ANOMALY, REPEATED_DENIED_EVENT } from "./fleetEvents";
 import type { MetricsRepo } from "./metrics";
@@ -174,10 +175,12 @@ export class AnomalyChecker {
     // it to move nor counts its failures. Fleet-wide checks (earnings, error
     // rate) are unchanged.
     const driven = task !== null && !task.manual ? task : null;
+    // A pinned ship with nothing to do is waiting on purpose (meta#192): the operator chose the wait, and a page cannot help.
+    const waitingOnPin = driven !== null && isWaitingOnPin(driven);
 
     // Independent reads (different tables), so run them concurrently.
     const [idle, earnings, failures, errorRate, marketStale, repeatedDenied] = await Promise.all([
-      miningActive && driven !== null ? this.checkShipIdle(shipSymbol, driven, now, knobs) : Promise.resolve(null),
+      miningActive && driven !== null && !waitingOnPin ? this.checkShipIdle(shipSymbol, driven, now, knobs) : Promise.resolve(null),
       this.checkEarningsStalled(now, knobs),
       // The sum, not either counter: this check's question is "has this ship
       // stopped getting anywhere", and it does not care whose fault that is.
@@ -210,6 +213,7 @@ export class AnomalyChecker {
         thresholdMinutes,
         phase: task.phase,
         waitingUntil: task.waitingUntil?.toISOString() ?? null,
+        pinnedKind: task.pinnedKind,
       },
     };
   }

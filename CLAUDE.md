@@ -292,6 +292,30 @@ for callers who look there first.
   serving take could drop while the lock holder's tick is mid-deliver, and
   its save would put the task back with the released contract owing too many
   units. Production runs one container; back has the same limit.
+- **A pin is a hard constraint, changed only by the pin routes, and the assignment write is the guard** (meta#192).
+  `ship_task.pinned_kind` (`ShipTask.pinnedKind`, one of `TaskKind`, nullable, required on the type) is written by
+  `POST .../ships/:s/pin|unpin` (`ShipTaskRepo.setPin`, row locked first, event in the same transaction) and
+  nothing else: `save()` and `recordFailure()` never list it and `idleTask` spreads the row, so it survives every
+  assignment, completion, pause, abort, restart and manual spell. `Planner.assignTarget({ pin })` masks the other
+  kinds before comparing (the tie rules are unchanged) and answers `none`, never another kind, when the pinned
+  kind has nothing viable; `taskKindOf` is the one place the planner's `mine` meets the stored `mining`. The
+  tick, the fleet replan and the shadow preview all pass the row's pin. **Every assignment save (mine, scout,
+  contract) runs in one transaction that first locks the ship's row (`getForUpdate`) and re-checks the manual flag
+  and the pin against the assignment about to be written**: a pin or take committed before that lock discards the
+  decision (`planner_discarded_pin_changed`, `planner_discarded_manual_ship`), one committed after it lets that one
+  assignment stand (no preemption). Lock order: ship_task row, then contract. `planner_assignment` is logged
+  inside that transaction, after the check. A ship pinned away from contracts never triggers contract discovery
+  (tick: skipped; replan: runs only when some idle ship may take a contract), which is what keeps `acceptContract`
+  from spending credits for work the operator ruled out. A pinned ship with nothing viable logs
+  `planner_no_viable_target` (with `pinnedKind`) once per (ship, pin) from an in-memory map
+  (`reportedNoTarget`), cleared by an assignment or a changed pin, and writes no repeat `planner_assignment`; an
+  unpinned ship logs both every time, as before. `ship_idle` skips a pinned ship with no task
+  (`isWaitingOnPin`): the operator chose the wait. A pin on a ship this service does not dispatch is stored and
+  shown, and its row is left out of the stale-row warning like a manual one. Events: `ship_pinned`, `ship_unpinned`,
+  `planner_discarded_pin_changed`. **Known limits:** the once-per-pin memory is per process (a restart reports once
+  more); pin, unpin, pin again between two ticks of a ship that reported `none` is not reported a second time;
+  contracts are scored as the planner always scored them (frozen route from the ship that discovered them, no
+  per-ship filtering), and no capability check stops a probe from being pinned to mining.
 
 ## Autopilot lifecycle and restarts (Q29)
 
@@ -637,7 +661,7 @@ any `detail.actor` in the body.
   JSON 404 is `notFound()`, last before the error handler.
 - **tsoa routes are declared from a table.** Every route of the service is in `src/controllers/` and is registered through `declaring()` in `auth.ts`, which gives each the declaration its `routePolicy` entry
   names (`"ignore"` or one of the three scope constants). A tsoa route with no entry, an unknown tier or `"ignore"` on a
-  mutation refuses startup. `GET .../autopilot/ships`, `GET .../autopilot/ships/:shipSymbol`, its `/hand-control` read and the `POST .../ships/:shipSymbol/manual|autopilot` pair are registered only with a fleet scheduler, as is `POST .../planner/replan`; `GET .../metrics/context` only with metrics, `GET .../anomalies/digest` only with anomaly detection (`omit` in `createApp`; the policy entry is still required).
+  mutation refuses startup. `GET .../autopilot/ships`, `GET .../autopilot/ships/:shipSymbol`, its `/hand-control` read and the `POST .../ships/:shipSymbol/manual|autopilot|pin|unpin` routes are registered only with a fleet scheduler, as is `POST .../planner/replan`; `GET .../metrics/context` only with metrics, `GET .../anomalies/digest` only with anomaly detection (`omit` in `createApp`; the policy entry is still required).
   Every controller route also states its requirement in `openapi.json` (`x-auth`: `public` or the scope), and a test
   holds the two sources equal. `npm run openapi` derives each operation's `security` (`[{clerk:[scope]}]`, none for a public read) from its `x-auth` and takes the `clerk` http-bearer scheme from `tsoa.json`; never use tsoa's `@Security`, which switches on a generated authentication hook (a second auth path, and a process crash without a module). Method names are the operationIds and must stay unique across controllers. Generated code (`src/generated/`, gitignored) is built by `npm run codegen`, which
   `lint`, `test`, `typecheck` and `build` run first. Controllers read body and query themselves (bodies are documented through `tsoa.json`'s spec merge; query parameters are declared `@Query() x?: unknown`): tsoa's typed binding
@@ -645,7 +669,7 @@ any `detail.actor` in the body.
 - **Messages are the package's** (`MESSAGES`): `401` `a bearer token is
   required` / `invalid or expired session`, `403` generic without the scope
   name, `503` `the authentication service could not process this request`.
-  Take and back (`POST .../ships/:s/manual|autopilot`, meta#191) answer a `403` of their own to any kind but `operator`: this service's machine token holds `fleet:control` too. The other `403` of our own is `KnobClassForbiddenError`, which is a refusal
+  Take and back (`POST .../ships/:s/manual|autopilot`, meta#191) and pin and unpin (`.../pin|unpin`, meta#192) answer a `403` of their own to any kind but `operator`: this service's machine token holds `fleet:control` too. The other `403` of our own is `KnobClassForbiddenError`, which is a refusal
   after a valid credential, not the contract's scope `403`.
 - **The pin is a release tarball URL** in `package.json`, integrity-hashed in
   the lockfile; it is 2.0.1, and never below 1.1.3: 1.1.2 was the first to read two `Authorization`
@@ -667,6 +691,8 @@ any `detail.actor` in the body.
   does not stamp it — see the invariant above. `ship_task.manual` (meta#191) is
   written only by the take/back routes (`takeManualControl`, `returnToAutopilot`);
   `save()` and `recordFailure()` never list it, and back stamps `updated_at`.
+  `ship_task.pinned_kind` (meta#192) is the same: only the pin routes write it (`setPin`),
+  `save()` and `recordFailure()` never list it, unpin stamps `updated_at`; no CHECK, the route validates.
 
 ## Upstream services and SpaceTraders facts
 

@@ -10,6 +10,7 @@ import { breachesReserveFloor, cycleHours, contractScore, isViableCandidate, min
 import type { MiningDecisionRecord, PlannerCandidate } from "./plannerDecision";
 import { decisionDetail } from "./plannerDecision";
 import { lookup } from "./lookup";
+import type { TaskKind } from "./shipTaskRepo";
 
 /**
  * Decides what a ship should do next.
@@ -55,6 +56,12 @@ export type TargetAssignment =
   | { kind: "contract"; contract: ContractRecord; detail: Record<string, unknown> }
   | { kind: "scout"; scoutWaypoint: string; detail: Record<string, unknown> }
   | { kind: "none"; detail: Record<string, unknown> };
+
+/**
+ * The one place the planner's assignment kinds meet the stored task kinds
+ * (`ship_task.task_kind`, and so the kind an operator pins a ship to, meta#192): they differ in one word.
+ */
+export const taskKindOf = (kind: "mine" | "contract" | "scout"): TaskKind => (kind === "mine" ? "mining" : kind);
 
 /**
  * Everything a decision depends on, fetched once. Every task kind is scored
@@ -123,27 +130,35 @@ export class Planner {
    * best accepted-but-unassigned contract, and the most worthwhile market to
    * re-price, compared in the same credits-per-hour units.
    */
-  async assignTarget(params: { ship: ShipSnapshot; now: Date }): Promise<TargetAssignment> {
-    const { ship, now } = params;
+  async assignTarget(params: { ship: ShipSnapshot; now: Date; pin?: TaskKind | null }): Promise<TargetAssignment> {
+    const { ship, now, pin = null } = params;
     const [context, acceptedContracts, marketIntel] = await Promise.all([
       this.loadContext(ship.nav.systemSymbol),
       this.contracts.listAccepted(),
       this.marketIntel.getAll(),
     ]);
 
-    const mining = this.scoreMining(ship, context);
-    const bestContract = this.scoreContracts(acceptedContracts, context);
-    const bestScout = this.scoreScouting(ship, marketIntel, now, context);
+    const scored = this.scoreKinds(ship, now, context, acceptedContracts, marketIntel);
+    const { mining } = scored;
+    // A pin (meta#192) masks the other kinds before anything is compared, so
+    // the tie rules below are the ones every unpinned decision uses. Pinned
+    // with nothing viable of that kind is "none", never another kind.
+    const allowed = (kind: TaskKind): boolean => pin === null || pin === kind;
+    const chosenField = allowed("mining") ? mining.chosen : null;
+    const bestContract = allowed("contract") ? scored.contract : null;
+    const bestScout = allowed("scout") ? scored.scout : null;
 
     const scores = {
-      mine: mining.chosen?.score ?? -Infinity,
+      mine: chosenField?.score ?? -Infinity,
       contract: bestContract?.score ?? -Infinity,
       scout: bestScout?.score ?? -Infinity,
     };
+    // What each kind scored on its own, masked or not: the record says what the pin gave up.
     const comparison = {
       miningScore: mining.chosen?.score ?? null,
-      contractScore: bestContract?.score ?? null,
-      scoutScore: bestScout?.score ?? null,
+      contractScore: scored.contract?.score ?? null,
+      scoutScore: scored.scout?.score ?? null,
+      pinnedKind: pin,
     };
 
     if (bestContract !== null && scores.contract > scores.mine && scores.contract > scores.scout) {
@@ -170,20 +185,36 @@ export class Planner {
         }),
       };
     }
-    if (mining.chosen !== null) {
+    if (chosenField !== null) {
       return {
         kind: "mine",
-        asteroidWaypoint: mining.chosen.waypoint,
+        asteroidWaypoint: chosenField.waypoint,
         detail: decisionDetail("mine", mining.detail, comparison),
       };
     }
     return {
       kind: "none",
-      detail: decisionDetail("none", mining.detail, {
+      // Under a pin that masked mining, the best field is not what was chosen: the record must not claim one.
+      detail: decisionDetail("none", allowed("mining") ? mining.detail : { ...mining.detail, chosen: null }, {
         ...comparison,
         contractsConsidered: acceptedContracts.length,
         marketsConsidered: context.marketplaces.length,
       }),
+    };
+  }
+
+  /** Every kind scored against the same context: the one step `assignTarget` decides from. */
+  private scoreKinds(
+    ship: ShipSnapshot,
+    now: Date,
+    context: DecisionContext,
+    accepted: ContractRecord[],
+    marketIntel: MarketIntel[]
+  ): { mining: MiningScoring; contract: { record: ContractRecord; score: number } | null; scout: { waypoint: string; score: number; elapsedHours: number } | null } {
+    return {
+      mining: this.scoreMining(ship, context),
+      contract: this.scoreContracts(accepted, context),
+      scout: this.scoreScouting(ship, marketIntel, now, context),
     };
   }
 

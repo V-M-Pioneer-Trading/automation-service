@@ -309,6 +309,8 @@ export function createApp(options: AppOptions) {
     omitted.add("GET /api/automation/v1/autopilot/ships/:shipSymbol");
     omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/manual");
     omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/autopilot");
+    omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/pin");
+    omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/unpin");
     omitted.add("GET /api/automation/v1/autopilot/ships/:shipSymbol/hand-control");
     omitted.add("POST /api/automation/v1/planner/replan");
   }

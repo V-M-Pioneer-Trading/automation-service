@@ -645,6 +645,15 @@
             "type": "boolean",
             "description": "The operator has taken manual control of this ship (meta#191). Written\nonly by `takeManualControl`/`returnToAutopilot`: `save()` and\n`recordFailure()` never list the column, so no tick can clear it."
           },
+          "pinnedKind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TaskKind"
+              }
+            ],
+            "nullable": true,
+            "description": "The operator pinned this ship to one kind of work (meta#192): the planner\nassigns it that kind or nothing. Written only by the pin/unpin routes\n(`setPin`): `save()` and `recordFailure()` never list the column, and\n`idleTask` spreads the row, so it survives every assignment and completion."
+          },
           "pauseState": {
             "allOf": [
               {
@@ -673,7 +682,8 @@
           "cycleTravelDistance",
           "cycleUnitsExtracted",
           "updatedAt",
-          "manual"
+          "manual",
+          "pinnedKind"
         ],
         "type": "object",
         "additionalProperties": true
@@ -1333,6 +1343,75 @@
         "x-auth": "fleet:control"
       }
     },
+    "/api/automation/v1/autopilot/ships/{shipSymbol}/unpin": {
+      "post": {
+        "operationId": "UnpinShip",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShipTaskAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "shipSymbol is not a ship symbol",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "only an operator may pin or release a ship",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no task for this ship yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "Releases a ship's pin (meta#192). Operator only. A ship with no row is a 404; one with no pin is a no-op. A task under way is untouched.",
+        "tags": [
+          "autopilot"
+        ],
+        "security": [
+          {
+            "clerk": [
+              "fleet:control"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "shipSymbol",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-auth": "fleet:control"
+      }
+    },
     "/api/automation/v1/autopilot/ships/{shipSymbol}/hand-control": {
       "get": {
         "operationId": "HandControl",
@@ -1418,6 +1497,88 @@
                       "shadow"
                     ],
                     "default": "live"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/automation/v1/autopilot/ships/{shipSymbol}/pin": {
+      "post": {
+        "operationId": "PinShip",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShipTaskAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "shipSymbol is not a ship symbol; kind must be mining, contract or scout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "only an operator may pin or release a ship",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "Pins a ship to one kind of work (meta#192). The body is `{ \"kind\": \"mining\" | \"contract\" | \"scout\" }`. From the next\nassignment on, the planner gives the ship that kind or nothing, and never another. The pin is stored and survives a\nrestart, a replan, a pause and manual control (it applies again after back to autopilot). It preempts nothing: a task\nunder way finishes. Pinning a pinned ship replaces the pin; pinning to the same kind changes nothing and logs nothing.\nOperator only, like take. Makes no call to any upstream service.",
+        "tags": [
+          "autopilot"
+        ],
+        "security": [
+          {
+            "clerk": [
+              "fleet:control"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "shipSymbol",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-auth": "fleet:control",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "mining",
+                      "contract",
+                      "scout"
+                    ]
                   }
                 }
               }

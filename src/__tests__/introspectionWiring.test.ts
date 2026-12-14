@@ -370,7 +370,12 @@ describe("introspection wiring", () => {
       expect(center.calls).toHaveLength(0);
     });
 
-    it.each([`${V1}/autopilot/ships/SHIP-1/manual`, `${V1}/autopilot/ships/SHIP-1/autopilot`])(
+    it.each([
+      `${V1}/autopilot/ships/SHIP-1/manual`,
+      `${V1}/autopilot/ships/SHIP-1/autopilot`,
+      `${V1}/autopilot/ships/SHIP-1/pin`,
+      `${V1}/autopilot/ships/SHIP-1/unpin`,
+    ])(
       "refuses POST %s without a header, and to a session without fleet:control",
       async (path) => {
         const app = miningApp();

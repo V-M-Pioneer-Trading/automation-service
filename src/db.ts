@@ -78,6 +78,10 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   // and the autopilot leaves it alone. Only the take/back routes write it;
   // save() and recordFailure() never list it, so a tick cannot clear it.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS manual BOOLEAN NOT NULL DEFAULT false`);
+  // Per-ship pin to a kind of work (meta#192): the planner may only assign this
+  // kind to the ship. Only the pin/unpin routes write it, as with `manual`. No
+  // CHECK: the route validates, and the list of kinds will grow.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS pinned_kind TEXT`);
 
   // The autopilot's lifecycle (owner decision Q29): one row, the last status
   // and mode an operator (or a restart) set. A boot restores it, except that

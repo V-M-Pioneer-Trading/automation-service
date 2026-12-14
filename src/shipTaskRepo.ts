@@ -66,10 +66,20 @@ export interface ShipTask {
    * `recordFailure()` never list the column, so no tick can clear it.
    */
   manual: boolean;
+  /**
+   * The operator pinned this ship to one kind of work (meta#192): the planner
+   * assigns it that kind or nothing. Written only by the pin/unpin routes
+   * (`setPin`): `save()` and `recordFailure()` never list the column, and
+   * `idleTask` spreads the row, so it survives every assignment and completion.
+   */
+  pinnedKind: TaskKind | null;
 }
 
 /** A ship with no assigned target — the only kind the planner (and a replan) will touch. */
 export const isIdle = (task: ShipTask): boolean => task.asteroidWaypoint === null && task.contractId === null;
+
+/** Pinned to a kind of work (meta#192) and idle: waiting on purpose, which no alarm can help. */
+export const isWaitingOnPin = (task: ShipTask): boolean => task.pinnedKind !== null && isIdle(task);
 
 /** A step is under way with a recorded wait. Shared by the tick under Pause and the pause-state read (meta#197), so they cannot drift. */
 export const hasPendingWait = (task: ShipTask): boolean => task.waitingUntil !== null;
@@ -103,7 +113,7 @@ export const idleTask = (task: ShipTask): ShipTask => ({
 
 const TASK_COLUMNS = `ship_symbol, task_kind, phase, waiting_until, survey, trade_symbol, market_waypoint,
        asteroid_waypoint, failure_count, unrelated_failure_count, contract_id, destination_waypoint, units_delivered,
-       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual`;
+       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind`;
 
 interface TaskRow extends QueryResultRow {
   ship_symbol: string;
@@ -125,6 +135,7 @@ interface TaskRow extends QueryResultRow {
   cycle_units_extracted: string | number;
   updated_at: Date;
   manual: boolean;
+  pinned_kind: TaskKind | null;
 }
 
 function rowToTask(row: TaskRow): ShipTask {
@@ -148,6 +159,7 @@ function rowToTask(row: TaskRow): ShipTask {
     cycleUnitsExtracted: Number(row.cycle_units_extracted),
     updatedAt: row.updated_at,
     manual: row.manual,
+    pinnedKind: row.pinned_kind,
   };
 }
 
@@ -218,10 +230,11 @@ export class ShipTaskRepo {
   /**
    * Symbols of every task row for a ship outside `shipSymbols` — what a replan ignores, so it can say so. A manual
    * row is left out: taking any ship by hand creates one (meta#191), and that is not a leftover worth a warning.
+   * So is a pinned one (meta#192): pinning any ship creates a row as well.
    */
   async listOtherShipSymbols(shipSymbols: string[]): Promise<string[]> {
     const { rows } = await this.pool.query<{ ship_symbol: string }>(
-      `SELECT ship_symbol FROM ship_task WHERE NOT (ship_symbol = ANY($1::text[])) AND NOT manual ORDER BY ship_symbol`,
+      `SELECT ship_symbol FROM ship_task WHERE NOT (ship_symbol = ANY($1::text[])) AND NOT manual AND pinned_kind IS NULL ORDER BY ship_symbol`,
       [shipSymbols]
     );
     return rows.map((r) => r.ship_symbol);
@@ -292,6 +305,19 @@ export class ShipTaskRepo {
     if (rows.length > 0) return { task: rowToTask(rows[0]), changed: true };
     const task = await this.get(shipSymbol);
     return task === null ? null : { task, changed: false };
+  }
+
+  /**
+   * Sets or clears the pin (meta#192) on a row the caller holds locked (`getForUpdate`). Clearing stamps `updated_at` like
+   * back does: `ship_idle` measures from it, and a pinned wait is not time the autopilot sat idle. Never touches the task.
+   */
+  async setPin(shipSymbol: string, kind: TaskKind | null): Promise<ShipTask> {
+    const { rows } = await this.pool.query<TaskRow>(
+      `UPDATE ship_task SET pinned_kind = $2::text, updated_at = CASE WHEN $2::text IS NULL THEN $3 ELSE updated_at END
+       WHERE ship_symbol = $1 RETURNING ${TASK_COLUMNS}`,
+      [shipSymbol, kind, this.clock.now()]
+    );
+    return rowToTask(rows[0]);
   }
 
   /**
