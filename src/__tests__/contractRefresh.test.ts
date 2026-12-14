@@ -66,6 +66,7 @@ describe("contract refresh from the game's unitsFulfilled (meta#279)", () => {
       clients: { getContracts: () => Promise.resolve(list) } as unknown as GameClients,
       planner: {} as Planner,
       ship: {} as ShipSnapshot,
+      isArmedLive: () => true,
     });
 
   const row = async (id: string) =>

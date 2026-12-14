@@ -273,6 +273,11 @@ export class FleetScheduler {
     this.replanReason = reason;
   }
 
+  /** The one ship this scheduler dispatches; the pause-state read compares a row's ship against it. */
+  get shipSymbol(): string {
+    return this.deps.shipSymbol;
+  }
+
   /**
    * True unless the operator has since aborted, or switched to shadow mode —
    * the two ways an already-in-flight live dispatch's result must be discarded
@@ -280,11 +285,6 @@ export class FleetScheduler {
    * still lets that one in-flight result land (that's the whole point of pause
    * letting the current wait finish), so "paused" must stay a pass here too.
    */
-  /** The one ship this scheduler dispatches; the pause-state read compares a row's ship against it. */
-  get shipSymbol(): string {
-    return this.deps.shipSymbol;
-  }
-
   private isStillLive(): boolean {
     const { state } = this.deps;
     return state.getStatus() !== "aborted" && state.getMode() === "live";
@@ -363,6 +363,11 @@ export class FleetScheduler {
     if (status === "paused" && !hasPendingWait(task)) return; // idle between steps
 
     const ship = await clients.getShip(shipSymbol);
+    // A Pause landing during the awaits above must not start a new step (meta#197): the status read at the top of the
+    // tick is stale by now. Only a recorded wait may still be resolved. An abort is not handled here: its dispatch
+    // happens and the result is discarded below. The FSM's own awaits before its game call (a market read before a
+    // sale) remain "the step in flight".
+    if (this.deps.state.getStatus() === "paused" && !hasPendingWait(task)) return;
     let result: TickResult | null;
     try {
       result = await this.advance(task, ship);

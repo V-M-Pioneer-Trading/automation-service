@@ -48,13 +48,13 @@ export interface HandControlAnswer {
 
 const MAX_EVENTS_LIMIT = MAX_EVENT_PAGE;
 
-/** Adds `pauseState` to rows read just before; status and mode are read now, once, never written, no client called. */
-function withPauseState({ state, scheduler }: AutopilotDeps): (row: ShipTaskRow) => ShipTask {
+/** Adds `pauseState` to rows the caller has already read: status and mode are read here, after them, once; nothing is written and no client called. */
+function withPauseState({ state, scheduler }: AutopilotDeps, rows: ShipTaskRow[]): ShipTask[] {
   const status = state.getStatus();
   const mode = state.getMode();
   // The ship routes exist only with a scheduler; without one nothing is driven, so nothing is pausing.
   const driven = scheduler?.shipSymbol ?? null;
-  return (row) => ({ ...row, pauseState: driven === null ? null : pauseStateOf(row, status, mode, driven) });
+  return rows.map((row) => ({ ...row, pauseState: driven === null ? null : pauseStateOf(row, status, mode, driven) }));
 }
 
 /** A SpaceTraders ship symbol as take and back accept it; anything else never reaches the table. */
@@ -126,7 +126,7 @@ export class AutopilotController extends Controller {
     await deps.lifecycle.restored.catch(() => undefined);
     const rows = await deps.tasks.listAll();
     // One state read for the whole list, after the rows: a status change landing meanwhile is shown as what it is now.
-    return { tasks: rows.map(withPauseState(deps)) };
+    return { tasks: withPauseState(deps, rows) };
   }
 
   /** The task a ship is on. Served only when the service has a fleet scheduler (mining configured). */
@@ -140,7 +140,7 @@ export class AutopilotController extends Controller {
     if (row === null) {
       throw new HttpError(404, "no task for this ship yet");
     }
-    return { task: withPauseState(deps)(row) };
+    return { task: withPauseState(deps, [row])[0] };
   }
 
   /**
@@ -212,7 +212,7 @@ export class AutopilotController extends Controller {
     if (result === null) {
       throw new HttpError(404, "no task for this ship yet");
     }
-    if (change === "returned") return { task: withPauseState(autopilotOf(req))(result.task) };
+    if (change === "returned") return { task: withPauseState(autopilotOf(req), [result.task])[0] };
     // Take answers only once the tick that may have read the ship before the flag landed has finished: from then on
     // nothing more is dispatched for it. That tick's own action lands, as with pause; the answer shows the row after it.
     await scheduler?.settled();
@@ -222,7 +222,8 @@ export class AutopilotController extends Controller {
     // idempotent (a second one finds the row idle), so a repeat take also heals one that crashed between the two
     // transactions. A thrown drop fails the take: the flag is saved, a retry drops. The tick's own drop stays a backstop.
     await withTransaction(pool, (client) => dropManualTask(client, clock, shipSymbol));
-    return { task: withPauseState(autopilotOf(req))((await tasks.get(shipSymbol)) ?? result.task) };
+    const row = (await tasks.get(shipSymbol)) ?? result.task;
+    return { task: withPauseState(autopilotOf(req), [row])[0] };
   }
 
   private async transition(req: ExpressRequest, action: "pause" | "abort"): Promise<AutopilotSnapshot> {

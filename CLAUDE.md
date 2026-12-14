@@ -51,6 +51,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `metrics.ts`, `metricsScheduler.ts` | Rollups over `event_log` windows | eventLog table, fleetEvents |
 | `retentionScheduler.ts` | `RetentionScheduler`: one bounded prune of `event_log` and `metrics_rollup` per tick, fixed `RETENTION_DAYS` (meta#42). What may never be deleted is the repos' call (`pruneBefore`) | eventLog, metrics |
 | `testSupport/fakeClock.ts`, `testSupport/fakeGameClients.ts` | The adapters for the `Clock` and `GameClients` seams. One each, shared — not one per test file | test-only |
+| `testSupport/pauseHarness.ts` | Not a second adapter: `fakeGameClients` fed an exhaustive `Record<keyof GameClients, …>` that counts every call (a new client method fails to compile until it is counted) and can hold one, plus a `Rig` (real app, Postgres, routes) for the pause suites (meta#197). Suites swap the app's clients with `jest.mock("../gameClients")` | fakeGameClients, createTestApp |
 | `eventLog.ts` | Appends events, and **answers the questions asked of the log** — what the balance read, what the operator last asked for, what was earned, how much failed, which markets are priced against | clock, fleetEvents |
 | `plannerDecision.ts` | The decision record: the scoring block's type, the two `event_log.detail` layouts, and the writer/reader pair for them. Imports nothing local | nothing |
 | `pauseState.ts` | `pauseStateOf`: the pure per-ship pause read (`finishing`/`waiting`/`null`, meta#197), the mirror of the tick under Pause | autopilotState (types), shipTaskRepo (`isIdle`, `hasPendingWait`) |
@@ -108,16 +109,20 @@ for callers who look there first.
   in-flight result land (that is what pause means). See `isStillLive()`.
 - **Pause finishes the step, starts nothing, and says so** (meta#197). Under
   Pause the tick only resolves a recorded wait (`hasPendingWait`) and persists
-  its result; it assigns nothing, replans nothing and `discoverAndEvaluateContracts`
-  takes `isArmedLive` and stops before every `acceptContract` (a pause landing in
-  its awaits leaves the rest unseen until Resume). The per-ship read is
+  its result; it assigns nothing, replans nothing, and starts no step: the tick
+  re-reads the live status right before `advance` (after its awaits) and returns when
+  it is now paused and no wait is recorded (an abort is not handled there: its
+  dispatch happens and the result is discarded). `discoverAndEvaluateContracts` takes `isArmedLive` and checks it
+  before every contract and again right before each `acceptContract` (a pause landing
+  in its awaits leaves the rest unseen until Resume). Awaits inside an FSM before its
+  own game call (a market read before a sale) count as the step in flight. The per-ship read is
   `pauseStateOf(task, status, mode, drivenShip)` (`pauseState.ts`): `finishing` /
   `waiting` / `null`, derived on every ship-task answer from the stored row,
   status, mode and `FleetScheduler.shipSymbol`. It must mirror the tick, so both
   use `isIdle` and `hasPendingWait`: change one rule, change both (a drift-guard
   test compares the read with whether the next paused tick reaches `getShip`). The
   read calls no client: it is a row read plus in-memory state, status and mode
-  read after the row. A row whose wait elapsed reads `finishing` until the next
+  read after the rows. A row whose wait elapsed reads `finishing` until the next
   tick; a ship in transit with no recorded wait reads `waiting`. **Pause answers
   after `scheduler.settled()`**, outside the lifecycle queue (as take does), because a
   tick that read the ship before Pause saves its result only after its game call
@@ -313,7 +318,7 @@ for callers who look there first.
   pause and abort take effect then persist** (abort also drains the fleet loop
   before persisting). A Postgres failure therefore never leaves the process
   *more* active than its row, and the row is one a restart downgrades anyway.
-- **`GET /autopilot/status` awaits the restore**; the entrypoint awaits it
+- **`GET /autopilot/status` awaits the restore**, and so do the two ship task reads (they swallow a failed restore like `status`, so the answer is read against the downgraded state); the entrypoint awaits it
   before `listen`, and exits 1 if it failed (the orchestrator retries).
 - **Shutdown is not an abort.** `shutdownStepsFor` runs: close the lifecycle
   (later changes answer 503; accepted ones finish persisting) → stop all four

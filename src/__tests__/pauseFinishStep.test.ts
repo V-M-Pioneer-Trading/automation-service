@@ -108,8 +108,10 @@ describe("pause finishes the step (meta#197)", () => {
       });
       // The status is persisted as paused while the answer waits; only the HTTP answer is held.
       await rig.untilStatus("paused");
-      // Long enough for the pause row to be persisted and the answer sent, were it not being held.
-      await new Promise((r) => setTimeout(r, 250));
+      // The lifecycle has persisted the pause (its event is logged), and a further round trip has been answered while
+      // the pause request is not: that request is held by the tick in flight, not slow.
+      await rig.untilEvent("paused");
+      await rig.untilStatus("paused");
       expect(answered).toBe(false);
 
       release();
@@ -145,17 +147,35 @@ describe("pause finishes the step (meta#197)", () => {
       expect(rig.game.dispatches().length).toBe(calls);
     });
 
-    it("abort is not held up by the tick in flight", async () => {
+    it("abort takes effect while a pause is held by the tick in flight", async () => {
       await rig.seed(mining());
       await rig.arm();
       const release = rig.game.hold("navigate");
       const tick = rig.tick();
       await rig.game.entering("navigate");
-      // abort drains the loop itself (unchanged); releasing lets both finish.
-      const abort = rig.abort();
+      const pause = rig.pause().then((r) => r);
+      await rig.untilEvent("paused"); // the pause is persisted; its answer waits for the tick
+      const abort = rig.abort().then((r) => r);
+      // Were the pause waiting inside the lifecycle queue, abort would sit behind it and the status would stay paused.
+      await rig.untilStatus("aborted");
       release();
       await tick;
-      expect((await abort).status).toBe(200);
+      expect([(await pause).status, (await abort).status]).toEqual([200, 200]);
+    });
+
+    it("a pause landing while the tick reads the ship starts no new step", async () => {
+      await rig.seed(mining({ phase: "SURVEY" })); // no wait recorded: the next step would be a survey
+      await rig.arm();
+      const release = rig.game.hold("getShip");
+      const tick = rig.tick();
+      await rig.game.entering("getShip");
+      const pause = rig.pause().then((r) => r);
+      await rig.untilEvent("paused");
+      release();
+      await tick;
+      expect((await pause).status).toBe(200);
+      expect(rig.game.dispatches()).toEqual([]);
+      expect(await rig.pauseStates()).toEqual({ [SHIP]: "waiting" });
     });
   });
 

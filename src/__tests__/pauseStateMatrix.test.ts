@@ -1,5 +1,5 @@
 import type { AutopilotMode, AutopilotStatus } from "../autopilotState";
-import { pauseStateOf } from "../pauseState";
+import { pauseStateOf, type PauseState } from "../pauseState";
 import { idleTask, type ShipTask } from "../shipTaskRepo";
 import { BELT, OTHER, Rig, SHIP, T0 } from "../testSupport/pauseHarness";
 
@@ -30,7 +30,7 @@ describe("pauseStateOf (meta#197)", () => {
     }
   });
 
-  it.each<[string, ShipTask, AutopilotMode | null, string, "finishing" | "waiting" | null]>([
+  it.each<[string, ShipTask, AutopilotMode | null, string, PauseState | null]>([
     ["a wait under way, live", busy({ waitingUntil: WAIT }), "live", SHIP, "finishing"],
     ["a wait already elapsed, live: the tick still has an action to land", busy({ waitingUntil: new Date(T0.getTime() - 1) }), "live", SHIP, "finishing"],
     ["a task with no wait (in transit, or between steps), live", busy(), "live", SHIP, "waiting"],

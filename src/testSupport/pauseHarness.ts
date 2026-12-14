@@ -3,7 +3,7 @@
  * and a rig that runs the real app (real Postgres, real routes, real scheduler) against it.
  *
  * A suite swaps the app's game clients with
- * `jest.mock("../gameClients", () => ({ ...jest.requireActual("../gameClients"), createGameClients: () => require("../testSupport/pauseHarness").delegatingClients() }))`,
+ * `jest.mock("../gameClients", () => ({ ...jest.requireActual("../gameClients"), createGameClients: () => jest.requireActual("../testSupport/pauseHarness").delegatingClients() }))`,
  * so no URL stub server is involved.
  */
 
@@ -12,8 +12,10 @@ import type { Pool } from "pg";
 import request from "supertest";
 import { createPool, migrate } from "../db";
 import type { Contract, GameClients, ShipSnapshot, SurveyData } from "../gameClients";
+import type { PauseState } from "../pauseState";
 import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
 import { bearer, machineBearer } from "./authTokens";
+import { fakeGameClients } from "./fakeGameClients";
 import { forceFleetTick, stopBackgroundSchedulers } from "./appHooks";
 import { createTestApp } from "./createTestApp";
 import { databaseUrl } from "./databaseUrl";
@@ -30,7 +32,7 @@ export const T0 = new Date("2026-01-01T00:00:00Z");
 export const BASE = "/api/automation/v1/autopilot";
 
 /** Every GameClients method that reads and nothing else; the rest of a call log is a dispatch. */
-const READS = new Set(["getShip", "getContracts", "getMarket", "getSystemWaypoints", "getAgent"]);
+const READS = new Set(["getShip", "getContracts", "getMarket", "getSystemWaypoints", "getAgent", "getCopyStatus", "getCopyDifferences"]);
 
 export const contractOf = (id: string): Contract => ({
   id,
@@ -106,103 +108,46 @@ export class FakeGame {
     }
   }
 
-  readonly clients = fakeClients((method) => {
-    switch (method) {
-      case "getShip":
-        return async () => {
-          await this.record(method);
-          return structuredClone(this.ship);
-        };
-      case "getAgent":
-        return async () => {
-          await this.record(method);
-          return { credits: 100_000 };
-        };
-      case "getContracts":
-        return async () => {
-          await this.record(method);
-          return structuredClone(this.offered);
-        };
-      case "getMarket":
-        return async (waypoint: string) => {
-          await this.record(method);
-          return { symbol: waypoint, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
-        };
-      case "getSystemWaypoints":
-        return async () => {
-          await this.record(method);
-          return [
-            { symbol: MARKET, type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
-            { symbol: DEST, type: "PLANET", x: 20, y: 0, traits: [] },
-          ];
-        };
-      case "navigate":
-        return async () => {
-          await this.record(method);
-          return { data: { nav: { status: "IN_TRANSIT", route: { arrival: this.arrival.toISOString() } } } };
-        };
-      case "survey":
-        return async () => {
-          await this.record(method);
-          return { data: { surveys: [surveyOf()], cooldown: { expiration: this.cooldownEnds.toISOString() } } };
-        };
-      case "extractWithSurvey":
-        return async () => {
-          await this.record(method);
-          return {
-            data: {
-              extraction: { yield: { symbol: "IRON_ORE", units: 3 } },
-              cooldown: { expiration: this.cooldownEnds.toISOString() },
-            },
-          };
-        };
-      case "sell":
-        return async () => {
-          await this.record(method);
-          return { data: { transaction: { totalPrice: 15 } } };
-        };
-      case "acceptContract":
-        return async () => {
-          await this.record(method);
-          return {};
-        };
-      default:
-        // orbit, dock, refuel, purchase, deliver, fulfil, getAgent: counted, answered with nothing.
-        return async () => {
-          await this.record(method);
-          return {};
-        };
-    }
-  });
-}
+  /** Every GameClients method, by type: adding one to the real clients fails to compile here until it is counted too. */
+  readonly clients: GameClients = fakeGameClients(this.stubs() as unknown as Partial<GameClients>);
 
-const METHODS = [
-  "getShip",
-  "getAgent",
-  "getContracts",
-  "acceptContract",
-  "fulfillContract",
-  "getSystemWaypoints",
-  "getMarket",
-  "orbit",
-  "dock",
-  "navigate",
-  "survey",
-  "extractWithSurvey",
-  "sell",
-  "refuel",
-  "purchase",
-  "deliverContract",
-];
-
-function fakeClients(make: (method: string) => (...args: never[]) => Promise<unknown>): GameClients {
-  const impls = Object.fromEntries(METHODS.map((m) => [m, make(m)]));
-  return new Proxy(impls as unknown as GameClients, {
-    get: (target, prop: string) => {
-      if (prop in target) return target[prop as keyof GameClients];
-      return () => Promise.reject(new Error(`unexpected client call: ${prop}`));
-    },
-  });
+  private stubs(): Record<keyof GameClients, (...args: never[]) => Promise<unknown>> {
+    const counted =
+      (method: string, answer: () => unknown = () => ({})) =>
+      async () => {
+        await this.record(method);
+        return answer();
+      };
+    return {
+      getShip: counted("getShip", () => structuredClone(this.ship)),
+      getAgent: counted("getAgent", () => ({ credits: 100_000 })),
+      getContracts: counted("getContracts", () => structuredClone(this.offered)),
+      acceptContract: counted("acceptContract"),
+      fulfillContract: counted("fulfillContract"),
+      getSystemWaypoints: counted("getSystemWaypoints", () => [
+        { symbol: MARKET, type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
+        { symbol: DEST, type: "PLANET", x: 20, y: 0, traits: [] },
+      ]),
+      getMarket: (async (waypoint: string) => {
+        await this.record("getMarket");
+        return { symbol: waypoint, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
+      }),
+      orbit: counted("orbit"),
+      dock: counted("dock"),
+      navigate: counted("navigate", () => ({ data: { nav: { status: "IN_TRANSIT", route: { arrival: this.arrival.toISOString() } } } })),
+      survey: counted("survey", () => ({ data: { surveys: [surveyOf()], cooldown: { expiration: this.cooldownEnds.toISOString() } } })),
+      extractWithSurvey: counted("extractWithSurvey", () => ({
+        data: { extraction: { yield: { symbol: "IRON_ORE", units: 3 } }, cooldown: { expiration: this.cooldownEnds.toISOString() } },
+      })),
+      sell: counted("sell", () => ({ data: { transaction: { totalPrice: 15 } } })),
+      refuel: counted("refuel"),
+      purchase: counted("purchase"),
+      deliverContract: counted("deliverContract"),
+      getCopyStatus: counted("getCopyStatus"),
+      reconcileCopy: counted("reconcileCopy"),
+      getCopyDifferences: counted("getCopyDifferences"),
+    };
+  }
 }
 
 /** The game the next `createApp` talks to; set by the rig before the app exists. */
@@ -228,7 +173,7 @@ export interface ShipTaskBody {
   tradeSymbol: string | null;
   manual: boolean;
   cycleRevenue: number;
-  pauseState?: "finishing" | "waiting" | null;
+  pauseState?: PauseState | null;
 }
 
 /** One app, one game, one clock, one Postgres pool. */
@@ -275,8 +220,7 @@ export class Rig {
   tick = (times = 1): Promise<void> => (async () => { for (let i = 0; i < times; i++) await forceFleetTick(this.app); })();
 
   arm = (mode: "live" | "shadow" = "live") => request(this.app).post(`${BASE}/arm`).set("Authorization", bearer()).send({ mode });
-  pauseReq = () => request(this.app).post(`${BASE}/pause`).set("Authorization", bearer());
-  pause = () => this.pauseReq().send({});
+  pause = () => request(this.app).post(`${BASE}/pause`).set("Authorization", bearer()).send({});
   abort = () => request(this.app).post(`${BASE}/abort`).set("Authorization", bearer()).send({});
   replan = () => request(this.app).post("/api/automation/v1/planner/replan").set("Authorization", machineBearer());
   take = (ship: string) => request(this.app).post(`${BASE}/ships/${ship}/manual`).set("Authorization", bearer()).send({});
@@ -290,6 +234,15 @@ export class Rig {
       await new Promise((r) => setTimeout(r, 5));
     }
     throw new Error(`status never became ${status}`);
+  }
+
+  /** Polls the event log until an event of `type` exists. */
+  async untilEvent(type: string): Promise<void> {
+    for (let i = 0; i < 1000; i++) {
+      if ((await this.events(type)).length > 0) return;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    throw new Error(`no ${type} event`);
   }
 
   async one(ship = SHIP): Promise<ShipTaskBody> {
