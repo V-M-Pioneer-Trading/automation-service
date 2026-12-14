@@ -146,6 +146,8 @@ export class FakeGame {
       getCopyStatus: counted("getCopyStatus"),
       reconcileCopy: counted("reconcileCopy"),
       getCopyDifferences: counted("getCopyDifferences"),
+      getShips: counted("getShips", () => []),
+      getKnownSystems: counted("getKnownSystems", () => []),
     };
   }
 }

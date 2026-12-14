@@ -255,7 +255,7 @@ export class AutopilotController extends Controller {
     if (task === null) {
       throw new HttpError(404, "no task for this ship yet");
     }
-    return { task: withPauseState(autopilotOf(req))(task) };
+    return { task: withPauseState(autopilotOf(req), [task])[0] };
   }
 
   private async changeManual(req: ExpressRequest, shipSymbol: string, change: "taken" | "returned"): Promise<ShipTaskAnswer> {
