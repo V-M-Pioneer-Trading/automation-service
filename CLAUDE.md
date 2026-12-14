@@ -53,6 +53,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `testSupport/fakeClock.ts`, `testSupport/fakeGameClients.ts` | The adapters for the `Clock` and `GameClients` seams. One each, shared — not one per test file | test-only |
 | `eventLog.ts` | Appends events, and **answers the questions asked of the log** — what the balance read, what the operator last asked for, what was earned, how much failed, which markets are priced against | clock, fleetEvents |
 | `plannerDecision.ts` | The decision record: the scoring block's type, the two `event_log.detail` layouts, and the writer/reader pair for them. Imports nothing local | nothing |
+| `pauseState.ts` | `pauseStateOf`: the pure per-ship pause read (`finishing`/`waiting`/`null`, meta#197), the mirror of the tick under Pause | autopilotState (types), shipTaskRepo (`isIdle`, `hasPendingWait`) |
 | `shipTaskRepo.ts`, `contractRepo.ts`, `marketIntelRepo.ts` | Row ↔ object repos. Repos taking `Pool \| PoolClient` can join a transaction | clock |
 | `autopilotState.ts` | In-memory status/mode, read synchronously by every tick. Changed only through `AutopilotLifecycle` | nothing |
 | `autopilotLifecycle.ts` | `AutopilotLifecycle`: every arm/pause/abort and the boot restore, serialized and persisted; `AutopilotStateRepo` (owns `autopilot_state`); the pure restart rule `restoredAfterRestart` | autopilotState, eventLog, anomaly (repo), transaction |
@@ -105,6 +106,27 @@ for callers who look there first.
   `aborted` or mode is `shadow` by the time it returns, the result is logged as
   `mining_discarded_after_abort` and *not* saved. `paused` still lets the
   in-flight result land (that is what pause means). See `isStillLive()`.
+- **Pause finishes the step, starts nothing, and says so** (meta#197). Under
+  Pause the tick only resolves a recorded wait (`hasPendingWait`) and persists
+  its result; it assigns nothing, replans nothing and `discoverAndEvaluateContracts`
+  takes `isArmedLive` and stops before every `acceptContract` (a pause landing in
+  its awaits leaves the rest unseen until Resume). The per-ship read is
+  `pauseStateOf(task, status, mode, drivenShip)` (`pauseState.ts`): `finishing` /
+  `waiting` / `null`, derived on every ship-task answer from the stored row,
+  status, mode and `FleetScheduler.shipSymbol`. It must mirror the tick, so both
+  use `isIdle` and `hasPendingWait`: change one rule, change both (a drift-guard
+  test compares the read with whether the next paused tick reaches `getShip`). The
+  read calls no client: it is a row read plus in-memory state, status and mode
+  read after the row. A row whose wait elapsed reads `finishing` until the next
+  tick; a ship in transit with no recorded wait reads `waiting`. **Pause answers
+  after `scheduler.settled()`**, outside the lifecycle queue (as take does), because a
+  tick that read the ship before Pause saves its result only after its game call
+  returns; abort is not held up. The wire type is an interface named `ShipTask`
+  in the autopilot controller extending the domain row (`ShipTaskRow`): a
+  differently named view type would make tsoa drop the `ShipTask` schema
+  consumers generate types for. **Known limits:** per process (a standby replica
+  would read `finishing` and advance nothing); a game call already sent when
+  Pause lands still lands.
 - **Idle predicate** is `asteroid_waypoint IS NULL AND contract_id IS NULL`
   (`isIdle`, `ShipTaskRepo.listIdle(shipSymbols)`). Only idle ships *this service
   dispatches* are ever (re)assigned (rows for other ships are ignored, logged
@@ -313,8 +335,7 @@ token → return; dispatch lock; manual ship (meta#191, read-only `get`) → in
 live mode drop a task it still holds, return; shadow mode → run shadow cycle (armed only), return; armed →
 `maybeReplan` (both a debounced request and the periodic interval are checked
 here; the request flag is cleared either way); if this ship was replanned →
-return; load/create task; idle → assign (armed only), return; paused and not
-waiting → return; `getShip`; `advance`; discard check; persist.
+return; load/create task; idle → assign (armed only), return; paused and no pending wait (`hasPendingWait`) → return; `getShip`; `advance`; discard check; persist.
 
 Replan debounce: `lastReplanAt` gates requests (`replan.debounceSeconds`), the
 periodic fallback is measured from `lastReplanAt ?? startedAt` so a fresh arm
@@ -335,7 +356,7 @@ wraps an `IntervalLoop`. Semantics you can rely on:
   as `app.locals.forceAnomalyTick`. There is deliberately no `await` between
   a test's state mutation and `forceTick`, so no timer tick can interleave.
 - `settled()` resolves once no tick is in flight and never starts one: what
-  the take and back routes wait on (meta#191).
+  the take, back and pause routes wait on (meta#191, meta#197).
 - The error callback's own rejection is swallowed (it is usually an event-log
   write, which can itself fail).
 

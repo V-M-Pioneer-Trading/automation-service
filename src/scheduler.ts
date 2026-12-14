@@ -19,7 +19,7 @@ import type { ObservationRepo } from "./observations";
 import type { Planner } from "./planner";
 import { advanceScoutTask, scoutCargoAtStake, startScoutTask } from "./scoutTask";
 import type { ShipTask } from "./shipTaskRepo";
-import { idleTask, isIdle, ShipTaskRepo } from "./shipTaskRepo";
+import { hasPendingWait, idleTask, isIdle, ShipTaskRepo } from "./shipTaskRepo";
 import type { TickObservations, TickResult } from "./taskFsm";
 import { withTransaction } from "./transaction";
 
@@ -280,6 +280,11 @@ export class FleetScheduler {
    * still lets that one in-flight result land (that's the whole point of pause
    * letting the current wait finish), so "paused" must stay a pass here too.
    */
+  /** The one ship this scheduler dispatches; the pause-state read compares a row's ship against it. */
+  get shipSymbol(): string {
+    return this.deps.shipSymbol;
+  }
+
   private isStillLive(): boolean {
     const { state } = this.deps;
     return state.getStatus() !== "aborted" && state.getMode() === "live";
@@ -355,7 +360,7 @@ export class FleetScheduler {
       await this.assignTarget(task, idleShip);
       return;
     }
-    if (status === "paused" && task.waitingUntil === null) return; // idle between steps
+    if (status === "paused" && !hasPendingWait(task)) return; // idle between steps
 
     const ship = await clients.getShip(shipSymbol);
     let result: TickResult | null;
@@ -524,7 +529,7 @@ export class FleetScheduler {
   private async discoverContracts(ship: ShipSnapshot): Promise<void> {
     const { clients, planner, events, contracts } = this.deps;
     try {
-      await discoverAndEvaluateContracts({ contracts, events, clients, planner, ship});
+      await discoverAndEvaluateContracts({ contracts, events, clients, planner, ship, isArmedLive: () => this.isArmedLive() });
     } catch (err) {
       await events.append("contract_discovery_error", {
         request: logFailure("contract_discovery_error", err),

@@ -6,9 +6,10 @@ import { InvalidTransitionError, type AutopilotMode, type AutopilotStatus } from
 import { EventLog, MAX_EVENT_PAGE, type EventLogEntry } from "../eventLog";
 import { handControlVerdict } from "../handControl";
 import { dropManualTask } from "../manualTaskDrop";
-import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
+import { pauseStateOf, type PauseState } from "../pauseState";
+import { ShipTaskRepo, type ShipTask as ShipTaskRow } from "../shipTaskRepo";
 import { withTransaction } from "../transaction";
-import { autopilotOf, clampLimit, HttpError, type ErrorBody } from "./support";
+import { autopilotOf, clampLimit, HttpError, type AutopilotDeps, type ErrorBody } from "./support";
 
 export interface AutopilotSnapshot {
   status: AutopilotStatus;
@@ -17,6 +18,13 @@ export interface AutopilotSnapshot {
 
 export interface EventsAnswer {
   events: EventLogEntry[];
+}
+
+// The stored task row plus what a pause makes of it (meta#197). Named `ShipTask` on purpose: the OpenAPI schema keeps
+// the name consumers generate types for. Optional in the schema so generated consumer types do not break, but always
+// sent; null means not applicable. (A line comment, so the schema gains no description.)
+export interface ShipTask extends ShipTaskRow {
+  pauseState?: PauseState | null;
 }
 
 export interface ShipTasksAnswer {
@@ -39,6 +47,15 @@ export interface HandControlAnswer {
 }
 
 const MAX_EVENTS_LIMIT = MAX_EVENT_PAGE;
+
+/** Adds `pauseState` to rows read just before; status and mode are read now, once, never written, no client called. */
+function withPauseState({ state, scheduler }: AutopilotDeps): (row: ShipTaskRow) => ShipTask {
+  const status = state.getStatus();
+  const mode = state.getMode();
+  // The ship routes exist only with a scheduler; without one nothing is driven, so nothing is pausing.
+  const driven = scheduler?.shipSymbol ?? null;
+  return (row) => ({ ...row, pauseState: driven === null ? null : pauseStateOf(row, status, mode, driven) });
+}
 
 /** A SpaceTraders ship symbol as take and back accept it; anything else never reaches the table. */
 const SHIP_SYMBOL_PATTERN = /^[A-Z0-9][A-Z0-9-]{0,63}$/;
@@ -105,7 +122,11 @@ export class AutopilotController extends Controller {
   @Extension("x-auth", "public")
   @Get("ships")
   public async ships(@Request() req: ExpressRequest): Promise<ShipTasksAnswer> {
-    return { tasks: await autopilotOf(req).tasks.listAll() };
+    const deps = autopilotOf(req);
+    await deps.lifecycle.restored.catch(() => undefined);
+    const rows = await deps.tasks.listAll();
+    // One state read for the whole list, after the rows: a status change landing meanwhile is shown as what it is now.
+    return { tasks: rows.map(withPauseState(deps)) };
   }
 
   /** The task a ship is on. Served only when the service has a fleet scheduler (mining configured). */
@@ -113,11 +134,13 @@ export class AutopilotController extends Controller {
   @Get("ships/{shipSymbol}")
   @Response<ErrorBody>(404, "no task for this ship yet")
   public async ship(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskAnswer> {
-    const task = await autopilotOf(req).tasks.get(shipSymbol);
-    if (task === null) {
+    const deps = autopilotOf(req);
+    await deps.lifecycle.restored.catch(() => undefined);
+    const row = await deps.tasks.get(shipSymbol);
+    if (row === null) {
       throw new HttpError(404, "no task for this ship yet");
     }
-    return { task };
+    return { task: withPauseState(deps)(row) };
   }
 
   /**
@@ -189,7 +212,7 @@ export class AutopilotController extends Controller {
     if (result === null) {
       throw new HttpError(404, "no task for this ship yet");
     }
-    if (change === "returned") return { task: result.task };
+    if (change === "returned") return { task: withPauseState(autopilotOf(req))(result.task) };
     // Take answers only once the tick that may have read the ship before the flag landed has finished: from then on
     // nothing more is dispatched for it. That tick's own action lands, as with pause; the answer shows the row after it.
     await scheduler?.settled();
@@ -199,12 +222,18 @@ export class AutopilotController extends Controller {
     // idempotent (a second one finds the row idle), so a repeat take also heals one that crashed between the two
     // transactions. A thrown drop fails the take: the flag is saved, a retry drops. The tick's own drop stays a backstop.
     await withTransaction(pool, (client) => dropManualTask(client, clock, shipSymbol));
-    return { task: (await tasks.get(shipSymbol)) ?? result.task };
+    return { task: withPauseState(autopilotOf(req))((await tasks.get(shipSymbol)) ?? result.task) };
   }
 
   private async transition(req: ExpressRequest, action: "pause" | "abort"): Promise<AutopilotSnapshot> {
     try {
-      return await autopilotOf(req).lifecycle[action](actorOf(req.res as ExpressResponse));
+      const { lifecycle, scheduler } = autopilotOf(req);
+      const snapshot = await lifecycle[action](actorOf(req.res as ExpressResponse));
+      // Pause answers once the tick in flight has finished (meta#197): that tick read the ship before Pause and saves
+      // its result only after its game call returns, so before then the row still says "waiting" for a flight or sale
+      // under way. Outside the lifecycle queue, so abort is never held up by it; the status is already persisted.
+      if (action === "pause") await scheduler?.settled();
+      return snapshot;
     } catch (err) {
       if (err instanceof InvalidTransitionError) {
         throw new HttpError(409, err.message);
