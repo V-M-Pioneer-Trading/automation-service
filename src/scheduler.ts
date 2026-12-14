@@ -19,7 +19,7 @@ import type { ObservationRepo } from "./observations";
 import type { Planner } from "./planner";
 import { advanceScoutTask, scoutCargoAtStake, startScoutTask } from "./scoutTask";
 import type { ShipTask } from "./shipTaskRepo";
-import { idleTask, isIdle, ShipTaskRepo } from "./shipTaskRepo";
+import { hasPendingWait, idleTask, isIdle, ShipTaskRepo } from "./shipTaskRepo";
 import type { TickObservations, TickResult } from "./taskFsm";
 import { withTransaction } from "./transaction";
 
@@ -273,6 +273,11 @@ export class FleetScheduler {
     this.replanReason = reason;
   }
 
+  /** The one ship this scheduler dispatches; the pause-state read compares a row's ship against it. */
+  get shipSymbol(): string {
+    return this.deps.shipSymbol;
+  }
+
   /**
    * True unless the operator has since aborted, or switched to shadow mode —
    * the two ways an already-in-flight live dispatch's result must be discarded
@@ -355,9 +360,14 @@ export class FleetScheduler {
       await this.assignTarget(task, idleShip);
       return;
     }
-    if (status === "paused" && task.waitingUntil === null) return; // idle between steps
+    if (status === "paused" && !hasPendingWait(task)) return; // idle between steps
 
     const ship = await clients.getShip(shipSymbol);
+    // A Pause landing during the awaits above must not start a new step (meta#197): the status read at the top of the
+    // tick is stale by now. Only a recorded wait may still be resolved. An abort is not handled here: its dispatch
+    // happens and the result is discarded below. The FSM's own awaits before its game call (a market read before a
+    // sale) remain "the step in flight".
+    if (this.deps.state.getStatus() === "paused" && !hasPendingWait(task)) return;
     let result: TickResult | null;
     try {
       result = await this.advance(task, ship);
@@ -524,7 +534,7 @@ export class FleetScheduler {
   private async discoverContracts(ship: ShipSnapshot): Promise<void> {
     const { clients, planner, events, contracts } = this.deps;
     try {
-      await discoverAndEvaluateContracts({ contracts, events, clients, planner, ship});
+      await discoverAndEvaluateContracts({ contracts, events, clients, planner, ship, isArmedLive: () => this.isArmedLive() });
     } catch (err) {
       await events.append("contract_discovery_error", {
         request: logFailure("contract_discovery_error", err),

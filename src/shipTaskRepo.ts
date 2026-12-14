@@ -71,6 +71,9 @@ export interface ShipTask {
 /** A ship with no assigned target — the only kind the planner (and a replan) will touch. */
 export const isIdle = (task: ShipTask): boolean => task.asteroidWaypoint === null && task.contractId === null;
 
+/** A step is under way with a recorded wait. Shared by the tick under Pause and the pause-state read (meta#197), so they cannot drift. */
+export const hasPendingWait = (task: ShipTask): boolean => task.waitingUntil !== null;
+
 /**
  * The blank slate a ship returns to whenever it needs a fresh planner
  * assignment: every completed task, every abandoned one, and the base every

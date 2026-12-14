@@ -461,6 +461,14 @@
         "type": "object",
         "additionalProperties": true
       },
+      "PauseState": {
+        "type": "string",
+        "enum": [
+          "finishing",
+          "waiting"
+        ],
+        "description": "What a paused ship is doing about its step (meta#197): `finishing` has a wait\nthe scheduler will still resolve, `waiting` starts and resolves nothing until\nResume. On the wire the field is optional in the OpenAPI schema (generated\nconsumer types must not break) but always sent; `null` means not applicable."
+      },
       "TaskKind": {
         "type": "string",
         "enum": [
@@ -636,6 +644,14 @@
           "manual": {
             "type": "boolean",
             "description": "The operator has taken manual control of this ship (meta#191). Written\nonly by `takeManualControl`/`returnToAutopilot`: `save()` and\n`recordFailure()` never list the column, so no tick can clear it."
+          },
+          "pauseState": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PauseState"
+              }
+            ],
+            "nullable": true
           }
         },
         "required": [

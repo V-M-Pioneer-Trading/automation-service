@@ -23,8 +23,10 @@ export async function discoverAndEvaluateContracts(deps: {
   clients: GameClients;
   planner: Planner;
   ship: ShipSnapshot;
+  /** False once Pause, abort or shadow landed during the awaits: nothing more is accepted (meta#197). */
+  isArmedLive: () => boolean;
 }): Promise<void> {
-  const { contracts, events, clients, planner, ship} = deps;
+  const { contracts, events, clients, planner, ship, isArmedLive } = deps;
 
   const [offered, known] = await Promise.all([clients.getContracts(), contracts.knownIds()]);
 
@@ -55,6 +57,8 @@ export async function discoverAndEvaluateContracts(deps: {
 
   const minProfitThreshold = context.knobs["contract.minProfitThreshold"];
   for (const contract of unseen) {
+    // Pause starts nothing new, and accepting spends: contracts not reached stay unseen, evaluated again after Resume.
+    if (!isArmedLive()) return;
     const evaluation = evaluate(contract);
     const profitable = evaluation.procurementMarket !== null && evaluation.expectedProfit > minProfitThreshold;
     await events.append("contract_evaluated", { accepted: profitable, ...evaluation.detail });
@@ -63,6 +67,8 @@ export async function discoverAndEvaluateContracts(deps: {
       await contracts.record(toRecord(contract, evaluation, "declined"));
       continue;
     }
+    // Checked again right before the spend: the evaluation event above is an await a Pause can land in.
+    if (!isArmedLive()) return;
     await clients.acceptContract(contract.id);
     await contracts.record(toRecord(contract, evaluation, "accepted"));
     // The advance is real credits arriving now, so it is logged the same way the
