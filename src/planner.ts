@@ -6,7 +6,7 @@ import type { CalibratedModel, ObservationRepo } from "./observations";
 import { priorsFromKnobs } from "./observations";
 import type { RouteWaypoint } from "./routeCost";
 import { fuelAwareRoute } from "./routeCost";
-import { breachesReserveFloor, cycleHours, contractScore, isViableCandidate, miningScore, scoutScore } from "./scoring";
+import { breachesReserveFloor, contractBreachesReserveFloor, cycleHours, contractScore, isViableCandidate, miningScore, scoutScore } from "./scoring";
 import type { MiningDecisionRecord, PlannerCandidate } from "./plannerDecision";
 import { decisionDetail } from "./plannerDecision";
 import { lookup } from "./lookup";
@@ -75,6 +75,24 @@ export interface EvaluationCurrent {
   /** Null when the target cannot be scored from here (an unreachable field, a contract with nowhere to buy the good). */
   creditsPerHour: number | null;
 }
+
+/** The best contract nobody works yet: its score, and whether an operator accepted it by hand (it then wins whatever the score is). */
+interface ScoredContract {
+  record: ContractRecord;
+  score: number;
+  operatorAccepted: boolean;
+}
+
+/** A hand-accepted contract beats any other; several of them go by expected profit, then id. Otherwise the higher score, the earlier id on a tie. */
+const beatsContract = (a: ScoredContract, b: ScoredContract): boolean => {
+  if (a.operatorAccepted !== b.operatorAccepted) return a.operatorAccepted;
+  if (a.operatorAccepted) {
+    return a.record.expectedProfit !== b.record.expectedProfit
+      ? a.record.expectedProfit > b.record.expectedProfit
+      : a.record.contractId < b.record.contractId;
+  }
+  return a.score > b.score;
+};
 
 const round = (value: number, decimals: number): number => Math.round(value * 10 ** decimals) / 10 ** decimals;
 
@@ -194,7 +212,9 @@ export class Planner {
       pinnedKind: pin,
     };
 
-    if (bestContract !== null && scores.contract > scores.mine && scores.contract > scores.scout) {
+    // A contract an operator accepted by hand (meta#193) wins over mining and scouting whatever its score; the pin
+    // above and the reserve floor in `scoreContracts` already had their say.
+    if (bestContract !== null && (bestContract.operatorAccepted || (scores.contract > scores.mine && scores.contract > scores.scout))) {
       return {
         kind: "contract",
         contract: bestContract.record,
@@ -202,6 +222,7 @@ export class Planner {
           contractId: bestContract.record.contractId,
           ...comparison,
           taskWeight: context.knobs["contract.taskWeight"],
+          ...(bestContract.operatorAccepted ? { operatorAccepted: true } : {}),
         }),
       };
     }
@@ -255,17 +276,22 @@ export class Planner {
     const { ship, task, taskContract, context, accepted, marketIntel, now } = params;
     const scored = this.scoreKinds(ship, now, context, accepted, marketIntel);
 
-    const found: { kind: TaskKind; target: string; score: number }[] = [];
-    if (scored.mining.chosen !== null) found.push({ kind: "mining", target: scored.mining.chosen.waypoint, score: scored.mining.chosen.score });
-    if (scored.contract !== null) found.push({ kind: "contract", target: scored.contract.record.contractId, score: scored.contract.score });
-    if (scored.scout !== null) found.push({ kind: "scout", target: scored.scout.waypoint, score: scored.scout.score });
-    found.sort((a, b) => b.score - a.score);
-    const best = found.at(0)?.score ?? 0;
+    const found: { kind: TaskKind; target: string; score: number; forced: boolean }[] = [];
+    if (scored.mining.chosen !== null) found.push({ kind: "mining", target: scored.mining.chosen.waypoint, score: scored.mining.chosen.score, forced: false });
+    if (scored.contract !== null) {
+      found.push({ kind: "contract", target: scored.contract.record.contractId, score: scored.contract.score, forced: scored.contract.operatorAccepted });
+    }
+    if (scored.scout !== null) found.push({ kind: "scout", target: scored.scout.waypoint, score: scored.scout.score, forced: false });
+    // A hand-accepted contract (meta#193) is what `assignTarget` takes whatever its score, so it comes first, at 0%, with
+    // its real (possibly non-positive) credits per hour. The others are measured against the best positive score, so
+    // no percentage is negative and none divides by zero.
+    found.sort((a, b) => Number(b.forced) - Number(a.forced) || b.score - a.score);
+    const best = Math.max(0, ...found.map((o) => o.score));
     const options = found.map((o) => ({
       kind: o.kind,
       target: o.target,
       creditsPerHour: round(o.score, 2),
-      differencePercent: round(((best - o.score) / best) * 100, 1),
+      differencePercent: o.forced || best <= 0 ? 0 : round(((best - o.score) / best) * 100, 1),
     }));
 
     if (task === null || isIdle(task)) return { current: null, options };
@@ -299,7 +325,7 @@ export class Planner {
     context: DecisionContext,
     accepted: ContractRecord[],
     marketIntel: MarketIntel[]
-  ): { mining: MiningScoring; contract: { record: ContractRecord; score: number } | null; scout: { waypoint: string; score: number; elapsedHours: number } | null } {
+  ): { mining: MiningScoring; contract: ScoredContract | null; scout: { waypoint: string; score: number; elapsedHours: number } | null } {
     return {
       mining: this.scoreMining(ship, context),
       contract: this.scoreContracts(accepted, context),
@@ -387,15 +413,20 @@ export class Planner {
    * expectedProfit is procurement plus travel combined, a conservative upper
    * bound on what the contract spends before its payment lands.
    */
-  private scoreContracts(accepted: ContractRecord[], context: DecisionContext): { record: ContractRecord; score: number } | null {
+  private scoreContracts(accepted: ContractRecord[], context: DecisionContext): ScoredContract | null {
     const { knobs, credits } = context;
-    let best: { record: ContractRecord; score: number } | null = null;
+    // The operator's ruling (meta#193) bypasses the profit threshold only: with the contract weight at 0 contracts are off.
+    const handAcceptedCounts = knobs["contract.taskWeight"] > 0;
+    let best: ScoredContract | null = null;
     for (const record of accepted) {
       if (record.procurementMarket === null) continue; // evaluated as unworkable — nowhere to buy the good
-      const estimatedCost = record.totalPayment - record.expectedProfit;
-      if (breachesReserveFloor({ currentCredits: credits, estimatedCost, reserveFloor: knobs["credit.reserveFloor"] })) continue;
+      // The one floor rule, shared with the contracts read's `waiting: reserve-floor`. A hand-accepted contract waits here too.
+      if (contractBreachesReserveFloor({ contract: record, currentCredits: credits, reserveFloor: knobs["credit.reserveFloor"] })) continue;
       const score = this.contractScoreOf(record, context);
-      if (score > 0 && (best === null || score > best.score)) best = { record, score };
+      const operatorAccepted = record.operatorAccepted && handAcceptedCounts;
+      if (!operatorAccepted && score <= 0) continue;
+      const candidate = { record, score, operatorAccepted };
+      if (best === null || beatsContract(candidate, best)) best = candidate;
     }
     return best;
   }

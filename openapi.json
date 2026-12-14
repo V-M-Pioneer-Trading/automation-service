@@ -837,6 +837,177 @@
         "type": "object",
         "additionalProperties": true
       },
+      "NotAcceptableReason": {
+        "type": "string",
+        "enum": [
+          "not-workable",
+          "contracts-off",
+          "outcome-pending"
+        ]
+      },
+      "WaitingReason": {
+        "type": "string",
+        "enum": [
+          "not-workable",
+          "not-live",
+          "manual",
+          "pinned-away",
+          "reserve-floor"
+        ]
+      },
+      "ContractDecision": {
+        "description": "One contract the autopilot declined, or an accepted one nobody works yet.",
+        "properties": {
+          "contractId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "declined",
+              "accepted"
+            ]
+          },
+          "tradeSymbol": {
+            "type": "string"
+          },
+          "destinationWaypoint": {
+            "type": "string"
+          },
+          "units": {
+            "type": "number",
+            "format": "double",
+            "description": "Units still owed when the contract was evaluated."
+          },
+          "payment": {
+            "type": "number",
+            "format": "double",
+            "description": "Total payment, on accepted plus on fulfilled."
+          },
+          "expectedCost": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "The planner's estimate of what the contract costs (payment minus expected profit); null when it is unworkable."
+          },
+          "expectedProfit": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Null when it is unworkable."
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "unworkable",
+              "below-threshold",
+              null
+            ],
+            "nullable": true,
+            "description": "Why it was declined: `unworkable` (nowhere to buy the good) or `below-threshold` (below the minimum when it was evaluated; the knob may have moved). Null for an accepted contract."
+          },
+          "acceptBy": {
+            "type": "string",
+            "nullable": true,
+            "description": "The offer's deadline to accept; null for an accepted contract."
+          },
+          "acceptable": {
+            "type": "boolean",
+            "description": "A declined offer the press would call the game for. False for an accepted contract: there is nothing to accept."
+          },
+          "notAcceptableReason": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/NotAcceptableReason"
+              }
+            ],
+            "nullable": true,
+            "description": "Why a declined offer is not acceptable now; null when it is, and for an accepted contract."
+          },
+          "operatorAccepted": {
+            "type": "boolean",
+            "description": "Whether an operator accepted it by hand."
+          },
+          "waiting": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WaitingReason"
+              }
+            ],
+            "nullable": true,
+            "description": "For an accepted contract: why no ship works it yet; null when nothing holds it back."
+          }
+        },
+        "required": [
+          "contractId",
+          "status",
+          "tradeSymbol",
+          "destinationWaypoint",
+          "units",
+          "payment",
+          "expectedCost",
+          "expectedProfit",
+          "reason",
+          "acceptBy",
+          "acceptable",
+          "notAcceptableReason",
+          "operatorAccepted",
+          "waiting"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ContractDecisionsAnswer": {
+        "description": "The Contracts read (meta#193).",
+        "properties": {
+          "contracts": {
+            "items": {
+              "$ref": "#/components/schemas/ContractDecision"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "contracts"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ContractStatus": {
+        "type": "string",
+        "enum": [
+          "declined",
+          "accepted",
+          "assigned",
+          "fulfilled"
+        ]
+      },
+      "HandAcceptAnswer": {
+        "description": "What a press answers: the row as it stands, and whether this press called the game.",
+        "properties": {
+          "contractId": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ContractStatus"
+          },
+          "operatorAccepted": {
+            "type": "boolean"
+          },
+          "gameCall": {
+            "type": "boolean",
+            "description": "True only when this press sent the game call."
+          }
+        },
+        "required": [
+          "contractId",
+          "status",
+          "operatorAccepted",
+          "gameCall"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
       "HandControlAnswer": {
         "description": "Whether an operator may act on a ship by hand now (meta#191), and the state that decided it.",
         "properties": {
@@ -1594,6 +1765,145 @@
           {
             "in": "path",
             "name": "shipSymbol",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-auth": "fleet:control"
+      }
+    },
+    "/api/automation/v1/autopilot/contracts": {
+      "get": {
+        "operationId": "ContractDecisions",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractDecisionsAnswer"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "a store the read needs did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the stored copy does not exist yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "The contracts the autopilot looked at (meta#193): every declined offer still open, with the numbers behind the\ndecision (payment, expected cost, expected profit, why it was declined, the deadline to accept), and every accepted\ncontract nobody works yet, with why it waits. Joins Postgres with agent-service's stored copy and makes no game call.\nNeeds `fleet:control` for any kind of caller, like Evaluate. Served only when the service has a fleet scheduler.",
+        "tags": [
+          "autopilot"
+        ],
+        "security": [
+          {
+            "clerk": [
+              "fleet:control"
+            ]
+          }
+        ],
+        "parameters": [],
+        "x-auth": "fleet:control"
+      }
+    },
+    "/api/automation/v1/autopilot/contracts/{contractId}/accept": {
+      "post": {
+        "operationId": "AcceptContractByHand",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandAcceptAnswer"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "only an operator may accept a contract by hand",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such contract",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "expired, not-workable, contracts-off, refused or outcome-pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "outcome-unknown, or a store the press reads did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the stored copy does not exist yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "Accepts a declined contract by hand (meta#193), past `contract.minProfitThreshold` only: `credit.reserveFloor` still\nholds when the planner assigns it, and `contract.taskWeight` 0 refuses the press. Operator only: the service's own\nmachine token holds `fleet:control` too. **At most one game call per press, and a repeat press, a retry or a\nreplica never makes another**: a contract not declined answers with its state and no call; after an attempt that\nended without a confirmed answer, presses answer 409 `outcome-pending` until a copy reconcile has run since. Logged as\na `contract_accepted` event with `by: \"operator\"`. Allowed while paused, aborted or in shadow; the planner assigns\nit on its next assignment while live. The 409 messages are the codes: `expired` (offer gone or past its deadline),\n`not-workable`, `contracts-off`, `refused` (the game refused), `outcome-pending`; 502 `outcome-unknown` when the\ngame did not answer.",
+        "tags": [
+          "autopilot"
+        ],
+        "security": [
+          {
+            "clerk": [
+              "fleet:control"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contractId",
             "required": true,
             "schema": {
               "type": "string"

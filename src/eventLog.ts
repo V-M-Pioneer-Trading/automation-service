@@ -86,6 +86,22 @@ export class EventLog {
     return rows.map(rowToEntry);
   }
 
+  /**
+   * When the newest `contract_accept_blocked` event of each of these contracts was written (meta#193): a press that
+   * ended without a confirmed game answer leaves one, and no later press calls the game until a reconcile has run
+   * since. Contracts with no such event are absent from the map.
+   */
+  async acceptBlockedAt(contractIds: string[]): Promise<Map<string, Date>> {
+    const { rows } = await this.pool.query<{ contract_id: string; at: Date }>(
+      `SELECT detail->>'contractId' AS contract_id, max(occurred_at) AS at
+         FROM event_log
+        WHERE type = 'contract_accept_blocked' AND detail->>'contractId' = ANY($1::text[])
+        GROUP BY detail->>'contractId'`,
+      [contractIds]
+    );
+    return new Map(rows.map((r) => [r.contract_id, r.at]));
+  }
+
   /** Events at or after `since`, newest first, optionally restricted to `types`. */
   async listSince(since: Date, limit: number, types?: string[]): Promise<EventLogEntry[]> {
     const { rows } = await this.pool.query<EntryRow>(

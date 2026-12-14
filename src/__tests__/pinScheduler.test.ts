@@ -301,7 +301,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
       const s = build();
       const record: ContractRecord = {
         contractId: "C-1", tradeSymbol: "IRON_ORE", destinationWaypoint: "X1-DEST", unitsRequired: 30, totalPayment: 10_000,
-        status: "accepted", expectedProfit: 5_000, cycleHours: 1, travelDistance: 10, procurementMarket: "X1-MARKET",
+        status: "accepted", expectedProfit: 5_000, cycleHours: 1, travelDistance: 10, procurementMarket: "X1-MARKET", operatorAccepted: false,
       };
       await new ContractRepo(pool, clock).record(record);
       nextAssignment = { kind: "contract", contract: record, detail: {} };
@@ -491,7 +491,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
     });
     const rich: ContractRecord = {
       contractId: "C-RICH", tradeSymbol: "IRON_ORE", destinationWaypoint: "X1-MARKET", unitsRequired: 30, totalPayment: 100_000,
-      status: "accepted", expectedProfit: 90_000, cycleHours: 1, travelDistance: 10, procurementMarket: "X1-MARKET",
+      status: "accepted", expectedProfit: 90_000, cycleHours: 1, travelDistance: 10, procurementMarket: "X1-MARKET", operatorAccepted: false,
     };
 
     const realBuild = () => {

@@ -7,6 +7,16 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Accept a declined contract by hand (meta#193)
+
+The Contracts screen can list the contracts the autopilot passed over and let the operator accept one. Backend half: a read of the declined offers with the numbers behind the decision, a press that accepts one, and a planner rule that puts a hand-accepted contract to work.
+
+- `GET /autopilot/contracts` (`fleet:control`): declined offers still open in agent-service's stored copy, and accepted contracts nobody works yet with why they wait. Stored reads only, no game call; 503 while the copy does not exist. No new storage for payment, cost or reason: cost is payment minus expected profit, the reason derives from the procurement market.
+- `POST /autopilot/contracts/:c/accept` (operator): bypasses `contract.minProfitThreshold` only (`credit.reserveFloor` still gates assignment, `contract.taskWeight` 0 refuses). **One game call per press and never a repeat**: a row lock held for the press (works across replicas, costs a pooled connection for up to 35 s), a guarded update with the event only when the row changed, and after a failed attempt a committed `contract_accept_blocked` event that stops every press until a reconcile has run a minute after it. Rejected alternatives: an in-process mutex (a standby replica), an `accepting` status (needs its own recovery), a column or timer for the block (the event log and the existing reconcile suffice).
+- One additive column, `contract.operator_accepted`. `refreshFromGame` promotes a `declined` row the game shows accepted (old Accept button, crash after the call), logging `contract_reconciled`, so nothing waits on a row that lags the game.
+- Planner: a hand-accepted contract is viable whatever its score and wins over mining and scouting (a pin still wins); Evaluate lists it first at 0%. The reserve-floor arithmetic is now one function (`contractBreachesReserveFloor`) used by the planner and the read. `getContracts`, `getAgent` and `getCopyStatus` map the copy's 503 to `CopyNotFilledError`; `acceptContract` takes an optional timeout.
+- Known limits: the floor is checked at assignment only (as for every accepted contract); the heal runs only when discovery runs.
+
 ## Pin a ship to a kind of work (meta#192)
 
 An operator can pin a ship to mining, contract or scout work. A hard pin, not a weight: the planner assigns the pinned kind or nothing, and never another. It lasts until released and survives a restart, because it is a nullable `ship_task.pinned_kind` column written only by the pin routes (`save()`, `recordFailure()` and `idleTask` leave it alone, as with `manual`).

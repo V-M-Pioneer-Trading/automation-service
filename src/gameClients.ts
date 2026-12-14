@@ -332,6 +332,12 @@ function gameCodeOf(body: string): number | undefined {
 const CALL_TIMEOUT_MS = 15_000;
 
 /**
+ * A hand-pressed accept waits longer than agent-service does (30 s, meta#193): at the default 15 s a timeout here would
+ * report an unknown outcome for a call agent-service is still waiting on.
+ */
+export const HAND_ACCEPT_TIMEOUT_MS = 35_000;
+
+/**
  * A full reconcile walks every ship and contract at the gateway's rate (about 9 s for 60 ships,
  * about 30 s for 1,100 contracts), so it gets its own deadline. On the shared one a reconcile
  * still running would be reported as a failure.
@@ -406,6 +412,15 @@ export function createGameClients(config: {
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
 
+  // The copy's own 503 (not filled once yet) is decided here, where the answer is still in hand: a caller asks `instanceof`.
+  const copyRead = <T>(read: Promise<T>): Promise<T> =>
+    read.catch((err: unknown) => {
+      if (err instanceof UpstreamCallError && err.status === 503) {
+        throw new CopyNotFilledError(err.message, err.kind, err.requestLine, { cause: err, status: err.status });
+      }
+      throw err;
+    });
+
   return {
     getShip: async (shipSymbol: string) => {
       try {
@@ -421,23 +436,17 @@ export function createGameClients(config: {
     // The reads come from agent-service's stored copy, never from the game
     // (meta#297): a read spends no game request. A 503 while no copy exists yet
     // is `unavailable`, which spends no retry budget.
-    getAgent: () => callJson<AgentSnapshot>(`${config.agentServiceUrl}/copy/agent`),
+    getAgent: () => copyRead(callJson<AgentSnapshot>(`${config.agentServiceUrl}/copy/agent`)),
 
-    getContracts: () => callJson<Contract[]>(`${config.agentServiceUrl}/copy/contracts`),
+    getContracts: () => copyRead(callJson<Contract[]>(`${config.agentServiceUrl}/copy/contracts`)),
 
     /** Every ship of the stored copy, in one read (meta#192): what an evaluation reads instead of one `getShip` per ship. */
-    getShips: () =>
-      callJson<ShipSnapshot[]>(`${config.agentServiceUrl}/copy/ships`).catch((err: unknown) => {
-        if (err instanceof UpstreamCallError && err.status === 503) {
-          throw new CopyNotFilledError(err.message, err.kind, err.requestLine, { cause: err, status: err.status });
-        }
-        throw err;
-      }),
+    getShips: () => copyRead(callJson<ShipSnapshot[]>(`${config.agentServiceUrl}/copy/ships`)),
 
     /** Every system navigation-service knows, answered from its store alone: it never calls SpaceTraders. */
     getKnownSystems: () => callJson<{ data: KnownSystem[] }>(`${config.navigationServiceUrl}/systems`).then((r) => r.data),
 
-    getCopyStatus: () => callJson<CopyStatus>(`${config.agentServiceUrl}/copy`),
+    getCopyStatus: () => copyRead(callJson<CopyStatus>(`${config.agentServiceUrl}/copy`)),
 
     /** The one call that makes agent-service read the game in full. Only copyReconcile.ts sends it. */
     reconcileCopy: () =>
@@ -446,10 +455,12 @@ export function createGameClients(config: {
     getCopyDifferences: (after: number) =>
       callJson<CopyDifference[]>(`${config.agentServiceUrl}/copy/differences?after=${String(after)}`),
 
-    acceptContract: (contractId: string) =>
+    /** `timeoutMs` only for the operator's press (HAND_ACCEPT_TIMEOUT_MS); discovery keeps the default. */
+    acceptContract: (contractId: string, timeoutMs?: number) =>
       callJson<{ agent: AgentSnapshot; contract: Contract }>(
         `${config.agentServiceUrl}/contracts/${contractId}/accept`,
-        { method: "POST" }
+        { method: "POST" },
+        timeoutMs
       ),
 
     fulfillContract: (contractId: string) =>

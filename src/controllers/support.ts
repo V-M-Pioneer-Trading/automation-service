@@ -10,6 +10,7 @@ import type { AutopilotLifecycle } from "../autopilotLifecycle";
 import type { AutopilotState } from "../autopilotState";
 import type { AnomalyRepo } from "../anomaly";
 import type { Clock } from "../clock";
+import type { ContractDecision, HandAcceptAnswer } from "../contractDecisions";
 import type { ShipEvaluation } from "../evaluation";
 import type { EventLog } from "../eventLog";
 import type { KnobRepo } from "../knobs";
@@ -49,6 +50,8 @@ export interface AutopilotDeps {
   clock: Clock;
   /** Take awaits `settled()` (meta#191). Null without mining config; the ship routes are then not registered. */
   scheduler: FleetScheduler | null;
+  /** The Contracts read and the hand accept (meta#193). Null without mining config; the two routes are then not registered. */
+  contractDecisions: { list: () => Promise<ContractDecision[]>; accept: (contractId: string, actor: string | null) => Promise<HandAcceptAnswer> } | null;
 }
 
 export const AUTOPILOT_LOCAL = "autopilotDeps";

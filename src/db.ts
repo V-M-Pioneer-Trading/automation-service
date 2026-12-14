@@ -236,6 +236,9 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   // a contract's cycle time under the *current* calibrated model instead of
   // comparing a figure frozen at discovery against live mining scores.
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS travel_distance DOUBLE PRECISION`);
+  // An operator accepted this contract by hand (meta#193): the planner prefers it to mining and scouting whatever its
+  // score. An additive column: the previous image ignores it and treats the row like any accepted one.
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS operator_accepted BOOLEAN NOT NULL DEFAULT FALSE`);
 
   // Progress of one-off background maintenance (legacyScrub.ts): where a walk
   // over a large table got to, and when it finished. Lets a restart resume

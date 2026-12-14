@@ -132,7 +132,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
     expectedProfit: 5_000,
     cycleHours: 1,
     travelDistance: 10,
-    procurementMarket: "X1-MARKET",
+    procurementMarket: "X1-MARKET", operatorAccepted: false,
     ...overrides,
   });
 
