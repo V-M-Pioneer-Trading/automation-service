@@ -225,6 +225,7 @@ export class AutopilotController extends Controller {
    */
   @Extension("x-auth", SCOPE_FLEET_CONTROL)
   @Get("contracts")
+  @Response<ErrorBody>(404, "the service has no fleet scheduler")
   @Response<ErrorBody>(502, "a store the read needs did not answer")
   @Response<ErrorBody>(503, "the stored copy does not exist yet")
   public async contractDecisions(@Request() req: ExpressRequest): Promise<ContractDecisionsAnswer> {
@@ -239,18 +240,19 @@ export class AutopilotController extends Controller {
    * Accepts a declined contract by hand (meta#193), past `contract.minProfitThreshold` only: `credit.reserveFloor` still
    * holds when the planner assigns it, and `contract.taskWeight` 0 refuses the press. Operator only: the service's own
    * machine token holds `fleet:control` too. **At most one game call per press, and a repeat press, a retry or a
-   * replica never makes another**: a contract not declined answers with its state and no call; after an attempt that
-   * ended without a confirmed answer, presses answer 409 `outcome-pending` until a copy reconcile has run since. Logged as
-   * a `contract_accepted` event with `by: "operator"`. Allowed while paused, aborted or in shadow; the planner assigns
+   * replica never makes another**: a contract not declined answers with its state and no call. A marker event
+   * (`contract_accept_attempted`) is committed before the call, so after any attempt, crashed or not, presses answer 409
+   * `outcome-pending` until a copy reconcile has settled more than 135 s after the call started. At most 2 presses run at
+   * once in a process: another answers 409 `busy`, with no call. Logged as a `contract_accepted` event with `by: "operator"`. Allowed while paused, aborted or in shadow; the planner assigns
    * it on its next assignment while live. The 409 messages are the codes: `expired` (offer gone or past its deadline),
-   * `not-workable`, `contracts-off`, `refused` (the game refused), `outcome-pending`; 502 `outcome-unknown` when the
+   * `not-workable`, `contracts-off`, `refused` (the game refused), `outcome-pending`, `busy`; 502 `outcome-unknown` when the
    * game did not answer.
    */
   @Extension("x-auth", SCOPE_FLEET_CONTROL)
   @Post("contracts/{contractId}/accept")
   @Response<ErrorBody>(403, "only an operator may accept a contract by hand")
-  @Response<ErrorBody>(404, "no such contract")
-  @Response<ErrorBody>(409, "expired, not-workable, contracts-off, refused or outcome-pending")
+  @Response<ErrorBody>(404, "no such contract, or the service has no fleet scheduler")
+  @Response<ErrorBody>(409, "expired, not-workable, contracts-off, refused, outcome-pending or busy")
   @Response<ErrorBody>(502, "outcome-unknown, or a store the press reads did not answer")
   @Response<ErrorBody>(503, "the stored copy does not exist yet")
   public async acceptContractByHand(@Request() req: ExpressRequest, @Path() contractId: string): Promise<HandAcceptAnswer> {

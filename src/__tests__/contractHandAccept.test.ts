@@ -34,6 +34,7 @@ describe("Contracts read and hand accept (meta#193)", () => {
   let acceptTimeouts: (number | undefined)[];
   let acceptOutcome: "ok" | "unavailable" | "rejected";
   let beforeAccept: (() => void) | null;
+  let hold: Promise<void> | null;
 
   beforeAll(async () => {
     pool = createPool(databaseUrl());
@@ -52,6 +53,7 @@ describe("Contracts read and hand accept (meta#193)", () => {
     acceptTimeouts = [];
     acceptOutcome = "ok";
     beforeAccept = null;
+    hold = null;
   });
 
   const count = (name: string): void => {
@@ -75,11 +77,13 @@ describe("Contracts read and hand accept (meta#193)", () => {
         count("acceptContract");
         acceptTimeouts.push(timeoutMs);
         beforeAccept?.();
-        if (acceptOutcome === "unavailable") return Promise.reject(new UpstreamCallError("no answer", "unavailable"));
-        if (acceptOutcome === "rejected") return Promise.reject(new UpstreamCallError("refused", "rejected"));
-        const offer = copy.find((c) => c.id === id);
-        if (offer !== undefined) offer.accepted = true;
-        return Promise.resolve({ agent: { credits }, contract: offer ?? copy[0] });
+        return (hold ?? Promise.resolve()).then(() => {
+          if (acceptOutcome === "unavailable") throw new UpstreamCallError("no answer", "unavailable");
+          if (acceptOutcome === "rejected") throw new UpstreamCallError("refused", "rejected");
+          const offer = copy.find((c) => c.id === id);
+          if (offer !== undefined) offer.accepted = true;
+          return { agent: { credits }, contract: offer ?? copy[0] };
+        });
       },
     });
 
@@ -300,7 +304,7 @@ describe("Contracts read and hand accept (meta#193)", () => {
         copy.push(offer("C-1", { deadlineToAccept: PAST }));
         expect(await refused()).toEqual({ status: 409, message: "expired" });
         expect(accepts()).toBe(0);
-        expect(await events("contract_accept_blocked")).toHaveLength(0);
+        expect(await events("contract_accept_attempted")).toHaveLength(0);
       });
       it("the offer is gone from the copy: 409 expired", async () => {
         await record("C-1");
@@ -349,22 +353,22 @@ describe("Contracts read and hand accept (meta#193)", () => {
         acceptOutcome = "unavailable";
         expect(await refused()).toEqual({ status: 502, message: "outcome-unknown" });
         expect(await row()).toMatchObject({ status: "declined", operatorAccepted: false });
-        const marker = await events("contract_accept_blocked");
+        const marker = await events("contract_accept_attempted");
         expect(marker).toHaveLength(1);
-        expect(marker[0].detail).toMatchObject({ contractId: "C-1", outcome: "unknown", actor: ACTOR, attemptedAt: NOW.toISOString() });
+        expect(marker[0].detail).toMatchObject({ contractId: "C-1", outcome: "started", actor: ACTOR, attemptedAt: NOW.toISOString() });
         expect(await events("contract_accepted")).toHaveLength(0);
 
         acceptOutcome = "ok"; // the game would now accept: it must not be asked
         expect(await refused()).toEqual({ status: 409, message: "outcome-pending" });
         expect(accepts()).toBe(1);
-        expect(await events("contract_accept_blocked")).toHaveLength(1); // the refused press wrote nothing
+        expect(await events("contract_accept_attempted")).toHaveLength(1); // the refused press wrote nothing
       });
 
       it("T2: a refusal that is not an expiry blocks the same way, outcome refused", async () => {
         await declinedOffer();
         acceptOutcome = "rejected";
         expect(await refused()).toEqual({ status: 409, message: "refused" });
-        expect((await events("contract_accept_blocked"))[0].detail).toMatchObject({ outcome: "refused" });
+        expect((await events("contract_accept_attempted"))[0].detail).toMatchObject({ outcome: "refused" });
         expect(await refused()).toEqual({ status: 409, message: "outcome-pending" });
         expect(accepts()).toBe(1);
       });
@@ -461,19 +465,39 @@ describe("Contracts read and hand accept (meta#193)", () => {
         expect((await list())[0]).toMatchObject({ acceptable: true, notAcceptableReason: null });
       });
 
-      it("a marker that cannot be written is a 500 and NO call at all, and the next press is not blocked by it", async () => {
-        await declinedOffer();
-        // The marker goes through the pool's own `query` (autocommit); the press's transaction uses a checked-out client.
-        const broken = new Proxy(pool, {
+      // A pool whose checked-out clients fail the first query that matches `failing`.
+      const poolFailing = (failing: string): Pool =>
+        new Proxy(pool, {
           get: (target, prop: string | symbol) => {
-            if (prop !== "query") return Reflect.get(target, prop) as unknown;
-            return (text: unknown, ...rest: unknown[]) => {
-              if (typeof text === "string" && text.includes("INSERT INTO event_log")) return Promise.reject(new Error("event write failed"));
-              return (target.query as (...a: unknown[]) => unknown)(text, ...rest);
+            if (prop !== "connect") return Reflect.get(target, prop) as unknown;
+            return async () => {
+              const client = await target.connect();
+              return new Proxy(client, {
+                get: (c, p: string | symbol) => {
+                  if (p !== "query") return Reflect.get(c, p) as unknown;
+                  return (text: unknown, ...rest: unknown[]) => {
+                    if (typeof text === "string" && text.includes(failing)) return Promise.reject(new Error("write failed"));
+                    return (c.query as (...a: unknown[]) => unknown)(text, ...rest);
+                  };
+                },
+              });
             };
           },
         });
-        await expect(acceptByHand({ ...deps(), pool: broken }, "C-1", ACTOR)).rejects.toThrow("event write failed");
+
+      it("the game accepted but recording failed: the next press records from the copy with no further call", async () => {
+        await declinedOffer();
+        await expect(acceptByHand({ ...deps(), pool: poolFailing("UPDATE contract SET status") }, "C-1", ACTOR)).rejects.toThrow("write failed");
+        expect(accepts()).toBe(1);
+        expect((await row()).status).toBe("declined");
+        expect(await press()).toMatchObject({ status: "accepted", gameCall: false });
+        expect(accepts()).toBe(1);
+      });
+
+      it("a marker that cannot be written is a 500 and NO call at all, and the next press is not blocked by it", async () => {
+        await declinedOffer();
+        const broken = poolFailing("INSERT INTO event_log");
+        await expect(acceptByHand({ ...deps(), pool: broken }, "C-1", ACTOR)).rejects.toThrow("write failed");
         expect(accepts()).toBe(0);
         expect((await row()).status).toBe("declined");
         expect(await press()).toMatchObject({ status: "accepted", gameCall: true });
@@ -491,6 +515,51 @@ describe("Contracts read and hand accept (meta#193)", () => {
         expect(await refused()).toEqual({ status: 409, message: "outcome-pending" });
         expect(accepts()).toBe(1);
         expect((await row()).status).toBe("declined");
+      });
+
+      describe("a burst of presses cannot freeze the pool", () => {
+        it("at most 2 presses are in flight: a third answers busy before any call, and the two complete", async () => {
+          await declinedOffer("C-1");
+          await declinedOffer("C-2");
+          await declinedOffer("C-3");
+          let release: () => void = () => undefined;
+          hold = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          let entered = 0;
+          const bothIn = new Promise<void>((resolve) => {
+            beforeAccept = () => {
+              entered += 1;
+              if (entered === 2) resolve();
+            };
+          });
+          const first = press("C-1");
+          const second = press("C-2");
+          await bothIn;
+          expect(await refused("C-3")).toEqual({ status: 409, message: "busy" });
+          expect(accepts()).toBe(2); // the loser made no call
+          release();
+          await Promise.all([first, second]);
+          expect(accepts()).toBe(2);
+          expect((await row("C-3")).status).toBe("declined");
+          expect(await press("C-3")).toMatchObject({ gameCall: true }); // the slot is free again
+        });
+
+        it("a burst far larger than a 4-connection pool neither hangs nor calls twice", async () => {
+          const small = createPool(databaseUrl());
+          small.options.max = 4;
+          try {
+            await declinedOffer("C-1");
+            const results = await Promise.allSettled(Array.from({ length: 12 }, () => acceptByHand({ ...deps(), pool: small }, "C-1", ACTOR)));
+            const busy = results.filter((r) => r.status === "rejected" && (r.reason as ContractDecisionError).message === "busy");
+            expect(busy.length).toBe(10);
+            expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
+            expect(accepts()).toBe(1);
+            expect(await events("contract_accepted")).toHaveLength(1);
+          } finally {
+            await small.end();
+          }
+        });
       });
 
       it("a plain Error from the call (not an upstream failure) leaves the block too, and a restart keeps it", async () => {
