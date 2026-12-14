@@ -210,8 +210,7 @@ for callers who look there first.
   gateway's by the game), `denied` (the game's own `403` relayed unchanged:
   the ship is not ours), `malformed` (our request was wrong) or `rejected`
   (the game refused the action). `handleTickFailure`
-  is the only consumer that branches, and `UpstreamCallError` no longer carries
-  a status code at all — only `requestLine`, a rendered string for public
+  is the only consumer that branches. `UpstreamCallError.status` is read in three places that must tell "absent" from "failed" (`copyReconcile.ts`, `copyDifferences.ts`, and `getShips`, which turns the copy's 503 into `CopyNotFilledError` for Evaluate); `requestLine` is a rendered string for public
   event detail (#45), which nothing may parse or branch on. `server.ts`'s error handler used to re-serve one, which
   was both unreachable (no route calls an upstream service) and misleading,
   since it implied an operator's `401` might be the fleet's own expired token.
@@ -321,14 +320,14 @@ for callers who look there first.
   decision (`planner_discarded_pin_changed`, `planner_discarded_manual_ship`), one committed after it lets that one
   assignment stand (no preemption). Lock order: ship_task row, then contract. `planner_assignment` is logged
   inside that transaction, after the check. A ship pinned away from contracts never triggers contract discovery
-  (tick: skipped; replan: runs only when some idle ship may take a contract), which is what keeps `acceptContract`
+  (tick: skipped; replan: runs only when some idle ship may take a contract; both re-read the pin right before the discovery call, `mayTakeContract`), which is what keeps `acceptContract`
   from spending credits for work the operator ruled out. A pinned ship with nothing viable logs
   `planner_no_viable_target` (with `pinnedKind`) once per (ship, pin) from an in-memory map
   (`reportedNoTarget`), cleared by an assignment or a changed pin, and writes no repeat `planner_assignment`; an
   unpinned ship logs both every time, as before. `ship_idle` skips a pinned ship with no task
   (`isWaitingOnPin`): the operator chose the wait. A pin on a ship this service does not dispatch is stored and
   shown, and its row is left out of the stale-row warning like a manual one. Events: `ship_pinned`, `ship_unpinned`,
-  `planner_discarded_pin_changed`. **Known limits:** the once-per-pin memory is per process (a restart reports once
+  `planner_discarded_pin_changed`. **Known limits:** a pin committing during the accept call itself (after the re-read) still lets that accept finish: discovery has no row lock; the once-per-pin memory is per process (a restart reports once
   more); pin, unpin, pin again between two ticks of a ship that reported `none` is not reported a second time;
   contracts are scored as the planner always scored them (frozen route from the ship that discovered them, no
   per-ship filtering), and no capability check stops a probe from being pinned to mining.

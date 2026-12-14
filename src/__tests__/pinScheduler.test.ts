@@ -186,6 +186,36 @@ describe("pinned ships and the scheduler (meta#192)", () => {
       expect(calls).toEqual([`getShip ${SHIP}`, "planner"]);
     });
 
+    // The pin commits while the tick is awaiting getShip: the row read before it is stale, so discovery must read the pin again.
+    const clientsPinningDuringGetShip = (): GameClients => {
+      const recording = recordingClients();
+      return {
+        ...recording,
+        getShip: async (symbol: string) => {
+          const answer = await recording.getShip(symbol);
+          await tasks().setPin(SHIP, "mining");
+          return answer;
+        },
+      };
+    };
+
+    it("tick, a pin committed after the row was read and before discovery: no getContracts, no acceptContract", async () => {
+      state.arm("live");
+      await tasks().getOrCreate(SHIP);
+      const s = build(fakePlanner, clientsPinningDuringGetShip());
+      await s.forceTick();
+      expect(calls).toEqual([`getShip ${SHIP}`, "planner"]);
+    });
+
+    it("replan, a pin committed during its getShip: no getContracts, no acceptContract (the second getShip is the assignment's own)", async () => {
+      state.arm("live");
+      await tasks().getOrCreate(SHIP);
+      const s = build(fakePlanner, clientsPinningDuringGetShip());
+      s.requestReplan("manual");
+      await s.forceTick();
+      expect(calls).toEqual([`getShip ${SHIP}`, `getShip ${SHIP}`, "planner"]);
+    });
+
     it("tick, unpinned: discovery runs as before", async () => {
       offered = []; // nothing unseen: the read is what is counted, and the fake planner has no context to evaluate with
       state.arm("live");

@@ -53,6 +53,7 @@ describe("planner evaluation (meta#192)", () => {
   let copyShips: unknown[];
   let systems: { symbol: string; charted: boolean; connections: string[] }[];
   let copyStatus: number;
+  let navStatus: number;
 
   beforeAll(async () => {
     pool = createPool(databaseUrl());
@@ -67,12 +68,13 @@ describe("planner evaluation (meta#192)", () => {
     copyShips = [copyShip("SHIP-1"), copyShip("SHIP-2"), copyShip("SHIP-3")];
     systems = [{ symbol: "X1", charted: true, connections: [] }];
     copyStatus = 200;
+    navStatus = 200;
     apps = [];
     // One stub answers the three upstreams and records every call, so a test can assert exactly which were made.
     upstream = await startStub((req: Recorded) => {
       if (req.url === "/copy/ships") return copyStatus === 200 ? { status: 200, body: copyShips } : { status: copyStatus, body: "no copy yet" };
       if (req.url === "/copy/agent") return { status: 200, body: { credits: 1_000_000 } };
-      if (req.url === "/systems") return { status: 200, body: { data: systems, total: systems.length } };
+      if (req.url === "/systems") return navStatus !== 200 ? { status: navStatus, body: "x" } : { status: 200, body: { data: systems, total: systems.length } };
       if (req.url === "/systems/X1/waypoints") {
         return {
           status: 200,
@@ -329,6 +331,13 @@ describe("planner evaluation (meta#192)", () => {
       const res = await evaluate(app(), "SHIP-1");
       expect(res.status).toBe(503);
       expect(res.body).toEqual({ error: { message: "the stored copy does not exist yet; try again shortly" } });
+    });
+
+    it("answers a 503 from navigation-service as a 502: only the copy's own 503 means no copy yet", async () => {
+      navStatus = 503;
+      const res = await evaluate(app(), "SHIP-1");
+      expect(res.status).toBe(502);
+      expect(res.body).toEqual({ error: { message: "a store the evaluation reads did not answer" } });
     });
 
     it("answers any other failed read as a 502 without the upstream's text", async () => {

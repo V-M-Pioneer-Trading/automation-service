@@ -4,7 +4,7 @@ import { actorOf, kindOf } from "@v-m-pioneer-trading/clerk-client";
 import { SCOPE_FLEET_CONTROL, SCOPE_PLANNER_ADVISE } from "../auth";
 import { MAX_EVALUATED_SHIPS, type ShipEvaluation } from "../evaluation";
 import { logFailure } from "../failureDetail";
-import { UpstreamCallError } from "../gameClients";
+import { CopyNotFilledError, UpstreamCallError } from "../gameClients";
 import { isKnobClass, KnobClassForbiddenError, KnobNotFoundError, KnobOutOfRangeError, type Knob, type KnobClass } from "../knobs";
 import { priorsFromKnobs, type CalibratedModel } from "../observations";
 import { HttpError, plannerOf, type ErrorBody } from "./support";
@@ -149,8 +149,8 @@ export class PlannerController extends Controller {
     } catch (err) {
       if (!(err instanceof UpstreamCallError)) throw err;
       logFailure("planner_evaluation_error", err);
-      // The copy answers 503 until it has been filled once; that is relayed as it is. Anything else is a failed read, worded without the upstream's text.
-      if (err.status === 503) throw new HttpError(503, "the stored copy does not exist yet; try again shortly");
+      // `getShips` classifies the copy's own 503 (not filled once yet); a 503 from any other store is a failed read like the rest. Anything else is a failed read, worded without the upstream's text.
+      if (err instanceof CopyNotFilledError) throw new HttpError(503, "the stored copy does not exist yet; try again shortly");
       throw new HttpError(502, "a store the evaluation reads did not answer");
     }
   }

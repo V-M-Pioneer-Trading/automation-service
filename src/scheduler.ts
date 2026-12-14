@@ -20,7 +20,7 @@ import type { Planner } from "./planner";
 import { taskKindOf } from "./planner";
 import { advanceScoutTask, scoutCargoAtStake, startScoutTask } from "./scoutTask";
 import type { ShipTask, TaskKind } from "./shipTaskRepo";
-import { hasPendingWait, idleTask, isIdle, ShipTaskRepo } from "./shipTaskRepo";
+import { hasPendingWait, idleTask, isIdle, mayTakeContract, ShipTaskRepo } from "./shipTaskRepo";
 import type { TickObservations, TickResult } from "./taskFsm";
 import { withTransaction } from "./transaction";
 
@@ -361,8 +361,10 @@ export class FleetScheduler {
     if (isIdle(task)) {
       if (status === "paused") return; // never start a new assignment while paused
       const idleShip = await clients.getShip(shipSymbol);
-      // Contract discovery accepts contracts, which spends: not for a ship pinned away from them (meta#192).
-      if (task.pinnedKind === null || task.pinnedKind === "contract") await this.discoverContracts(idleShip);
+      // Not for a ship pinned away from contracts (meta#192). The pin is read again here: the row read above is older than the
+      // getShip await. Known limit: a pin committing during the accept itself still lets that accept finish.
+      const fresh = await tasks.get(shipSymbol);
+      if (fresh !== null && mayTakeContract(fresh)) await this.discoverContracts(idleShip);
       await this.assignTarget(task, idleShip);
       return;
     }
@@ -502,11 +504,12 @@ export class FleetScheduler {
     }
     const idle = await this.deps.tasks.listIdle(dispatched);
     // Only when some idle ship may take a contract (meta#192): ships all pinned away from them must not cause an accept.
-    const mayTakeContract = idle.find((t) => t.pinnedKind === null || t.pinnedKind === "contract");
-    if (mayTakeContract !== undefined) {
-      // One discovery pass for the whole replan, not one per ship.
-      const ship = await this.deps.clients.getShip(mayTakeContract.shipSymbol);
-      await this.discoverContracts(ship);
+    const taker = idle.find(mayTakeContract);
+    if (taker !== undefined) {
+      // One discovery pass for the whole replan, not one per ship. The pin is read again after the getShip await.
+      const ship = await this.deps.clients.getShip(taker.shipSymbol);
+      const fresh = await this.deps.tasks.get(taker.shipSymbol);
+      if (fresh !== null && mayTakeContract(fresh)) await this.discoverContracts(ship);
     }
     for (const task of idle) await this.assignTarget(task);
     await this.deps.events.append("replan_executed", { reason, shipsConsidered: idle.length });

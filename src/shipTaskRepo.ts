@@ -81,6 +81,9 @@ export const isIdle = (task: ShipTask): boolean => task.asteroidWaypoint === nul
 /** Pinned to a kind of work (meta#192) and idle: waiting on purpose, which no alarm can help. */
 export const isWaitingOnPin = (task: ShipTask): boolean => task.pinnedKind !== null && isIdle(task);
 
+/** Contract discovery accepts contracts, which spends: only for a ship that is not pinned away from them (meta#192). */
+export const mayTakeContract = (task: ShipTask): boolean => task.pinnedKind === null || task.pinnedKind === "contract";
+
 /** A step is under way with a recorded wait. Shared by the tick under Pause and the pause-state read (meta#197), so they cannot drift. */
 export const hasPendingWait = (task: ShipTask): boolean => task.waitingUntil !== null;
 
