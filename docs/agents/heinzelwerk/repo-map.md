@@ -18,13 +18,13 @@ Verified against bf87ce2 2026-10-29.
 
 ## Entry points and auth
 - Express 4, `PORT` default 3003. `src/config.ts:180`
-- Health mounted bare and under `/api/automation`; every other route only under `/api/automation/v1`. `src/controllers/health.controller.ts:19,26`, `src/controllers/autopilot.controller.ts:56`, `src/controllers/events.controller.ts:25`, `src/controllers/planner.controller.ts:46`, `src/controllers/observability.controller.ts:98`
+- Health mounted bare and under `/api/automation`; every other route only under `/api/automation/v1`. `src/controllers/health.controller.ts:19,26`, `src/controllers/autopilot.controller.ts:73`, `src/controllers/events.controller.ts:25`, `src/controllers/planner.controller.ts:46`, `src/controllers/observability.controller.ts:98`
 - Every route declares auth as first handler: reads `ignoreCredentials()`, mutations `requireScope`. All routes are tsoa routes and get theirs from `routePolicy` through `declaring()`; an undeclared one refuses startup: `src/auth.ts:51-120`, `src/server.ts:281`; `secured()` on the app is the second guard: `src/server.ts:168-171`
 - Scopes, one literal per route: `fleet:control` `src/auth.ts:22`; `events:write` `src/auth.ts:28`; `planner:advise` `src/auth.ts:34`
-- `POST /autopilot/arm` (body `mode` live|shadow, default live), `/autopilot/pause`, `/autopilot/abort`: `fleet:control`. `src/controllers/autopilot.controller.ts:70-95`, policy `src/auth.ts:55-57`
+- `POST /autopilot/arm` (body `mode` live|shadow, default live), `/autopilot/pause`, `/autopilot/abort`: `fleet:control`. `src/controllers/autopilot.controller.ts:87-112`, policy `src/auth.ts:55-57`
 - `POST /events`: `events:write`, type must start `ai_`, `detail.actor` overwritten with verified sub. `src/controllers/events.controller.ts:34-51`
 - `PUT /planner/knobs/:name` (non-operator kind writes policy class only, else 403; triggers replan) `src/controllers/planner.controller.ts:68-100`; `POST /planner/replan` (only if scheduler, omitted at `src/server.ts:277`) `src/controllers/planner.controller.ts:114-121`: `planner:advise`
-- Identity only via `actorOf`/`kindOf`. `src/controllers/events.controller.ts:49`, `src/controllers/planner.controller.ts:83`, `src/controllers/autopilot.controller.ts:78`
+- Identity only via `actorOf`/`kindOf`. `src/controllers/events.controller.ts:49`, `src/controllers/planner.controller.ts:83`, `src/controllers/autopilot.controller.ts:95`
 - Startup: M2M token fetched once; unknown caller exits 1. `src/server.ts:402-407`
 - Auth decision: `CLAUDE.md` "## Inbound auth (decision 21)" (CLAUDE.md:589)
 
@@ -40,10 +40,10 @@ Verified against bf87ce2 2026-10-29.
 - sell (agent-service) `src/gameClients.ts:410`, called `src/miningTask.ts:200`
 - purchase (agent-service) `src/gameClients.ts:422`, called `src/contractTask.ts:95`
 - refuel (fleet-service) `src/gameClients.ts:419`, called `src/taskFsm.ts:186` via `refuelIfNeeded` (mining, contract `src/contractTask.ts:80`, scout `src/scoutTask.ts:35`)
-- acceptContract `src/gameClients.ts:373` called `src/contractDiscovery.ts:66`; deliverContract `src/gameClients.ts:428` called `src/contractTask.ts:121`; fulfillContract `src/gameClients.ts:379` called `src/contractTask.ts:140`; navigate (fuel) `src/gameClients.ts:396` called `src/taskFsm.ts:139`
-- Fleet tick runs only when armed or paused. `src/scheduler.ts:296`
-- Shadow scores and logs, never dispatches. `src/scheduler.ts:328-331`
-- Paused starts nothing new. `src/scheduler.ts:351`
+- acceptContract `src/gameClients.ts:373` called `src/contractDiscovery.ts:72`; deliverContract `src/gameClients.ts:428` called `src/contractTask.ts:121`; fulfillContract `src/gameClients.ts:379` called `src/contractTask.ts:140`; navigate (fuel) `src/gameClients.ts:396` called `src/taskFsm.ts:139`
+- Fleet tick runs only when armed or paused. `src/scheduler.ts:301`
+- Shadow scores and logs, never dispatches. `src/scheduler.ts:333-336`
+- Paused starts nothing new. `src/scheduler.ts:356, 366-370`; per-ship read of it (`pauseState`: finishing, waiting, null) derived in `src/pauseState.ts`, never stored
 - Guard: knob `credit.reserveFloor` `src/knobs.ts:166`, checked at target choice `src/planner.ts:235,276,333`, `src/scoring.ts:126`
 - Guard: advisory lock, one process drives a ship `src/dispatchLock.ts:4`, `src/scheduler.ts:139`
 - Guard: restart restores live as shadow. `src/autopilotLifecycle.ts:85-94`
