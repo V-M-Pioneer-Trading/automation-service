@@ -9,7 +9,7 @@ Verified against bf87ce2 2026-10-29.
 - Module map table (owner and dependencies per file): `CLAUDE.md` "## Module map" (CLAUDE.md:26)
 - `src/server.ts`: `createApp(options)`, wires collaborators into `app.locals`, mounts the tsoa routes (no inline route), entrypoint boot (`:385-446`)
 - `src/controllers/`: tsoa controllers (health, autopilot, events, planner, observability), deps getters in `src/controllers/support.ts`; `src/auth.ts`: scopes, `routePolicy`, `declaring()` registrar; generated routes in the gitignored src/generated directory (`scripts/codegen.cjs`); spec `openapi.json` (`npm run openapi`; `scripts/write-openapi.cjs` derives each operation's `security` from `x-auth`)
-- `src/scheduler.ts` (fleet tick), `src/planner.ts`, `src/scoring.ts` (pure), `src/routeCost.ts` (pure), `src/contractDiscovery.ts`
+- `src/scheduler.ts` (fleet tick), `src/planner.ts`, `src/scoring.ts` (pure), `src/routeCost.ts` (pure), `src/contractDiscovery.ts`, `src/evaluation.ts` (the evaluation read: what each kind of work is worth to named ships, stored reads only, meta#192)
 - FSMs: `src/taskFsm.ts` (shared), `src/miningTask.ts`, `src/contractTask.ts`, `src/scoutTask.ts`
 - State: `src/autopilotState.ts` (in-memory), `src/autopilotLifecycle.ts` (arm/pause/abort + restore), `src/dispatchLock.ts`
 - Loops on `IntervalLoop` (`src/intervalLoop.ts`): `FleetScheduler` `src/scheduler.ts:145`, `AnomalyScheduler` `src/anomalyScheduler.ts:119`, `MetricsScheduler` `src/metricsScheduler.ts:18`
@@ -22,6 +22,7 @@ Verified against bf87ce2 2026-10-29.
 - Every route declares auth as first handler: reads `ignoreCredentials()`, mutations `requireScope`. All routes are tsoa routes and get theirs from `routePolicy` through `declaring()`; an undeclared one refuses startup: `src/auth.ts:51-120`, `src/server.ts:281`; `secured()` on the app is the second guard: `src/server.ts:168-171`
 - Scopes, one literal per route: `fleet:control` `src/auth.ts:22`; `events:write` `src/auth.ts:28`; `planner:advise` `src/auth.ts:34`
 - `POST /autopilot/arm` (body `mode` live|shadow, default live), `/autopilot/pause`, `/autopilot/abort`: `fleet:control`. `src/controllers/autopilot.controller.ts:87-112`, policy `src/auth.ts:55-57`
+- `POST /autopilot/ships/:shipSymbol/pin|unpin` (meta#192): `fleet:control` plus operator-only, a hard tie of a ship to one kind of work stored in `ship_task.pinned_kind`. `src/controllers/autopilot.controller.ts:181-199`, policy `src/auth.ts:63-64`; `GET /planner/evaluation` needs `fleet:control` too and is the one GET that is not public. `src/controllers/planner.controller.ts:134-150`, policy `src/auth.ts:71`
 - `POST /events`: `events:write`, type must start `ai_`, `detail.actor` overwritten with verified sub. `src/controllers/events.controller.ts:34-51`
 - `PUT /planner/knobs/:name` (non-operator kind writes policy class only, else 403; triggers replan) `src/controllers/planner.controller.ts:68-100`; `POST /planner/replan` (only if scheduler, omitted at `src/server.ts:277`) `src/controllers/planner.controller.ts:114-121`: `planner:advise`
 - Identity only via `actorOf`/`kindOf`. `src/controllers/events.controller.ts:49`, `src/controllers/planner.controller.ts:83`, `src/controllers/autopilot.controller.ts:95`
