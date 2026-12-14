@@ -221,9 +221,9 @@ export class AutopilotController extends Controller {
    * The contracts the autopilot looked at (meta#193): every declined offer still open, with the numbers behind the
    * decision (payment, expected cost, expected profit, why it was declined, the deadline to accept), and every accepted
    * contract nobody works yet, with why it waits. Joins Postgres with agent-service's stored copy and makes no game call.
-   * Needs `fleet:control` for any kind of caller, like Evaluate. Served only when the service has a fleet scheduler.
+   * Public, like every read: it reads stores only and uses this service's own machine token, never the caller's header. Served only when the service has a fleet scheduler.
    */
-  @Extension("x-auth", SCOPE_FLEET_CONTROL)
+  @Extension("x-auth", "public")
   @Get("contracts")
   @Response<ErrorBody>(404, "the service has no fleet scheduler")
   @Response<ErrorBody>(502, "a store the read needs did not answer")

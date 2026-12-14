@@ -16,7 +16,7 @@ import type { AnomalyConfig } from "./anomalyScheduler";
 import { AnomalyScheduler } from "./anomalyScheduler";
 import { CopyDifferenceCursor, CopyDifferenceSource } from "./copyDifferences";
 import { CopyReconciler } from "./copyReconcile";
-import { declaring, routePolicy, type Policy, type Registrar } from "./auth";
+import { declaring, HELD_BODY_ERROR, routePolicy, type Policy, type Registrar } from "./auth";
 import { AutopilotLifecycle, LifecycleClosedError } from "./autopilotLifecycle";
 import { AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
@@ -203,7 +203,19 @@ export function createApp(options: AppOptions) {
       "answers CORS preflights; never serves a resource"
     )
   );
-  app.use(passthrough(express.json(), "parses bodies; never answers a request for a resource"));
+  // A body the parser refuses is held, not raised: the route's own guard runs first (a caller with no session is a
+  // 401, never a 400 or 413 about a body nobody authorized), and the guard's next handler (auth.ts `declaring`)
+  // raises the held error for a caller who passed it.
+  const parseJson = express.json();
+  app.use(
+    passthrough(
+      (req: express.Request, res: express.Response, next: express.NextFunction) => { parseJson(req, res, (err?: unknown) => {
+          if (err !== undefined) res.locals[HELD_BODY_ERROR] = err;
+          next();
+        }); },
+      "parses bodies; never answers a request for a resource (a refusal is held for the route's guard)"
+    )
+  );
 
   const state = new AutopilotState();
   const events = new EventLog(pool, clock);

@@ -300,8 +300,9 @@ for callers who look there first.
   cache; an uncharted system would make it walk SpaceTraders, so a ship there answers `system-not-charted` and costs
   no read), plus Postgres reads. It never calls `getMarket`, `getContracts`, `getShip`, `reconcileCopy`,
   `getCopyStatus` or any action, and writes no task, pin or event; `evaluation.test.ts` pins the exact calls over the
-  real client and the stub. It needs `fleet:control` from any kind: it is the one `GET` that is not
-  `ignoreCredentials()`, and `routePolicy` and its `x-auth` say so. `Planner.evaluateShip` is the same scoring step
+  real client and the stub. It is public (`ignoreCredentials()`, meta#199: a signed-out visitor sees what the
+  fleet is doing): it uses this service's own machine token, never the caller's header, so a visitor causes exactly the
+  calls an operator does, and `evaluation.test.ts` pins that. `Planner.evaluateShip` is the same scoring step
   `assignTarget` decides by (`scoreKinds`; `contractScoreOf` and `scoutCandidate` are shared with the current-target
   score), so the two cannot drift. `creditsPerHour` is the planner's weighted score, rounded to 2 decimals;
   `differencePercent` to 1. The answer carries no credits, knobs, candidates or positions. `ships` is declared
@@ -669,7 +670,7 @@ any `detail.actor` in the body.
   no `res.locals` key. No JWT library, no key, no fallback. Reintroducing a
   local verifier is a regression against decision 10.
 - **Every route declares, first handler.** `app` is `secured()`:
-  every `GET` but `planner/evaluation` and `autopilot/contracts` declares `ignoreCredentials()` (header never read, center never
+  every `GET` declares `ignoreCredentials()` (header never read, center never
   called, so reads survive an auth-service outage), every mutation declares
   one `requireScope(...)`: `SCOPE_FLEET_CONTROL` (arm, pause, abort),
   `SCOPE_PLANNER_ADVISE` (replan, knob writes) or `SCOPE_EVENTS_WRITE`
@@ -677,7 +678,9 @@ any `detail.actor` in the body.
   needs the two new scopes added: **ADD `events:write planner:advise` to the operator's existing `public_metadata` scopes** (`fleet:control agent:reset universe:refresh`); do not replace them, or the operator loses the rest. An undeclared route, a declaration in
   second position, or `ignoreCredentials()` on a mutation throws at startup.
   Middleware ahead of the guard (`cors`, `express.json`) is wrapped in
-  `passthrough()`, `cors()` stays first so it terminates preflights, and the
+  `passthrough()`; a body `express.json` refuses is held in `res.locals` and raised by the handler `declaring()` puts right
+  after the guard (`raiseHeldBodyError`), so a caller with no session is a 401 before any 400 or 413 about its body and an
+  authorized caller still gets 400/413 (`writeRefusal.test.ts` pins it for every write in `openapi.json`), `cors()` stays first so it terminates preflights, and the
   JSON 404 is `notFound()`, last before the error handler.
 - **tsoa routes are declared from a table.** Every route of the service is in `src/controllers/` and is registered through `declaring()` in `auth.ts`, which gives each the declaration its `routePolicy` entry
   names (`"ignore"` or one of the three scope constants). A tsoa route with no entry, an unknown tier or `"ignore"` on a

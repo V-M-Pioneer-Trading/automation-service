@@ -114,19 +114,35 @@ describe("Contracts routes (meta#193)", () => {
       ["no token", () => undefined],
       ["a token without fleet:control", () => bearerWithoutScope()],
       ["the machine token", () => machineBearer()],
-    ])("refuses the list and the press for %s, and calls nothing upstream", async (_name, auth) => {
+    ])("refuses the press for %s, and calls nothing upstream", async (_name, auth) => {
       await declined();
       const a = app();
-      const header = auth();
-      const listing = request(a).get(`${base}/contracts`);
       const pressing = request(a).post(`${base}/contracts/C-1/accept`).send({});
-      if (header !== undefined) {
-        void listing.set("Authorization", header);
-        void pressing.set("Authorization", header);
-      }
-      expect([401, 403]).toContain((await listing).status);
+      const header = auth();
+      if (header !== undefined) void pressing.set("Authorization", header);
       expect([401, 403]).toContain((await pressing).status);
       expect(upstream.calls).toEqual([]);
+    });
+
+    // meta#199: the decisions read is public. It reads stores with this service's own machine token, so a visitor
+    // (no header, or a header it never reads) makes exactly the calls an operator does and gets the same body.
+    it("answers the list to a visitor as it answers an operator: the same body, the same store reads, nothing else", async () => {
+      await declined();
+      const a = app();
+      const operator = await get(a);
+      expect(operator.status).toBe(200);
+      const seen = () => upstream.calls.map((c) => `${c.method} ${c.url}`).sort();
+      const operatorCalls = seen();
+      expect(operatorCalls).toEqual(["GET /copy/agent", "GET /copy/contracts"]);
+
+      for (const header of [undefined, "Bearer test-token-inactive", machineBearer(), bearerWithoutScope()]) {
+        upstream.calls.length = 0;
+        const req = request(a).get(`${base}/contracts`);
+        const res = header === undefined ? await req : await req.set("Authorization", header);
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual(operator.body);
+        expect(seen()).toEqual(operatorCalls);
+      }
     });
 
     it("refuses a press by a caller holding fleet:control that is not an operator: 403, no call", async () => {

@@ -62,7 +62,7 @@ export const routePolicy: Policy = {
   "POST /api/automation/v1/autopilot/ships/:shipSymbol/autopilot": SCOPE_FLEET_CONTROL,
   "POST /api/automation/v1/autopilot/ships/:shipSymbol/pin": SCOPE_FLEET_CONTROL,
   "POST /api/automation/v1/autopilot/ships/:shipSymbol/unpin": SCOPE_FLEET_CONTROL,
-  "GET /api/automation/v1/autopilot/contracts": SCOPE_FLEET_CONTROL,
+  "GET /api/automation/v1/autopilot/contracts": "ignore",
   "POST /api/automation/v1/autopilot/contracts/:contractId/accept": SCOPE_FLEET_CONTROL,
   "GET /api/automation/v1/autopilot/ships/:shipSymbol/hand-control": "ignore",
   "POST /api/automation/v1/events": SCOPE_EVENTS_WRITE,
@@ -70,10 +70,13 @@ export const routePolicy: Policy = {
   "PUT /api/automation/v1/planner/knobs/:name": SCOPE_PLANNER_ADVISE,
   "GET /api/automation/v1/planner/model": "ignore",
   "POST /api/automation/v1/planner/replan": SCOPE_PLANNER_ADVISE,
-  "GET /api/automation/v1/planner/evaluation": SCOPE_FLEET_CONTROL,
+  "GET /api/automation/v1/planner/evaluation": "ignore",
   "GET /api/automation/v1/metrics/context": "ignore",
   "GET /api/automation/v1/anomalies/digest": "ignore",
 };
+
+/** `res.locals` key of a body error express.json() raised; `declaring` raises it after the guard, never before. */
+export const HELD_BODY_ERROR = "heldBodyError";
 
 export type Registrar = Record<string, unknown>;
 const VERBS = ["get", "post", "put", "patch", "delete", "head", "options"] as const;
@@ -118,7 +121,9 @@ export function declaring(
       }
       if (omit.has(key)) return undefined;
       const declaration = tier === "ignore" ? auth.ignoreCredentials() : auth.requireScope(tier);
-      return (target[verb] as (...a: unknown[]) => unknown)(path, declaration, ...handlers);
+      // Right after the guard: a malformed or oversized body is the caller's fault only once the caller is allowed in.
+      const raiseHeldBodyError = (_req: unknown, res: { locals: Record<string, unknown> }, next: (err?: unknown) => void) => { next(res.locals[HELD_BODY_ERROR]); };
+      return (target[verb] as (...a: unknown[]) => unknown)(path, declaration, raiseHeldBodyError, ...handlers);
     };
   }
   return out;

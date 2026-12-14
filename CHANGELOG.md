@@ -7,6 +7,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Signed-out visitors can look (meta#199)
+
+`GET /planner/evaluation` and `GET /autopilot/contracts` are public (`ignoreCredentials()`): both read stores only, with this service's own machine token, so a visitor costs exactly what an operator does and the answers are unchanged (the 100-ship bound stays). Every `GET` is now public; every write still needs its scope. A body `express.json` refuses is held until the route's guard has run, so a caller with no session is a 401, not a 400 or 413; an authorized caller keeps the 400/413. `writeRefusal.test.ts` builds every POST/PUT/PATCH/DELETE from `openapi.json` and pins the 401 with no client call.
+
 ## Accept a declined contract by hand (meta#193)
 
 The Contracts screen can list the contracts the autopilot passed over and let the operator accept one. Backend half: a read of the declined offers with the numbers behind the decision, a press that accepts one, and a planner rule that puts a hand-accepted contract to work.
