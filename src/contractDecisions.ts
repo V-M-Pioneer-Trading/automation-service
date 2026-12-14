@@ -1,7 +1,6 @@
 import type { Pool } from "pg";
 import type { Clock } from "./clock";
 import { ContractRepo, type ContractRecord, type ContractStatus } from "./contractRepo";
-import { HttpError } from "./controllers/support";
 import type { AutopilotState } from "./autopilotState";
 import { EventLog } from "./eventLog";
 import { logFailure } from "./failureDetail";
@@ -20,8 +19,19 @@ import { withTransaction } from "./transaction";
  * retry, a second tab or a replica never makes another: see {@link acceptByHand}.
  */
 
-/** How long after a failed attempt a reconcile still counts as possibly older than the game's answer: agent-service waits 30 s for the game, and a request may still sit queued at the gateway. */
-const BLOCK_MARGIN_MS = 60_000;
+/** Our own wait for the game's answer to the press. */
+const CALL_WAIT_MS = HAND_ACCEPT_TIMEOUT_MS;
+/** Agent-service waits up to 30 s on the gateway, and the request can run until then, plus the gateway queue. */
+const GATEWAY_SLACK_MS = 30_000;
+/**
+ * `lastReconciledAt` is the SETTLE time after the ships and contracts walks (agent-service's reconcile), so a
+ * contract row may have been read up to a whole walk earlier (about 9 s for ships plus about 30 s for 1,100 contracts),
+ * and the two services' clocks may differ: 10 s of this budget is for skew. If the copy ever holds more than about
+ * 2,000 contracts the walk outgrows it: raise this.
+ */
+const COPY_WALK_BUDGET_MS = 70_000;
+/** A reconcile settled no later than this after the call started may not have seen the game's answer to it (135 s). */
+export const ACCEPT_SETTLE_MS = CALL_WAIT_MS + GATEWAY_SLACK_MS + COPY_WALK_BUDGET_MS;
 
 export type NotAcceptableReason = "not-workable" | "contracts-off" | "outcome-pending";
 export type WaitingReason = "not-workable" | "not-live" | "manual" | "pinned-away" | "reserve-floor";
@@ -65,9 +75,22 @@ export interface ContractDecisionDeps {
   shipSymbol: string;
 }
 
-/** A failed attempt blocks the contract's press until a reconcile later than `attemptedAt` plus the margin has run. */
+/**
+ * A refusal the caller answers with `status` and `message` (the codes are the contract; the controller maps this to its
+ * `HttpError`, so this module knows nothing of HTTP beyond the numbers).
+ */
+export class ContractDecisionError extends Error {
+  constructor(
+    readonly status: 404 | 409 | 502 | 503,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+/** An attempt (marked when its call starts) blocks the contract's press until a reconcile settled later than `attemptedAt` plus `ACCEPT_SETTLE_MS`. */
 export const isAcceptBlocked = (attemptedAt: Date, lastReconciledAt: string | null): boolean =>
-  lastReconciledAt === null || Date.parse(lastReconciledAt) <= attemptedAt.getTime() + BLOCK_MARGIN_MS;
+  lastReconciledAt === null || Date.parse(lastReconciledAt) <= attemptedAt.getTime() + ACCEPT_SETTLE_MS;
 
 /** A read of agent-service's stored copy, its failures worded for the caller: no copy yet is 503, anything else 502. */
 async function storeRead<T>(read: () => Promise<T>): Promise<T> {
@@ -76,8 +99,8 @@ async function storeRead<T>(read: () => Promise<T>): Promise<T> {
   } catch (err) {
     if (!(err instanceof UpstreamCallError)) throw err;
     logFailure("contract_decisions_error", err);
-    if (err instanceof CopyNotFilledError) throw new HttpError(503, "the stored copy does not exist yet; try again shortly");
-    throw new HttpError(502, "a store the contracts read did not answer");
+    if (err instanceof CopyNotFilledError) throw new ContractDecisionError(503, "the stored copy does not exist yet; try again shortly");
+    throw new ContractDecisionError(502, "a store the contracts read did not answer");
   }
 }
 
@@ -168,10 +191,12 @@ const answerOf = (row: ContractRecord, gameCall: boolean): HandAcceptAnswer => (
  * - One transaction holds the row `FOR UPDATE`, so a second press (here or on another replica) waits and then sees the
  *   result. A row no longer `declined` answers with its state and calls nothing.
  * - An offer the stored copy already shows accepted is recorded with no call.
- * - A call that ended without success (outcome unknown, or the game refused) leaves one `contract_accept_blocked`
- *   event, committed with the row unchanged. Until a reconcile later than that attempt plus a minute has run, every
- *   press for the contract answers 409 `outcome-pending` without a call: the copy cannot yet say what the game did.
- *   A second call is therefore possible only on a new press after that reconcile showed the contract still not accepted.
+ * - The press writes `contract_accept_blocked` BEFORE the call, committed on its own connection (so a death mid-call
+ *   still leaves it; a marker that cannot be written means no call). Until a reconcile settled later than that start plus
+ *   `ACCEPT_SETTLE_MS` has run, every press for the contract answers 409 `outcome-pending` without a call: the copy cannot
+ *   yet say what the game did. A success makes the marker irrelevant (the row is no longer `declined`). A second call is
+ *   possible only on a new press after such a reconcile showed the contract still not accepted, and then only if the earlier
+ *   request was still executing at the game after that reconcile read it (see CLAUDE.md).
  * - A crash after the game accepted leaves the row `declined`; discovery's `refreshFromGame` promotes it from the copy.
  */
 export async function acceptByHand(deps: Omit<ContractDecisionDeps, "state" | "tasks" | "shipSymbol">, contractId: string, actor: string | null): Promise<HandAcceptAnswer> {
@@ -180,7 +205,7 @@ export async function acceptByHand(deps: Omit<ContractDecisionDeps, "state" | "t
     const contracts = new ContractRepo(client, clock);
     const events = new EventLog(client, clock);
     const row = await contracts.getForUpdate(contractId);
-    if (row === null) throw new HttpError(404, "no such contract");
+    if (row === null) throw new ContractDecisionError(404, "no such contract");
     if (row.status !== "declined") return { answer: answerOf(row, false) };
 
     const record = async (offer: Contract, gameCall: boolean): Promise<{ answer: HandAcceptAnswer }> => {
@@ -202,42 +227,52 @@ export async function acceptByHand(deps: Omit<ContractDecisionDeps, "state" | "t
     const find = async (): Promise<Contract | undefined> => (await storeRead(() => clients.getContracts())).find((c) => c.id === contractId);
     const expired = (offer: Contract): boolean => Date.parse(offer.deadlineToAccept) <= clock.now().getTime();
 
+    // Order: copy-accepted and expired first (the copy settles those with no call), then the block of an earlier attempt.
     const offer = await find();
-    if (offer === undefined) throw new HttpError(409, "expired");
+    if (offer === undefined) throw new ContractDecisionError(409, "expired");
     if (offer.accepted) return await record(offer, false);
+    if (expired(offer)) throw new ContractDecisionError(409, "expired");
 
-    // A failed earlier attempt: the copy cannot say yet what the game did, so no call.
+    // A failed or interrupted earlier attempt: the copy cannot say yet what the game did, so no call.
     const attemptedAt = (await events.acceptBlockedAt([contractId])).get(contractId);
     if (attemptedAt !== undefined && isAcceptBlocked(attemptedAt, (await storeRead(() => clients.getCopyStatus())).lastReconciledAt)) {
-      throw new HttpError(409, "outcome-pending");
+      throw new ContractDecisionError(409, "outcome-pending");
     }
-    if (expired(offer)) throw new HttpError(409, "expired");
-    if (row.procurementMarket === null) throw new HttpError(409, "not-workable");
-    if ((await knobs.getValues())["contract.taskWeight"] <= 0) throw new HttpError(409, "contracts-off");
+    if (row.procurementMarket === null) throw new ContractDecisionError(409, "not-workable");
+    if ((await knobs.getValues())["contract.taskWeight"] <= 0) throw new ContractDecisionError(409, "contracts-off");
 
-    let failure: "unknown" | "refused";
+    // The block exists BEFORE the call can reach the game, committed on its own connection (the press's transaction
+    // and its row lock stay open): a process killed mid-call, a lost connection or any error from the call leaves it
+    // standing, and a marker that cannot be written (500) means no call at all. It holds one more pooled connection
+    // per press than the press's own, so presses on different contracts need a pool larger than their number: the pool
+    // default is 10 and an operator's press is rare.
+    const markAttempt = (outcome: "unknown" | "refused"): Promise<void> =>
+      new EventLog(pool, clock).append("contract_accept_blocked", { contractId, outcome, actor, attemptedAt: clock.now().toISOString() });
+    await markAttempt("unknown");
+
+    let failure: "unknown" | "refused" = "unknown";
     try {
       await clients.acceptContract(contractId, HAND_ACCEPT_TIMEOUT_MS);
-      return await record(offer, true);
     } catch (err) {
-      if (!(err instanceof UpstreamCallError)) throw err;
+      if (!(err instanceof UpstreamCallError)) throw err; // the marker stands: the next press is blocked
       logFailure("contract_hand_accept_error", err);
-      failure = "unknown";
       if (err.kind === "rejected") {
         // The game refused: the copy is read once to tell an accept that landed anyway, an expiry, and a plain refusal apart.
+        // A failed re-read was already logged by `storeRead`; the outcome then stays unknown.
         const again = await find().catch(() => "unreadable" as const);
-        if (again === "unreadable") failure = "unknown";
-        else if (again?.accepted === true) return await record(again, true);
-        else if (again === undefined || expired(again)) throw new HttpError(409, "expired");
-        else failure = "refused";
+        if (again !== "unreadable") {
+          if (again?.accepted === true) return await record(again, true);
+          if (again === undefined || expired(again)) throw new ContractDecisionError(409, "expired");
+          failure = "refused";
+          await markAttempt("refused");
+        }
       }
+      return { failure };
     }
-    // Committed with the row unchanged: this event is what keeps the next press from calling again.
-    await events.append("contract_accept_blocked", { contractId, outcome: failure, actor, attemptedAt: clock.now().toISOString() });
-    return { failure };
+    return await record(offer, true);
   });
   if ("failure" in outcome) {
-    throw outcome.failure === "refused" ? new HttpError(409, "refused") : new HttpError(502, "outcome-unknown");
+    throw outcome.failure === "refused" ? new ContractDecisionError(409, "refused") : new ContractDecisionError(502, "outcome-unknown");
   }
   return outcome.answer;
 }

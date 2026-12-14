@@ -1,8 +1,8 @@
 import type { Pool } from "pg";
 import { AutopilotState } from "../autopilotState";
-import { acceptByHand, listContractDecisions, type ContractDecisionDeps } from "../contractDecisions";
+import { acceptByHand, ContractDecisionError, listContractDecisions, type ContractDecisionDeps } from "../contractDecisions";
 import { ContractRepo, type ContractRecord } from "../contractRepo";
-import { HttpError } from "../controllers/support";
+
 import { createPool, migrate } from "../db";
 import { EventLog } from "../eventLog";
 import { CopyNotFilledError, UpstreamCallError, type Contract, type CopyStatus, type GameClients } from "../gameClients";
@@ -99,7 +99,7 @@ describe("Contracts read and hand accept (meta#193)", () => {
     try {
       await press(id);
     } catch (err) {
-      if (err instanceof HttpError) return { status: err.status, message: err.message };
+      if (err instanceof ContractDecisionError) return { status: err.status, message: err.message };
       throw err;
     }
     throw new Error("the press was expected to be refused");
@@ -369,14 +369,16 @@ describe("Contracts read and hand accept (meta#193)", () => {
         expect(accepts()).toBe(1);
       });
 
-      it("a refusal after the deadline is expired, leaves no marker, and the row stays declined", async () => {
+      it("a refusal after the deadline is expired, and the row stays declined", async () => {
         await declinedOffer();
         acceptOutcome = "rejected";
         beforeAccept = () => {
           clock.advance(40 * 24 * 3600 * 1000); // the deadline passes while the call is out
         };
         expect(await refused()).toEqual({ status: 409, message: "expired" });
-        expect(await events("contract_accept_blocked")).toHaveLength(0);
+        expect(accepts()).toBe(1);
+        // The block never hides an expiry: once the deadline has passed the press answers expired, not outcome-pending.
+        expect(await refused()).toEqual({ status: 409, message: "expired" });
         expect(accepts()).toBe(1);
       });
 
@@ -388,25 +390,25 @@ describe("Contracts read and hand accept (meta#193)", () => {
         };
         expect(await press()).toMatchObject({ status: "accepted", gameCall: true });
         expect(accepts()).toBe(1);
-        expect(await events("contract_accept_blocked")).toHaveLength(0);
+        expect(await events("contract_accepted")).toHaveLength(1);
       });
 
-      it("T4: a reconcile only 10 s after the attempt does not unblock; one at 60 s exactly does not either", async () => {
+      it("T4: a reconcile 10 s, 60 s or exactly 135 s after the attempt does not unblock", async () => {
         await declinedOffer();
         acceptOutcome = "unavailable";
         await refused();
-        for (const seconds of [10, 60]) {
+        for (const seconds of [10, 60, 135]) {
           status.lastReconciledAt = reconciledAt(seconds);
           expect(await refused()).toEqual({ status: 409, message: "outcome-pending" });
         }
         expect(accepts()).toBe(1);
       });
 
-      it("T3: a reconcile later than 60 s with the copy still unaccepted lets a new press call, once (total 2)", async () => {
+      it("T3: a reconcile at 136 s with the copy still unaccepted lets a new press call, once (total 2)", async () => {
         await declinedOffer();
         acceptOutcome = "unavailable";
         await refused();
-        status.lastReconciledAt = reconciledAt(61);
+        status.lastReconciledAt = reconciledAt(136);
         acceptOutcome = "ok";
         expect(await press()).toMatchObject({ status: "accepted", gameCall: true });
         expect(accepts()).toBe(2);
@@ -416,7 +418,7 @@ describe("Contracts read and hand accept (meta#193)", () => {
         await declinedOffer();
         acceptOutcome = "unavailable";
         await refused();
-        status.lastReconciledAt = reconciledAt(61);
+        status.lastReconciledAt = reconciledAt(136);
         copy[0].accepted = true; // the game did accept the earlier press
         expect(await press()).toMatchObject({ status: "accepted", gameCall: false });
         expect(accepts()).toBe(1);
@@ -446,7 +448,7 @@ describe("Contracts read and hand accept (meta#193)", () => {
         acceptOutcome = "unavailable";
         await refused();
         const results = await Promise.allSettled([press(), press()]);
-        expect(results.map((r) => (r.status === "rejected" ? (r.reason as HttpError).message : "ok"))).toEqual(["outcome-pending", "outcome-pending"]);
+        expect(results.map((r) => (r.status === "rejected" ? (r.reason as ContractDecisionError).message : "ok"))).toEqual(["outcome-pending", "outcome-pending"]);
         expect(accepts()).toBe(1);
       });
 
@@ -455,33 +457,77 @@ describe("Contracts read and hand accept (meta#193)", () => {
         acceptOutcome = "unavailable";
         await refused();
         expect((await list())[0]).toMatchObject({ acceptable: false, notAcceptableReason: "outcome-pending" });
-        status.lastReconciledAt = reconciledAt(61);
+        status.lastReconciledAt = reconciledAt(136);
         expect((await list())[0]).toMatchObject({ acceptable: true, notAcceptableReason: null });
       });
 
-      it("a marker that cannot be written turns into a 500 and no further call", async () => {
+      it("a marker that cannot be written is a 500 and NO call at all, and the next press is not blocked by it", async () => {
         await declinedOffer();
-        acceptOutcome = "unavailable";
+        // The marker goes through the pool's own `query` (autocommit); the press's transaction uses a checked-out client.
         const broken = new Proxy(pool, {
           get: (target, prop: string | symbol) => {
-            if (prop !== "connect") return Reflect.get(target, prop) as unknown;
-            return async () => {
-              const client = await target.connect();
-              return new Proxy(client, {
-                get: (c, p: string | symbol) => {
-                  if (p !== "query") return Reflect.get(c, p) as unknown;
-                  return (text: unknown, ...rest: unknown[]) => {
-                    if (typeof text === "string" && text.includes("INSERT INTO event_log")) return Promise.reject(new Error("event write failed"));
-                    return (c.query as (...a: unknown[]) => unknown)(text, ...rest);
-                  };
-                },
-              });
+            if (prop !== "query") return Reflect.get(target, prop) as unknown;
+            return (text: unknown, ...rest: unknown[]) => {
+              if (typeof text === "string" && text.includes("INSERT INTO event_log")) return Promise.reject(new Error("event write failed"));
+              return (target.query as (...a: unknown[]) => unknown)(text, ...rest);
             };
           },
         });
         await expect(acceptByHand({ ...deps(), pool: broken }, "C-1", ACTOR)).rejects.toThrow("event write failed");
+        expect(accepts()).toBe(0);
+        expect((await row()).status).toBe("declined");
+        expect(await press()).toMatchObject({ status: "accepted", gameCall: true });
+        expect(accepts()).toBe(1);
+      });
+
+      it("the process dies during the call (nothing after the marker runs): the next press is blocked", async () => {
+        await declinedOffer();
+        beforeAccept = () => {
+          throw new Error("process killed mid-call");
+        };
+        await expect(press()).rejects.toThrow("process killed");
+        beforeAccept = null;
+        acceptOutcome = "ok";
+        expect(await refused()).toEqual({ status: 409, message: "outcome-pending" });
         expect(accepts()).toBe(1);
         expect((await row()).status).toBe("declined");
+      });
+
+      it("a plain Error from the call (not an upstream failure) leaves the block too, and a restart keeps it", async () => {
+        await declinedOffer();
+        beforeAccept = () => {
+          throw new TypeError("body read aborted");
+        };
+        await expect(press()).rejects.toThrow("body read aborted");
+        beforeAccept = null;
+        expect(await refused()).toEqual({ status: 409, message: "outcome-pending" }); // fresh deps: a restart
+        expect(accepts()).toBe(1);
+      });
+
+      it("the latest of two markers wins: a refusal's marker moves the window past the first", async () => {
+        await declinedOffer();
+        acceptOutcome = "rejected";
+        beforeAccept = () => {
+          clock.advance(100_000);
+        };
+        expect(await refused()).toEqual({ status: 409, message: "refused" });
+        // Markers at 0 s and 100 s: a reconcile at 136 s is past the first but not the second (100 + 135).
+        status.lastReconciledAt = reconciledAt(136);
+        expect(await refused()).toEqual({ status: 409, message: "outcome-pending" });
+        expect(accepts()).toBe(1);
+        status.lastReconciledAt = reconciledAt(236);
+        acceptOutcome = "ok";
+        expect(await press()).toMatchObject({ gameCall: true });
+      });
+
+      it("a block never hides an expiry, and copy-accepted comes before both", async () => {
+        await declinedOffer();
+        acceptOutcome = "unavailable";
+        await refused();
+        copy[0].deadlineToAccept = PAST;
+        expect(await refused()).toEqual({ status: 409, message: "expired" });
+        copy[0].accepted = true;
+        expect(await press()).toMatchObject({ gameCall: false });
       });
     });
 

@@ -3,7 +3,7 @@ import type { Request as ExpressRequest, Response as ExpressResponse } from "exp
 import { actorOf, kindOf } from "@v-m-pioneer-trading/clerk-client";
 import { SCOPE_FLEET_CONTROL } from "../auth";
 import { InvalidTransitionError, type AutopilotMode, type AutopilotStatus } from "../autopilotState";
-import type { ContractDecision, HandAcceptAnswer } from "../contractDecisions";
+import { ContractDecisionError, type ContractDecision, type HandAcceptAnswer } from "../contractDecisions";
 import { EventLog, MAX_EVENT_PAGE, type EventLogEntry } from "../eventLog";
 import { handControlVerdict } from "../handControl";
 import { dropManualTask } from "../manualTaskDrop";
@@ -61,6 +61,16 @@ function withPauseState({ state, scheduler }: AutopilotDeps, rows: ShipTaskRow[]
   // The ship routes exist only with a scheduler; without one nothing is driven, so nothing is pausing.
   const driven = scheduler?.shipSymbol ?? null;
   return rows.map((row) => ({ ...row, pauseState: driven === null ? null : pauseStateOf(row, status, mode, driven) }));
+}
+
+/** Runs a contracts call and answers a refusal of the domain module as the `HttpError` of the same status and message. */
+async function answering<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    if (err instanceof ContractDecisionError) throw new HttpError(err.status, err.message);
+    throw err;
+  }
 }
 
 /** A SpaceTraders ship symbol as take and back accept it; anything else never reaches the table. */
@@ -220,7 +230,9 @@ export class AutopilotController extends Controller {
   public async contractDecisions(@Request() req: ExpressRequest): Promise<ContractDecisionsAnswer> {
     this.setHeader("Cache-Control", "no-store");
     // Never null here: the route is not registered without a scheduler (server.ts).
-    return { contracts: (await autopilotOf(req).contractDecisions?.list()) ?? [] };
+    const decisions = autopilotOf(req).contractDecisions;
+    if (decisions === null) throw new HttpError(404, "not found");
+    return { contracts: await answering(() => decisions.list()) };
   }
 
   /**
@@ -248,8 +260,8 @@ export class AutopilotController extends Controller {
     this.setHeader("Cache-Control", "no-store");
     // Never null here: the route is not registered without a scheduler (server.ts).
     const decisions = autopilotOf(req).contractDecisions;
-    if (decisions === null) throw new HttpError(404, "no such contract");
-    return await decisions.accept(contractId, actorOf(req.res as ExpressResponse));
+    if (decisions === null) throw new HttpError(404, "not found");
+    return await answering(() => decisions.accept(contractId, actorOf(req.res as ExpressResponse)));
   }
 
   /**
