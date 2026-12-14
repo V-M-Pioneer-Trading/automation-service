@@ -31,7 +31,8 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `controllers/*.controller.ts` | The tsoa controllers (health, autopilot, events, planner, observability): every route of the service. Collaborators come from `app.locals` (`controllers/support.ts`) | lifecycle, repos |
 | `auth.ts` | Scope constants, `routePolicy` (what each tsoa route requires) and `declaring()`, the registrar that puts that declaration first on every tsoa route | clerk-client |
 | `scheduler.ts` | `FleetScheduler`: the tick (replan → assign → advance one FSM step → persist) | planner, discovery, FSMs, repos |
-| `planner.ts` | `Planner`: one `DecisionContext` per decision, scores mining/contract/scout, pure `evaluateContract` | scoring, routeCost, observations, repos |
+| `planner.ts` | `Planner`: one `DecisionContext` per decision, scores mining/contract/scout, pure `evaluateContract`, pure `evaluateShip` | scoring, routeCost, observations, repos |
+| `evaluation.ts` | `evaluateShips`: the Evaluate read (meta#192), a store-only read for the named ships. Reads `getShips` (agent-service copy), `getAgent`, `getKnownSystems` once each and `getSystemWaypoints` once per charted system, then scores with the planner. Writes nothing | planner, clients, repos |
 | `scoring.ts` | The credits-per-hour arithmetic. Pure, no imports from the rest of `src` | nothing |
 | `routeCost.ts` | `fuelAwareRoute`: Dijkstra over waypoints with fuel constraints. Pure | nothing |
 | `contractDiscovery.ts` | See/evaluate/accept contracts, called inline by the scheduler before each assignment | planner, contractRepo |
@@ -292,6 +293,21 @@ for callers who look there first.
   serving take could drop while the lock holder's tick is mid-deliver, and
   its save would put the task back with the released contract owing too many
   units. Production runs one container; back has the same limit.
+- **Evaluate makes no game call and changes nothing** (meta#192). `GET /planner/evaluation` reads only stores:
+  `getShips` (`/copy/ships`), `getAgent`, `getKnownSystems` (navigation-service `/systems`, answered from its store)
+  once per request and `getSystemWaypoints` once per system that list shows as `charted: true` (served from its
+  cache; an uncharted system would make it walk SpaceTraders, so a ship there answers `system-not-charted` and costs
+  no read), plus Postgres reads. It never calls `getMarket`, `getContracts`, `getShip`, `reconcileCopy`,
+  `getCopyStatus` or any action, and writes no task, pin or event; `evaluation.test.ts` pins the exact calls over the
+  real client and the stub. It needs `fleet:control` from any kind: it is the one `GET` that is not
+  `ignoreCredentials()`, and `routePolicy` and its `x-auth` say so. `Planner.evaluateShip` is the same scoring step
+  `assignTarget` decides by (`scoreKinds`; `contractScoreOf` and `scoutCandidate` are shared with the current-target
+  score), so the two cannot drift. `creditsPerHour` is the planner's weighted score, rounded to 2 decimals;
+  `differencePercent` to 1. The answer carries no credits, knobs, candidates or positions. `ships` is declared
+  `unknown` and read by hand (at most `MAX_EVALUATED_SHIPS` = 100 distinct symbols, a fixed bound). An upstream
+  failure is answered `503` (the copy's own, no copy yet) or `502`, with fixed wording and the full error in the
+  container log only. **Known limit:** contracts are scored from the frozen route of the ship that discovered them,
+  for every ship (no per-ship filtering), and a probe is offered mining: no capability check.
 - **A pin is a hard constraint, changed only by the pin routes, and the assignment write is the guard** (meta#192).
   `ship_task.pinned_kind` (`ShipTask.pinnedKind`, one of `TaskKind`, nullable, required on the type) is written by
   `POST .../ships/:s/pin|unpin` (`ShipTaskRepo.setPin`, row locked first, event in the same transaction) and
@@ -649,7 +665,7 @@ any `detail.actor` in the body.
   no `res.locals` key. No JWT library, no key, no fallback. Reintroducing a
   local verifier is a regression against decision 10.
 - **Every route declares, first handler.** `app` is `secured()`:
-  every `GET` declares `ignoreCredentials()` (header never read, center never
+  every `GET` but `planner/evaluation` declares `ignoreCredentials()` (header never read, center never
   called, so reads survive an auth-service outage), every mutation declares
   one `requireScope(...)`: `SCOPE_FLEET_CONTROL` (arm, pause, abort),
   `SCOPE_PLANNER_ADVISE` (replan, knob writes) or `SCOPE_EVENTS_WRITE`
@@ -661,7 +677,7 @@ any `detail.actor` in the body.
   JSON 404 is `notFound()`, last before the error handler.
 - **tsoa routes are declared from a table.** Every route of the service is in `src/controllers/` and is registered through `declaring()` in `auth.ts`, which gives each the declaration its `routePolicy` entry
   names (`"ignore"` or one of the three scope constants). A tsoa route with no entry, an unknown tier or `"ignore"` on a
-  mutation refuses startup. `GET .../autopilot/ships`, `GET .../autopilot/ships/:shipSymbol`, its `/hand-control` read and the `POST .../ships/:shipSymbol/manual|autopilot|pin|unpin` routes are registered only with a fleet scheduler, as is `POST .../planner/replan`; `GET .../metrics/context` only with metrics, `GET .../anomalies/digest` only with anomaly detection (`omit` in `createApp`; the policy entry is still required).
+  mutation refuses startup. `GET .../autopilot/ships`, `GET .../autopilot/ships/:shipSymbol`, its `/hand-control` read and the `POST .../ships/:shipSymbol/manual|autopilot|pin|unpin` routes are registered only with a fleet scheduler, as is `POST .../planner/replan`; `GET .../planner/evaluation` only with a fleet scheduler too (it needs the game clients); `GET .../metrics/context` only with metrics, `GET .../anomalies/digest` only with anomaly detection (`omit` in `createApp`; the policy entry is still required).
   Every controller route also states its requirement in `openapi.json` (`x-auth`: `public` or the scope), and a test
   holds the two sources equal. `npm run openapi` derives each operation's `security` (`[{clerk:[scope]}]`, none for a public read) from its `x-auth` and takes the `clerk` http-bearer scheme from `tsoa.json`; never use tsoa's `@Security`, which switches on a generated authentication hook (a second auth path, and a process crash without a module). Method names are the operationIds and must stay unique across controllers. Generated code (`src/generated/`, gitignored) is built by `npm run codegen`, which
   `lint`, `test`, `typecheck` and `build` run first. Controllers read body and query themselves (bodies are documented through `tsoa.json`'s spec merge; query parameters are declared `@Query() x?: unknown`): tsoa's typed binding

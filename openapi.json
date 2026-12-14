@@ -213,6 +213,136 @@
         "type": "object",
         "additionalProperties": true
       },
+      "EvaluationStatus": {
+        "type": "string",
+        "enum": [
+          "evaluated",
+          "manual",
+          "unknown-ship",
+          "system-not-charted"
+        ]
+      },
+      "TaskKind": {
+        "type": "string",
+        "enum": [
+          "mining",
+          "contract",
+          "scout"
+        ]
+      },
+      "EvaluationCurrent": {
+        "description": "What the ship is doing now, scored the way the planner scores that target from where the ship is.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/TaskKind"
+          },
+          "target": {
+            "type": "string"
+          },
+          "creditsPerHour": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Null when the target cannot be scored from here (an unreachable field, a contract with nowhere to buy the good)."
+          }
+        },
+        "required": [
+          "kind",
+          "target",
+          "creditsPerHour"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "EvaluationOption": {
+        "description": "One kind of work a ship could do now, as an evaluation reports it (meta#192). Credits per hour is the planner's own currency: weighted by the kind's task weight.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/TaskKind"
+          },
+          "target": {
+            "type": "string",
+            "description": "The field, the contract id or the market the planner would send the ship to."
+          },
+          "creditsPerHour": {
+            "type": "number",
+            "format": "double"
+          },
+          "differencePercent": {
+            "type": "number",
+            "format": "double",
+            "description": "How far below the best option this one scores, in percent with one decimal; 0 for the best."
+          }
+        },
+        "required": [
+          "kind",
+          "target",
+          "creditsPerHour",
+          "differencePercent"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ShipEvaluation": {
+        "properties": {
+          "shipSymbol": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/EvaluationStatus",
+            "description": "\"evaluated\"; \"manual\" (the operator flies it, no options); \"unknown-ship\" (not in the stored copy); \"system-not-charted\" (its system's waypoints are not stored, no options)."
+          },
+          "pinnedKind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TaskKind"
+              }
+            ],
+            "nullable": true
+          },
+          "current": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EvaluationCurrent"
+              }
+            ],
+            "nullable": true,
+            "description": "What the ship is doing now; null when it has no task."
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/EvaluationOption"
+            },
+            "type": "array",
+            "description": "One per kind of work with something worthwhile, best first, at most three."
+          }
+        },
+        "required": [
+          "shipSymbol",
+          "status",
+          "pinnedKind",
+          "current",
+          "options"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "EvaluationAnswer": {
+        "properties": {
+          "evaluations": {
+            "items": {
+              "$ref": "#/components/schemas/ShipEvaluation"
+            },
+            "type": "array",
+            "description": "One entry per asked ship, in the asked order, duplicates left out."
+          }
+        },
+        "required": [
+          "evaluations"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
       "ReplanAnswer": {
         "properties": {
           "requested": {
@@ -468,14 +598,6 @@
           "waiting"
         ],
         "description": "What a paused ship is doing about its step (meta#197): `finishing` has a wait\nthe scheduler will still resolve, `waiting` starts and resolves nothing until\nResume. On the wire the field is optional in the OpenAPI schema (generated\nconsumer types must not break) but always sent; `null` means not applicable."
-      },
-      "TaskKind": {
-        "type": "string",
-        "enum": [
-          "mining",
-          "contract",
-          "scout"
-        ]
       },
       "MiningPhase": {
         "type": "string",
@@ -841,6 +963,75 @@
         "security": [],
         "parameters": [],
         "x-auth": "public"
+      }
+    },
+    "/api/automation/v1/planner/evaluation": {
+      "get": {
+        "operationId": "PlannerEvaluation",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ships must be a comma-separated list of 1 to 100 distinct ship symbols",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "a store the evaluation reads did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the stored copy does not exist yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "What each kind of work is worth to each named ship now, and what the ship is doing (meta#192): `?ships=A,B,C`, at\nmost 100 distinct symbols, answered in the asked order. Per ship, one option per kind of work that has something\nworthwhile (mining, contract, scout), best first and at most three, scored as the planner scores them\n(`creditsPerHour` is its weighted currency, `differencePercent` the gap to the best). `status` says why a ship has no\noptions: `manual` (the operator flies it), `unknown-ship` (not in the stored copy), `system-not-charted` (its\nsystem's waypoints are not stored; nothing is walked for it). A read: nothing is assigned, written or logged, and\nno SpaceTraders call is made: ships come from agent-service's stored copy and waypoints from navigation-service's\ncache. Needs `fleet:control`, for any kind of caller. Served only when the service has a fleet scheduler.",
+        "tags": [
+          "planner"
+        ],
+        "security": [
+          {
+            "clerk": [
+              "fleet:control"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "ships",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-auth": "fleet:control"
       }
     },
     "/api/automation/v1/planner/replan": {

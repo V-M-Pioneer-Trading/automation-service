@@ -722,6 +722,7 @@ All routes are under `/api/automation/v1`. `/health` is unversioned.
 | `PUT /planner/knobs/:name` | `{ value }`. `404` unknown, `400` out of bounds, `403` a class this caller may not write. Logs `knob_changed` and triggers a replan. |
 | `GET /planner/model` | What the planner currently believes, and whether each belief is measured or assumed. |
 | `POST /planner/replan` | Requests a replan, subject to the debounce. |
+| `GET /planner/evaluation?ships=A,B,C` | What each kind of work is worth to each named ship now (meta#192): `{ evaluations: [{ shipSymbol, status, pinnedKind, current, options }] }`, in the asked order, duplicates dropped. `options` has one entry per kind of work with something worthwhile (`mining`, `contract`, `scout`), best first, at most three: `{ kind, target, creditsPerHour, differencePercent }`, scored exactly as the planner scores them (`creditsPerHour` is its weighted currency; `differencePercent` is the gap to the best, one decimal, `0` for the best). A kind with nothing worthwhile is left out, so two options is a normal answer. `current` is what the ship is doing, scored the same way from where it is now (`null` with no task; its `creditsPerHour` is `null` when the target cannot be scored). `status`: `evaluated`; `manual` (the operator flies it, no options); `unknown-ship` (not in agent-service's stored copy); `system-not-charted` (navigation-service holds no stored walk of its system, no options). `pinnedKind` is always shown, and a pin does not narrow the options: they show what each kind is worth, and what the pin gives up. `400` for an empty list, a symbol outside `^[A-Z0-9][A-Z0-9-]{0,63}$` or more than 100 distinct ships, before any read. **A read of stores only, no SpaceTraders call:** one `GET /copy/ships`, one `GET /copy/agent` and one `GET /systems` per request (the agent read is skipped when no ship needs scoring), and a system's waypoints only for a system `/systems` lists as charted, which navigation-service serves from its cache. It changes nothing: no task, no pin, no event. The copy's own `503` (no copy yet) is answered `503`, any other failed read `502`, both with fixed wording. Needs `fleet:control`, for any kind of caller (it is a `GET` that is not public: it reads fleet state). Served only when the service has a fleet scheduler. |
 
 **Observability**
 
@@ -775,7 +776,7 @@ to its introspection endpoint through
 which answers with `{sub, kind, scopes}`, and the route compares that with
 what it declared.
 
-Every `GET` is public and declares `ignoreCredentials()`: the
+Every `GET` but one is public and declares `ignoreCredentials()` (the exception is `GET /planner/evaluation`, which needs `fleet:control`): the
 `Authorization` header is never read there and auth-service is never called,
 so the dashboard and health checks keep working while auth-service is down, and
 a stale token riding along is not a `401`. Every mutating route needs
@@ -798,6 +799,7 @@ default token (`meta/scripts/mint-dev-token.mjs`) carries them. The
 | gated | `POST /autopilot/arm`, `/pause`, `/abort` | `fleet:control` |
 | gated | `POST /autopilot/ships/:s/manual`, `/autopilot/ships/:s/autopilot`, `/autopilot/ships/:s/pin`, `/autopilot/ships/:s/unpin` | `fleet:control`, and `kind: "operator"` |
 | gated | `POST /planner/replan` | `planner:advise` |
+| gated | `GET /planner/evaluation` | `fleet:control`, any kind |
 | gated | `PUT /planner/knobs/:name` | `planner:advise`; then any class for `kind: "operator"`, `policy` only for `kind: "machine"` |
 | gated | `POST /events` | `events:write`, any kind |
 

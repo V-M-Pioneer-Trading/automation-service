@@ -89,6 +89,15 @@ export interface CopyDifference {
   fields: string[];
 }
 
+/**
+ * One system navigation-service knows (`GET /systems`). `charted` is the one field read here: true means the service
+ * holds the system's full waypoint walk, so reading its waypoints is served from its cache and never walks SpaceTraders.
+ */
+export interface KnownSystem {
+  symbol: string;
+  charted: boolean;
+}
+
 export interface MarketData {
   symbol: string;
   tradeGoods?: { symbol: string; sellPrice: number; purchasePrice: number }[];
@@ -409,6 +418,12 @@ export function createGameClients(config: {
     getAgent: () => callJson<AgentSnapshot>(`${config.agentServiceUrl}/copy/agent`),
 
     getContracts: () => callJson<Contract[]>(`${config.agentServiceUrl}/copy/contracts`),
+
+    /** Every ship of the stored copy, in one read (meta#192): what an evaluation reads instead of one `getShip` per ship. */
+    getShips: () => callJson<ShipSnapshot[]>(`${config.agentServiceUrl}/copy/ships`),
+
+    /** Every system navigation-service knows, answered from its store alone: it never calls SpaceTraders. */
+    getKnownSystems: () => callJson<{ data: KnownSystem[] }>(`${config.navigationServiceUrl}/systems`).then((r) => r.data),
 
     getCopyStatus: () => callJson<CopyStatus>(`${config.agentServiceUrl}/copy`),
 

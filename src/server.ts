@@ -27,6 +27,7 @@ import { ContractRepo } from "./contractRepo";
 import { AUTOPILOT_LOCAL, EVENTS_LOCAL, HttpError, OBSERVABILITY_LOCAL, PLANNER_LOCAL } from "./controllers/support";
 import { createPool, migrate } from "./db";
 import { EventLog } from "./eventLog";
+import { evaluateShips } from "./evaluation";
 import { createGameClients } from "./gameClients";
 import { LegacyErrorTextScrubber } from "./legacyScrub";
 import { KnobRepo } from "./knobs";
@@ -301,7 +302,16 @@ export function createApp(options: AppOptions) {
   // its collaborator the request falls through to notFound().
   app.locals[AUTOPILOT_LOCAL] = { state, lifecycle, events, tasks, pool, clock, scheduler };
   app.locals[EVENTS_LOCAL] = { events };
-  app.locals[PLANNER_LOCAL] = { knobs, events, observations, scheduler };
+  app.locals[PLANNER_LOCAL] = {
+    knobs,
+    events,
+    observations,
+    scheduler,
+    evaluate:
+      gameClients !== null && planner !== null
+        ? (symbols: string[]) => evaluateShips({ clients: gameClients, planner, tasks, contracts, marketIntel, clock }, symbols)
+        : null,
+  };
   app.locals[OBSERVABILITY_LOCAL] = { metrics: metricsRepo, anomalies: anomalyRepo, events, clock };
   const omitted = new Set<string>();
   if (scheduler === null) {
@@ -313,6 +323,7 @@ export function createApp(options: AppOptions) {
     omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/unpin");
     omitted.add("GET /api/automation/v1/autopilot/ships/:shipSymbol/hand-control");
     omitted.add("POST /api/automation/v1/planner/replan");
+    omitted.add("GET /api/automation/v1/planner/evaluation");
   }
   if (metricsScheduler === null) omitted.add("GET /api/automation/v1/metrics/context");
   if (anomalyScheduler === null) omitted.add("GET /api/automation/v1/anomalies/digest");
@@ -328,8 +339,11 @@ export function createApp(options: AppOptions) {
     })
   );
 
-  // No route here calls an upstream service: every one of them reads Postgres
-  // or flips in-memory state, and the game is only ever touched from a
+  // One route reads upstream stores, and only stores: the evaluation (meta#192)
+  // reads agent-service's copy and navigation-service's cache, never the game,
+  // and answers an upstream failure itself (evaluation route). No other route
+  // calls an upstream service: they read Postgres or flip in-memory state, and
+  // the game is only ever touched from a
   // scheduler tick, whose failures are classified and handled there. This used
   // to re-serve an `UpstreamCallError`'s status code, which was unreachable and
   // told a reader the opposite — that an operator's 401 might be the fleet's

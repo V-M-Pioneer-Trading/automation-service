@@ -201,6 +201,12 @@ export class ShipTaskRepo {
     return rows.length === 0 ? null : rowToTask(rows[0]);
   }
 
+  /** The rows of the given ships (none for a ship with no row), for a read that names its ships (meta#192). */
+  async listFor(shipSymbols: string[]): Promise<ShipTask[]> {
+    const { rows } = await this.pool.query<TaskRow>(`SELECT ${TASK_COLUMNS} FROM ship_task WHERE ship_symbol = ANY($1::text[])`, [shipSymbols]);
+    return rows.map(rowToTask);
+  }
+
   /** Every task row, ordered by ship symbol so the answer keeps its order across ticks (heap order moves with each UPDATE). */
   async listAll(): Promise<ShipTask[]> {
     const { rows } = await this.pool.query<TaskRow>(`SELECT ${TASK_COLUMNS} FROM ship_task ORDER BY ship_symbol`);
