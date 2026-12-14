@@ -3,6 +3,7 @@ import type { Request as ExpressRequest, Response as ExpressResponse } from "exp
 import { actorOf, kindOf } from "@v-m-pioneer-trading/clerk-client";
 import { SCOPE_FLEET_CONTROL } from "../auth";
 import { InvalidTransitionError, type AutopilotMode, type AutopilotStatus } from "../autopilotState";
+import { ContractDecisionError, type ContractDecision, type HandAcceptAnswer } from "../contractDecisions";
 import { EventLog, MAX_EVENT_PAGE, type EventLogEntry } from "../eventLog";
 import { handControlVerdict } from "../handControl";
 import { dropManualTask } from "../manualTaskDrop";
@@ -46,6 +47,11 @@ export interface HandControlAnswer {
   mode: AutopilotMode | null;
 }
 
+/** The Contracts read (meta#193). */
+export interface ContractDecisionsAnswer {
+  contracts: ContractDecision[];
+}
+
 const MAX_EVENTS_LIMIT = MAX_EVENT_PAGE;
 
 /** Adds `pauseState` to rows the caller has already read: status and mode are read here, after them, once; nothing is written and no client called. */
@@ -55,6 +61,16 @@ function withPauseState({ state, scheduler }: AutopilotDeps, rows: ShipTaskRow[]
   // The ship routes exist only with a scheduler; without one nothing is driven, so nothing is pausing.
   const driven = scheduler?.shipSymbol ?? null;
   return rows.map((row) => ({ ...row, pauseState: driven === null ? null : pauseStateOf(row, status, mode, driven) }));
+}
+
+/** Runs a contracts call and answers a refusal of the domain module as the `HttpError` of the same status and message. */
+async function answering<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    if (err instanceof ContractDecisionError) throw new HttpError(err.status, err.message);
+    throw err;
+  }
 }
 
 /** A SpaceTraders ship symbol as take and back accept it; anything else never reaches the table. */
@@ -199,6 +215,55 @@ export class AutopilotController extends Controller {
   public async unpinShip(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskAnswer> {
     this.requireOperator(req, shipSymbol);
     return await this.changePin(req, shipSymbol, null);
+  }
+
+  /**
+   * The contracts the autopilot looked at (meta#193): every declined offer still open, with the numbers behind the
+   * decision (payment, expected cost, expected profit, why it was declined, the deadline to accept), and every accepted
+   * contract nobody works yet, with why it waits. Joins Postgres with agent-service's stored copy and makes no game call.
+   * Needs `fleet:control` for any kind of caller, like Evaluate. Served only when the service has a fleet scheduler.
+   */
+  @Extension("x-auth", SCOPE_FLEET_CONTROL)
+  @Get("contracts")
+  @Response<ErrorBody>(404, "the service has no fleet scheduler")
+  @Response<ErrorBody>(502, "a store the read needs did not answer")
+  @Response<ErrorBody>(503, "the stored copy does not exist yet")
+  public async contractDecisions(@Request() req: ExpressRequest): Promise<ContractDecisionsAnswer> {
+    this.setHeader("Cache-Control", "no-store");
+    // Never null here: the route is not registered without a scheduler (server.ts).
+    const decisions = autopilotOf(req).contractDecisions;
+    if (decisions === null) throw new HttpError(404, "not found");
+    return { contracts: await answering(() => decisions.list()) };
+  }
+
+  /**
+   * Accepts a declined contract by hand (meta#193), past `contract.minProfitThreshold` only: `credit.reserveFloor` still
+   * holds when the planner assigns it, and `contract.taskWeight` 0 refuses the press. Operator only: the service's own
+   * machine token holds `fleet:control` too. **At most one game call per press, and a repeat press, a retry or a
+   * replica never makes another**: a contract not declined answers with its state and no call. A marker event
+   * (`contract_accept_attempted`) is committed before the call, so after any attempt, crashed or not, presses answer 409
+   * `outcome-pending` until a copy reconcile has settled more than 135 s after the call started. At most 2 presses run at
+   * once in a process: another answers 409 `busy`, with no call. Logged as a `contract_accepted` event with `by: "operator"`. Allowed while paused, aborted or in shadow; the planner assigns
+   * it on its next assignment while live. The 409 messages are the codes: `expired` (offer gone or past its deadline),
+   * `not-workable`, `contracts-off`, `refused` (the game refused), `outcome-pending`, `busy`; 502 `outcome-unknown` when the
+   * game did not answer.
+   */
+  @Extension("x-auth", SCOPE_FLEET_CONTROL)
+  @Post("contracts/{contractId}/accept")
+  @Response<ErrorBody>(403, "only an operator may accept a contract by hand")
+  @Response<ErrorBody>(404, "no such contract, or the service has no fleet scheduler")
+  @Response<ErrorBody>(409, "expired, not-workable, contracts-off, refused, outcome-pending or busy")
+  @Response<ErrorBody>(502, "outcome-unknown, or a store the press reads did not answer")
+  @Response<ErrorBody>(503, "the stored copy does not exist yet")
+  public async acceptContractByHand(@Request() req: ExpressRequest, @Path() contractId: string): Promise<HandAcceptAnswer> {
+    if (kindOf(req.res as ExpressResponse) !== "operator") {
+      throw new HttpError(403, "only an operator may accept a contract by hand");
+    }
+    this.setHeader("Cache-Control", "no-store");
+    // Never null here: the route is not registered without a scheduler (server.ts).
+    const decisions = autopilotOf(req).contractDecisions;
+    if (decisions === null) throw new HttpError(404, "not found");
+    return await answering(() => decisions.accept(contractId, actorOf(req.res as ExpressResponse)));
   }
 
   /**

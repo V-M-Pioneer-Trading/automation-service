@@ -37,7 +37,7 @@ describe("contract refresh from the game's unitsFulfilled (meta#279)", () => {
       expectedProfit: 5000,
       cycleHours: 1,
       travelDistance: 10,
-      procurementMarket: "X1-TEST-MARKET",
+      procurementMarket: "X1-TEST-MARKET", operatorAccepted: false,
     };
     return repo.record(r);
   };

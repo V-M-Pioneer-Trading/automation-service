@@ -18,6 +18,8 @@ export interface ContractRecord {
   /** Route distance frozen at evaluation, so cycle time can be re-derived under the current model. */
   travelDistance: number;
   procurementMarket: string | null;
+  /** An operator accepted it by hand (meta#193): the planner prefers it to mining and scouting, the floor still applies. */
+  operatorAccepted: boolean;
 }
 
 /**
@@ -40,8 +42,8 @@ export class ContractRepo {
     await this.pool.query(
       `INSERT INTO contract
          (contract_id, trade_symbol, destination_waypoint, units_required, total_payment, status,
-          expected_profit, cycle_hours, travel_distance, procurement_market, evaluated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+          expected_profit, cycle_hours, travel_distance, procurement_market, evaluated_at, operator_accepted)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        ON CONFLICT (contract_id) DO NOTHING`,
       [
         record.contractId,
@@ -55,6 +57,7 @@ export class ContractRepo {
         record.travelDistance,
         record.procurementMarket,
         this.clock.now(),
+        record.operatorAccepted,
       ]
     );
   }
@@ -106,10 +109,18 @@ export class ContractRepo {
    * a release can never raise the number, and nothing is written when nothing
    * changed. `assigned` rows are never touched: the running task counts its own
    * `unitsDelivered` against `units_required`, so an overwrite would count the
-   * same units twice. Tracks only the first deliverable, like `toRecord`.
+   * same units twice. Tracks only the first deliverable, like `toRecord`. Returns the ids of the `declined` rows it
+   * promoted to accepted (or fulfilled), so the caller logs them.
    */
-  async refreshFromGame(offered: Contract[]): Promise<void> {
+  async refreshFromGame(offered: Contract[]): Promise<string[]> {
+    const promoted: string[] = [];
     for (const contract of offered) {
+      // A `declined` row the game shows accepted (meta#193): accepted by hand past this service (the old Accept button,
+      // a press whose answer was lost, a standby replica). Recorded as an operator's accept, with no game call. Before
+      // the units refresh below, so the promoted row owes what is left.
+      if (contract.accepted && (await this.markOperatorAccepted(contract.id, contract.fulfilled ? "fulfilled" : "accepted"))) {
+        promoted.push(contract.id);
+      }
       // `.at(0)`, unlike `[0]`, is typed as possibly absent, which an empty `deliver` list is.
       const deliverable = contract.terms.deliver.at(0);
       if (deliverable === undefined) continue;
@@ -121,6 +132,31 @@ export class ContractRepo {
         await this.pool.query(`UPDATE contract SET status = 'fulfilled' WHERE contract_id = $1 AND status = 'accepted'`, [contract.id]);
       }
     }
+    return promoted;
+  }
+
+  /** The row under a write lock, held until the caller's transaction ends (the press, meta#193); null when there is none. */
+  async getForUpdate(contractId: string): Promise<ContractRecord | null> {
+    const { rows } = await this.pool.query<ContractRow>(`SELECT * FROM contract WHERE contract_id = $1 FOR UPDATE`, [contractId]);
+    return rows.length === 0 ? null : rowToRecord(rows[0]);
+  }
+
+  /**
+   * Records an operator's accept: guarded on `declined`, so it is true only for the writer that changed the row, and
+   * the event is appended only then (meta#193).
+   */
+  async markOperatorAccepted(contractId: string, status: "accepted" | "fulfilled"): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      `UPDATE contract SET status = $2, operator_accepted = TRUE WHERE contract_id = $1 AND status = 'declined'`,
+      [contractId, status]
+    );
+    return rowCount === 1;
+  }
+
+  /** Every row the Contracts read starts from: declined ones (the caller keeps the offers still open) and accepted ones nobody works yet. */
+  async listDecisions(): Promise<ContractRecord[]> {
+    const { rows } = await this.pool.query<ContractRow>(`SELECT * FROM contract WHERE status IN ('declined', 'accepted') ORDER BY contract_id`);
+    return rows.map(rowToRecord);
   }
 
   /** Accepted contracts not yet assigned to a ship — candidates for the planner's scoring. */
@@ -146,6 +182,7 @@ interface ContractRow extends QueryResultRow {
   cycle_hours: string | number;
   travel_distance: string | number | null;
   procurement_market: string | null;
+  operator_accepted: boolean;
 }
 
 function rowToRecord(row: ContractRow): ContractRecord {
@@ -160,5 +197,6 @@ function rowToRecord(row: ContractRow): ContractRecord {
     cycleHours: Number(row.cycle_hours),
     travelDistance: Number(row.travel_distance ?? 0),
     procurementMarket: row.procurement_market,
+    operatorAccepted: row.operator_accepted,
   };
 }

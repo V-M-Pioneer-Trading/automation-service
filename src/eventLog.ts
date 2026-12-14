@@ -52,7 +52,7 @@ export const MAX_EVENT_PAGE = 1000;
  * earliest surviving snapshot is then still older than any window that starts
  * after the horizon.
  */
-const LATEST_ROW_KEPT_TYPES: readonly string[] = [CREDITS_SNAPSHOT_TYPE, ...LIFECYCLE_EVENT_TYPES];
+const LATEST_ROW_KEPT_TYPES: readonly string[] = [CREDITS_SNAPSHOT_TYPE, ...LIFECYCLE_EVENT_TYPES, "contract_accept_attempted"];
 
 /**
  * Append-only audit trail of autopilot lifecycle events. Never pass a token or
@@ -84,6 +84,23 @@ export class EventLog {
   async list(limit = 100): Promise<EventLogEntry[]> {
     const { rows } = await this.pool.query<EntryRow>(`${ENTRY_SELECT} ${NEWEST_FIRST} LIMIT $1`, [limit]);
     return rows.map(rowToEntry);
+  }
+
+  /**
+   * When the newest `contract_accept_attempted` event of each of these contracts was written (meta#193): every press
+   * writes one just before its game call (a successful one too), and no later press calls the game until a reconcile has
+   * settled long enough after it. Contracts with no such event are absent from the map. Its type is in
+   * `LATEST_ROW_KEPT_TYPES`, so the prune never takes the newest one.
+   */
+  async acceptAttemptedAt(contractIds: string[]): Promise<Map<string, Date>> {
+    const { rows } = await this.pool.query<{ contract_id: string; at: Date }>(
+      `SELECT detail->>'contractId' AS contract_id, max(occurred_at) AS at
+         FROM event_log
+        WHERE type = 'contract_accept_attempted' AND detail->>'contractId' = ANY($1::text[])
+        GROUP BY detail->>'contractId'`,
+      [contractIds]
+    );
+    return new Map(rows.map((r) => [r.contract_id, r.at]));
   }
 
   /** Events at or after `since`, newest first, optionally restricted to `types`. */

@@ -1,0 +1,302 @@
+import type { Pool } from "pg";
+import type { Clock } from "./clock";
+import { ContractRepo, type ContractRecord, type ContractStatus } from "./contractRepo";
+import type { AutopilotState } from "./autopilotState";
+import { EventLog } from "./eventLog";
+import { logFailure } from "./failureDetail";
+import { CopyNotFilledError, HAND_ACCEPT_TIMEOUT_MS, UpstreamCallError, type Contract, type GameClients } from "./gameClients";
+import type { KnobRepo } from "./knobs";
+import { contractBreachesReserveFloor } from "./scoring";
+import type { ShipTaskRepo } from "./shipTaskRepo";
+import { withTransaction } from "./transaction";
+
+/**
+ * What an operator may do with the contracts the autopilot looked at (meta#193): see the declined offers with the
+ * numbers behind the decision, and accept one by hand.
+ *
+ * **The list makes no game call**: it joins Postgres with agent-service's stored copy (`getContracts`, `getAgent`,
+ * and `getCopyStatus` only when a press left a block). **A press makes at most one game call**, and a repeat press, a
+ * retry, a second tab or a replica never makes another: see {@link acceptByHand}.
+ */
+
+/** Agent-service waits up to 30 s on the gateway, and the request can run until then, plus the gateway queue. */
+const GATEWAY_SLACK_MS = 30_000;
+/**
+ * `lastReconciledAt` is the SETTLE time of agent-service's reconcile, taken after its walks (ships, then contracts: about
+ * 30 s for 1,100 contracts) and after the wait on the mutex it shares with actions, so a contract row may have been read
+ * up to a whole walk plus that wait earlier, and the two services' clocks may differ: 10 s of this budget is for skew.
+ * If the copy ever holds more than about 2,000 contracts the walk outgrows it: raise this.
+ */
+const COPY_WALK_BUDGET_MS = 70_000;
+/** A reconcile settled no later than this after the call started may not have seen the game's answer to it (135 s). */
+const ACCEPT_SETTLE_MS = HAND_ACCEPT_TIMEOUT_MS + GATEWAY_SLACK_MS + COPY_WALK_BUDGET_MS;
+
+/**
+ * Presses in flight in this process (a fixed bound, not a knob). A press holds a pooled connection for its transaction
+ * and takes a second for the marker; the pool has no connection timeout and the dispatch lock holds one for good, so an
+ * unbounded burst could fill the pool with presses waiting on a lock whose holder waits for a connection. Over the cap a
+ * press answers 409 `busy` before it takes a connection, a row lock or makes a call. Per process: a replica has its own.
+ */
+const MAX_PRESSES_IN_FLIGHT = 2;
+let pressesInFlight = 0;
+
+export type NotAcceptableReason = "not-workable" | "contracts-off" | "outcome-pending";
+export type WaitingReason = "not-workable" | "not-live" | "manual" | "pinned-away" | "reserve-floor";
+
+/** One contract the autopilot declined, or an accepted one nobody works yet. */
+export interface ContractDecision {
+  contractId: string;
+  status: "declined" | "accepted";
+  tradeSymbol: string;
+  destinationWaypoint: string;
+  /** Units still owed when the contract was evaluated. */
+  units: number;
+  /** Total payment, on accepted plus on fulfilled. */
+  payment: number;
+  /** The planner's estimate of what the contract costs (payment minus expected profit); null when it is unworkable. */
+  expectedCost: number | null;
+  /** Null when it is unworkable. */
+  expectedProfit: number | null;
+  /** Why it was declined: `unworkable` (nowhere to buy the good) or `below-threshold` (below the minimum when it was evaluated; the knob may have moved). Null for an accepted contract. */
+  reason: "unworkable" | "below-threshold" | null;
+  /** The offer's deadline to accept; null for an accepted contract. */
+  acceptBy: string | null;
+  /** A declined offer the press would call the game for. False for an accepted contract: there is nothing to accept. */
+  acceptable: boolean;
+  /** Why a declined offer is not acceptable now; null when it is, and for an accepted contract. */
+  notAcceptableReason: NotAcceptableReason | null;
+  /** Whether an operator accepted it by hand. */
+  operatorAccepted: boolean;
+  /** For an accepted contract: why no ship works it yet; null when nothing holds it back. */
+  waiting: WaitingReason | null;
+}
+
+export interface ContractDecisionDeps {
+  pool: Pool;
+  clock: Clock;
+  clients: GameClients;
+  knobs: KnobRepo;
+  state: AutopilotState;
+  tasks: ShipTaskRepo;
+  /** The ship the autopilot dispatches. */
+  shipSymbol: string;
+}
+
+/**
+ * A refusal the caller answers with `status` and `message` (the codes are the contract; the controller maps this to its
+ * `HttpError`, so this module knows nothing of HTTP beyond the numbers).
+ */
+export class ContractDecisionError extends Error {
+  constructor(
+    readonly status: 404 | 409 | 502 | 503,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+/** An attempt (marked when its call starts) blocks the contract's press until a reconcile settled later than `attemptedAt` plus `ACCEPT_SETTLE_MS`. */
+const isAcceptBlocked = (attemptedAt: Date, lastReconciledAt: string | null): boolean =>
+  lastReconciledAt === null || Date.parse(lastReconciledAt) <= attemptedAt.getTime() + ACCEPT_SETTLE_MS;
+
+/** A read of agent-service's stored copy, its failures worded for the caller: no copy yet is 503, anything else 502. */
+async function storeRead<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (err) {
+    if (!(err instanceof UpstreamCallError)) throw err;
+    logFailure("contract_decisions_error", err);
+    if (err instanceof CopyNotFilledError) throw new ContractDecisionError(503, "the stored copy does not exist yet; try again shortly");
+    throw new ContractDecisionError(502, "a store the contracts read did not answer");
+  }
+}
+
+const offerIsOpen = (offer: Contract | undefined, now: number): offer is Contract =>
+  offer !== undefined && !offer.accepted && !offer.fulfilled && Date.parse(offer.deadlineToAccept) > now;
+
+export async function listContractDecisions(deps: ContractDecisionDeps): Promise<ContractDecision[]> {
+  const { pool, clock, clients, knobs, state, tasks, shipSymbol } = deps;
+  const [rows, copy, agent, knobValues, task] = await Promise.all([
+    new ContractRepo(pool, clock).listDecisions(),
+    storeRead(() => clients.getContracts()),
+    storeRead(() => clients.getAgent()),
+    knobs.getValues(),
+    tasks.get(shipSymbol),
+  ]);
+  const offers = new Map(copy.map((c) => [c.id, c]));
+  const now = clock.now().getTime();
+  const shown = rows.filter((r) => r.status === "accepted" || offerIsOpen(offers.get(r.contractId), now));
+
+  const blockedAt = await new EventLog(pool, clock).acceptAttemptedAt(shown.filter((r) => r.status === "declined").map((r) => r.contractId));
+  const lastReconciledAt = blockedAt.size === 0 ? null : (await storeRead(() => clients.getCopyStatus())).lastReconciledAt;
+  const live = state.getStatus() === "armed" && state.getMode() === "live";
+  const contractsOn = knobValues["contract.taskWeight"] > 0;
+
+  return shown.map((row): ContractDecision => {
+    const workable = row.procurementMarket !== null;
+    const base = {
+      contractId: row.contractId,
+      tradeSymbol: row.tradeSymbol,
+      destinationWaypoint: row.destinationWaypoint,
+      units: row.unitsRequired,
+      payment: row.totalPayment,
+      expectedCost: workable && Number.isFinite(row.expectedProfit) ? row.totalPayment - row.expectedProfit : null,
+      expectedProfit: Number.isFinite(row.expectedProfit) ? row.expectedProfit : null,
+      operatorAccepted: row.operatorAccepted,
+    };
+    if (row.status === "accepted") {
+      let waiting: WaitingReason | null = null;
+      if (!workable) waiting = "not-workable";
+      else if (!live) waiting = "not-live";
+      else if (task?.manual === true) waiting = "manual";
+      else if (task?.pinnedKind != null && task.pinnedKind !== "contract") waiting = "pinned-away";
+      else if (contractBreachesReserveFloor({ contract: row, currentCredits: agent.credits, reserveFloor: knobValues["credit.reserveFloor"] })) {
+        waiting = "reserve-floor";
+      }
+      return { ...base, status: "accepted", reason: null, acceptBy: null, acceptable: false, notAcceptableReason: null, waiting };
+    }
+    const attemptedAt = blockedAt.get(row.contractId);
+    const notAcceptableReason: NotAcceptableReason | null = !workable
+      ? "not-workable"
+      : !contractsOn
+        ? "contracts-off"
+        : attemptedAt !== undefined && isAcceptBlocked(attemptedAt, lastReconciledAt)
+          ? "outcome-pending"
+          : null;
+    return {
+      ...base,
+      status: "declined",
+      reason: workable ? "below-threshold" : "unworkable",
+      acceptBy: offers.get(row.contractId)?.deadlineToAccept ?? null,
+      acceptable: notAcceptableReason === null,
+      notAcceptableReason,
+      waiting: null,
+    };
+  });
+}
+
+/** What a press answers: the row as it stands, and whether this press called the game. */
+export interface HandAcceptAnswer {
+  contractId: string;
+  status: ContractStatus;
+  operatorAccepted: boolean;
+  /** True only when this press sent the game call. */
+  gameCall: boolean;
+}
+
+const answerOf = (row: ContractRecord, gameCall: boolean): HandAcceptAnswer => ({
+  contractId: row.contractId,
+  status: row.status,
+  operatorAccepted: row.operatorAccepted,
+  gameCall,
+});
+
+/**
+ * The operator's press (meta#193): accept a declined contract by hand, bypassing `contract.minProfitThreshold` only.
+ *
+ * **Exactly one game call per press, and no call at all from a repeat press, a retry, a second tab or a replica.**
+ * - One transaction holds the row `FOR UPDATE`, so a second press (here or on another replica) waits and then sees the
+ *   result. A row no longer `declined` answers with its state and calls nothing.
+ * - An offer the stored copy already shows accepted is recorded with no call.
+ * - The press writes `contract_accept_attempted` BEFORE the call, committed on its own connection (so a death mid-call
+ *   still leaves it; a marker that cannot be written means no call). Until a reconcile settled later than that start plus
+ *   `ACCEPT_SETTLE_MS` has run, every press for the contract answers 409 `outcome-pending` without a call: the copy cannot
+ *   yet say what the game did. A success makes the marker irrelevant (the row is no longer `declined`). A second call is
+ *   possible only on a new press after such a reconcile showed the contract still not accepted, and then only if the earlier
+ *   request was still executing at the game after that reconcile read it (see CLAUDE.md).
+ * - A crash after the game accepted leaves the row `declined`; discovery's `refreshFromGame` promotes it from the copy.
+ */
+export async function acceptByHand(deps: Omit<ContractDecisionDeps, "state" | "tasks" | "shipSymbol">, contractId: string, actor: string | null): Promise<HandAcceptAnswer> {
+  if (pressesInFlight >= MAX_PRESSES_IN_FLIGHT) throw new ContractDecisionError(409, "busy");
+  pressesInFlight += 1;
+  try {
+    return await press(deps, contractId, actor);
+  } finally {
+    pressesInFlight -= 1;
+  }
+}
+
+async function press(deps: Omit<ContractDecisionDeps, "state" | "tasks" | "shipSymbol">, contractId: string, actor: string | null): Promise<HandAcceptAnswer> {
+  const { pool, clock, clients, knobs } = deps;
+  const outcome = await withTransaction(pool, async (client): Promise<{ answer: HandAcceptAnswer } | { failure: "unknown" | "refused" }> => {
+    const contracts = new ContractRepo(client, clock);
+    const events = new EventLog(client, clock);
+    const row = await contracts.getForUpdate(contractId);
+    if (row === null) throw new ContractDecisionError(404, "no such contract");
+    if (row.status !== "declined") return { answer: answerOf(row, false) };
+
+    const record = async (offer: Contract, gameCall: boolean): Promise<{ answer: HandAcceptAnswer }> => {
+      const status = offer.fulfilled ? "fulfilled" : "accepted";
+      // Guarded on `declined`: the event follows only the writer that changed the row.
+      if (await contracts.markOperatorAccepted(contractId, status)) {
+        await events.append("contract_accepted", {
+          contractId,
+          payment: offer.terms.payment.onAccepted,
+          expectedProfit: row.expectedProfit,
+          by: "operator",
+          actor,
+          previousStatus: "declined",
+          gameCall,
+        });
+      }
+      return { answer: { ...answerOf(row, gameCall), status, operatorAccepted: true } };
+    };
+    const find = async (): Promise<Contract | undefined> => (await storeRead(() => clients.getContracts())).find((c) => c.id === contractId);
+    const expired = (offer: Contract): boolean => Date.parse(offer.deadlineToAccept) <= clock.now().getTime();
+
+    // Order: copy-accepted and expired first (the copy settles those with no call), then the block of an earlier attempt.
+    const offer = await find();
+    if (offer === undefined) throw new ContractDecisionError(409, "expired");
+    if (offer.accepted) return await record(offer, false);
+    if (expired(offer)) throw new ContractDecisionError(409, "expired");
+
+    // A failed or interrupted earlier attempt: the copy cannot say yet what the game did, so no call.
+    const attemptedAt = (await events.acceptAttemptedAt([contractId])).get(contractId);
+    if (attemptedAt !== undefined && isAcceptBlocked(attemptedAt, (await storeRead(() => clients.getCopyStatus())).lastReconciledAt)) {
+      throw new ContractDecisionError(409, "outcome-pending");
+    }
+    if (row.procurementMarket === null) throw new ContractDecisionError(409, "not-workable");
+    if ((await knobs.getValues())["contract.taskWeight"] <= 0) throw new ContractDecisionError(409, "contracts-off");
+
+    // The block exists BEFORE the call can reach the game, committed on its own connection (the press's transaction
+    // and its row lock stay open): a process killed mid-call, a lost connection or any error from the call leaves it
+    // standing, and a marker that cannot be written (500) means no call at all. It takes a second pooled connection per
+    // press; `MAX_PRESSES_IN_FLIGHT` keeps that from filling the pool. The event is not an outcome: every press that gets
+    // this far leaves one, a successful one included.
+    // Stamped once the connection is held, so the stamp is not earlier than the call it guards.
+    const markAttempt = async (outcome: "started" | "refused"): Promise<void> => {
+      const marker = await pool.connect();
+      try {
+        await new EventLog(marker, clock).append("contract_accept_attempted", { contractId, outcome, actor, attemptedAt: clock.now().toISOString() });
+      } finally {
+        marker.release();
+      }
+    };
+    await markAttempt("started");
+
+    let failure: "unknown" | "refused" = "unknown";
+    try {
+      await clients.acceptContract(contractId, HAND_ACCEPT_TIMEOUT_MS);
+    } catch (err) {
+      if (!(err instanceof UpstreamCallError)) throw err; // the marker stands: the next press is blocked
+      logFailure("contract_hand_accept_error", err);
+      if (err.kind === "rejected") {
+        // The game refused: the copy is read once to tell an accept that landed anyway, an expiry, and a plain refusal apart.
+        // A failed re-read was already logged by `storeRead`; the outcome then stays unknown.
+        const again = await find().catch(() => "unreadable" as const);
+        if (again !== "unreadable") {
+          if (again?.accepted === true) return await record(again, true);
+          if (again === undefined || expired(again)) throw new ContractDecisionError(409, "expired");
+          failure = "refused";
+          await markAttempt("refused");
+        }
+      }
+      return { failure };
+    }
+    return await record(offer, true);
+  });
+  if ("failure" in outcome) {
+    throw outcome.failure === "refused" ? new ContractDecisionError(409, "refused") : new ContractDecisionError(502, "outcome-unknown");
+  }
+  return outcome.answer;
+}

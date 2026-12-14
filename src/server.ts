@@ -27,6 +27,7 @@ import { ContractRepo } from "./contractRepo";
 import { AUTOPILOT_LOCAL, EVENTS_LOCAL, HttpError, OBSERVABILITY_LOCAL, PLANNER_LOCAL } from "./controllers/support";
 import { createPool, migrate } from "./db";
 import { EventLog } from "./eventLog";
+import { acceptByHand, listContractDecisions } from "./contractDecisions";
 import { evaluateShips } from "./evaluation";
 import { createGameClients } from "./gameClients";
 import { LegacyErrorTextScrubber } from "./legacyScrub";
@@ -300,7 +301,20 @@ export function createApp(options: AppOptions) {
   // The ship and replan routes exist only with a fleet scheduler, metrics
   // context only with metrics, the digest only with anomaly detection; without
   // its collaborator the request falls through to notFound().
-  app.locals[AUTOPILOT_LOCAL] = { state, lifecycle, events, tasks, pool, clock, scheduler };
+  const decisionDeps = gameClients !== null && mining !== undefined ? { pool, clock, clients: gameClients, knobs, state, tasks, shipSymbol: mining.miningShipSymbol } : null;
+  app.locals[AUTOPILOT_LOCAL] = {
+    state,
+    lifecycle,
+    events,
+    tasks,
+    pool,
+    clock,
+    scheduler,
+    contractDecisions:
+      decisionDeps !== null
+        ? { list: () => listContractDecisions(decisionDeps), accept: (id: string, actor: string | null) => acceptByHand(decisionDeps, id, actor) }
+        : null,
+  };
   app.locals[EVENTS_LOCAL] = { events };
   app.locals[PLANNER_LOCAL] = {
     knobs,
@@ -321,6 +335,8 @@ export function createApp(options: AppOptions) {
     omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/autopilot");
     omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/pin");
     omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/unpin");
+    omitted.add("GET /api/automation/v1/autopilot/contracts");
+    omitted.add("POST /api/automation/v1/autopilot/contracts/:contractId/accept");
     omitted.add("GET /api/automation/v1/autopilot/ships/:shipSymbol/hand-control");
     omitted.add("POST /api/automation/v1/planner/replan");
     omitted.add("GET /api/automation/v1/planner/evaluation");

@@ -423,7 +423,7 @@ describe("the scheduler branches on the verdict, not the status code", () => {
       expectedProfit: 15_000,
       cycleHours: 1,
       travelDistance: 30,
-      procurementMarket: "X1-MARKET",
+      procurementMarket: "X1-MARKET", operatorAccepted: false,
     });
 
   it.each(["CONTRACT_TRAVEL_TO_DESTINATION", "CONTRACT_DELIVER", "CONTRACT_FULFILL"] as const)(

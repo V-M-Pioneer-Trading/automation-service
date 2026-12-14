@@ -70,7 +70,7 @@ const contract: ContractRecord = {
   expectedProfit: 15_000,
   cycleHours: 1,
   travelDistance: 30,
-  procurementMarket: "X1-MARKET",
+  procurementMarket: "X1-MARKET", operatorAccepted: false,
 };
 
 describe("waits", () => {

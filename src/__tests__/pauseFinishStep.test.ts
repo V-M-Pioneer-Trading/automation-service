@@ -79,7 +79,7 @@ describe("pause finishes the step (meta#197)", () => {
       expectedProfit: 5_000,
       cycleHours: 1,
       travelDistance: 10,
-      procurementMarket: MARKET,
+      procurementMarket: MARKET, operatorAccepted: false,
     });
     await rig.seed({ ...fields, waitingUntil: past(600_000) });
     await rig.arm();

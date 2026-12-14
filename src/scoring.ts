@@ -127,6 +127,20 @@ export function breachesReserveFloor(params: {
 }
 
 /**
+ * What a stored contract spends before its payment lands, as the planner and the contracts read judge the reserve
+ * floor (meta#193): `totalPayment - expectedProfit` is procurement plus travel combined, a conservative upper bound.
+ * One function because two callers must agree: `scoreContracts` and the list's `waiting: reserve-floor`.
+ */
+export function contractBreachesReserveFloor(params: {
+  contract: { totalPayment: number; expectedProfit: number };
+  currentCredits: number;
+  reserveFloor: number;
+}): boolean {
+  const { contract, currentCredits, reserveFloor } = params;
+  return breachesReserveFloor({ currentCredits, estimatedCost: contract.totalPayment - contract.expectedProfit, reserveFloor });
+}
+
+/**
  * Is this candidate assignable at all? Reachable, affordable, and worth
  * something — the last clause is why `mine.taskWeight = 0` disables mining
  * instead of merely demoting it.
