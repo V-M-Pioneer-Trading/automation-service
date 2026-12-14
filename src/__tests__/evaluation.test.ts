@@ -301,20 +301,31 @@ describe("planner evaluation (meta#192)", () => {
   });
 
   describe("auth", () => {
-    it("needs fleet:control, and any kind holding it may read: no token 401, other scopes 403, operator and machine 200", async () => {
+    // meta#199: Evaluate is a public read. It reads stores with this service's own machine token, never the caller's
+    // header, so a visitor causes exactly the calls an operator does and gets the same body.
+    it("is public: no token, a bad token, any scope or kind answer 200 with the operator's body", async () => {
       const a = app();
-      expect((await request(a).get(URL_EVAL).query({ ships: "SHIP-1" })).status).toBe(401);
-      expect((await evaluate(a, "SHIP-1", bearerWithoutScope())).status).toBe(403);
-      expect((await evaluate(a, "SHIP-1", machineBearer())).status).toBe(403); // the supervisor holds planner:advise, not fleet:control
-      expect((await evaluate(a, "SHIP-1", bearer({ scopes: ["planner:advise", "events:write"] }))).status).toBe(403);
-      expect((await evaluate(a, "SHIP-1", bearer())).status).toBe(200);
-      expect((await evaluate(a, "SHIP-1", bearer({ sub: "machine_automation", kind: "machine", scopes: ["fleet:control"] }))).status).toBe(200);
-      expect((await evaluate(a, "SHIP-1", bearer({ scopes: ["fleet:control"] }))).status).toBe(200);
+      const operator = await evaluate(a, "SHIP-1", bearer());
+      expect(operator.status).toBe(200);
+      for (const auth of [undefined, "Bearer test-token-inactive", bearerWithoutScope(), machineBearer()]) {
+        const req = request(a).get(URL_EVAL).query({ ships: "SHIP-1" });
+        const res = auth === undefined ? await req : await req.set("Authorization", auth);
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual(operator.body);
+      }
     });
 
-    it("a refused caller causes no read", async () => {
-      await evaluate(app(), "SHIP-1", bearerWithoutScope());
-      expect(upstream.calls).toEqual([]);
+    it("a visitor causes exactly the calls an operator does: the copy's ships and agent, the systems list, one charted waypoint read, nothing else", async () => {
+      const a = app();
+      await evaluate(a, "SHIP-1", bearer());
+      const operatorCalls = calls().sort();
+      upstream.calls.length = 0;
+
+      expect((await request(a).get(URL_EVAL).query({ ships: "SHIP-1" })).status).toBe(200);
+
+      expect(calls().sort()).toEqual(operatorCalls);
+      expect(calls().sort()).toEqual(["GET /copy/agent", "GET /copy/ships", "GET /systems", "GET /systems/X1/waypoints"]);
+      expect(calls().some((c) => c.startsWith("POST"))).toBe(false);
     });
   });
 

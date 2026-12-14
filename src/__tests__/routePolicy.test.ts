@@ -1,5 +1,5 @@
 import type { ExpressAuth } from "@v-m-pioneer-trading/clerk-client";
-import { declaring, SCOPE_FLEET_CONTROL, type Policy, type Registrar } from "../auth";
+import { declaring, HELD_BODY_ERROR, SCOPE_FLEET_CONTROL, type Policy, type Registrar } from "../auth";
 
 // No database: the registrar is a function of (target, auth, policy) alone.
 const auth = {
@@ -30,15 +30,26 @@ describe("declaring", () => {
     "POST /b": SCOPE_FLEET_CONTROL,
   };
 
-  it("puts the declaration its policy entry names ahead of the handlers", () => {
+  it("puts the declaration its policy entry names ahead of the handlers, then the held body error, then the handlers", () => {
     const { calls, target } = recorder();
     const registrar = declaring(target, auth, policy);
     register(registrar, "get", "/a", handler);
     register(registrar, "post", "/b", handler);
     expect(calls).toEqual([
-      ["get", "/a", "IGNORE", handler],
-      ["post", "/b", `SCOPE:${SCOPE_FLEET_CONTROL}`, handler],
+      ["get", "/a", "IGNORE", expect.any(Function), handler],
+      ["post", "/b", `SCOPE:${SCOPE_FLEET_CONTROL}`, expect.any(Function), handler],
     ]);
+  });
+
+  // meta#199: a body express.json() refused is raised only after the guard let the caller in.
+  it("raises a held body error right after the guard, and passes a clean request on", () => {
+    const { calls, target } = recorder();
+    register(declaring(target, auth, policy), "post", "/b", handler);
+    const raise = calls[0][3] as (req: unknown, res: { locals: Record<string, unknown> }, next: (err?: unknown) => void) => void;
+    const seen: unknown[] = [];
+    raise({}, { locals: {} }, (err) => seen.push(err));
+    raise({}, { locals: { [HELD_BODY_ERROR]: "parse failed" } }, (err) => seen.push(err));
+    expect(seen).toEqual([undefined, "parse failed"]);
   });
 
   it("refuses a route with no policy entry", () => {
