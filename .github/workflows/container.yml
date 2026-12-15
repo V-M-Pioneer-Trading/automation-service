@@ -243,6 +243,7 @@ jobs:
           command_id=$(aws ssm send-command \
             --document-name "$DOCUMENT" \
             --targets "Key=InstanceIds,Values=$INSTANCE_ID" \
+            --parameters imageTag=sha-${{ github.sha }} \
             --timeout-seconds 600 \
             --region eu-central-1 \
             --query Command.CommandId --output text)
