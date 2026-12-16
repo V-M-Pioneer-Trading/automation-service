@@ -94,6 +94,16 @@ export interface FleetSchedulerDeps {
   replanIntervalMs: number;
 }
 
+/** What shadow mode compares between ticks: the kind of work and its target. The ship is fixed per service; the score detail never counts. */
+function shadowDecisionKey(assignment: TargetAssignment): string {
+  switch (assignment.kind) {
+    case "mine": return `mine:${assignment.asteroidWaypoint}`;
+    case "contract": return `contract:${assignment.contract.contractId}`;
+    case "scout": return `scout:${assignment.scoutWaypoint}`;
+    case "none": return "none";
+  }
+}
+
 /**
  * Drives the configured ship's task — mining, contract or scout, whichever the
  * planner assigned — on a fixed interval.
@@ -108,16 +118,6 @@ export interface FleetSchedulerDeps {
  * no target gets one as its own tick's action, so a task whose cycle just
  * completed is re-targeted on its very next tick with no separate sweep.
  */
-/** What shadow mode compares between ticks: the kind of work and its target. The ship is fixed per service; the score detail never counts. */
-function shadowDecisionKey(assignment: TargetAssignment): string {
-  switch (assignment.kind) {
-    case "mine": return `mine:${assignment.asteroidWaypoint}`;
-    case "contract": return `contract:${assignment.contract.contractId}`;
-    case "scout": return `scout:${assignment.scoutWaypoint}`;
-    case "none": return "none";
-  }
-}
-
 export class FleetScheduler {
   private readonly loop: IntervalLoop;
   // Fleet-wide replan (meta#13) state: lastReplanAt gates every trigger source
@@ -348,7 +348,7 @@ export class FleetScheduler {
       return;
     }
 
-    // Shadow mode (meta#21): run the planner's scoring cycle and log every
+    // Shadow mode (meta#21): run the planner's scoring cycle and log each changed
     // decision, but never touch ship_task or dispatch a ship action. Nothing is
     // ever "assigned", so the same cycle replays every tick — a continuous
     // preview of what live mode would do. Paused shadow does nothing, same as
