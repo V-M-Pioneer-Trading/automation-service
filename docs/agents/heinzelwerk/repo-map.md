@@ -12,7 +12,7 @@ Verified against bf87ce2 2026-10-29.
 - `src/scheduler.ts` (fleet tick), `src/planner.ts`, `src/scoring.ts` (pure), `src/routeCost.ts` (pure), `src/contractDiscovery.ts`, `src/shipCapability.ts` (pure: the reason a stored ship cannot do a kind of work, or null, meta#320), `src/evaluation.ts` (the evaluation read: what each kind of work is worth to named ships, stored reads only, meta#192)
 - FSMs: `src/taskFsm.ts` (shared), `src/miningTask.ts`, `src/contractTask.ts`, `src/scoutTask.ts`
 - State: `src/autopilotState.ts` (in-memory), `src/autopilotLifecycle.ts` (arm/pause/abort + restore), `src/dispatchLock.ts`
-- Loops on `IntervalLoop` (`src/intervalLoop.ts`): `FleetScheduler` `src/scheduler.ts:150`, `AnomalyScheduler` `src/anomalyScheduler.ts:119`, `MetricsScheduler` `src/metricsScheduler.ts:18`
+- Loops on `IntervalLoop` (`src/intervalLoop.ts`): `FleetScheduler` `src/scheduler.ts:121`, `AnomalyScheduler` `src/anomalyScheduler.ts:119`, `MetricsScheduler` `src/metricsScheduler.ts:18`
 - Test support: `src/testSupport/` (`resetDatabase.ts`, `fakeClock.ts`, `fakeGameClients.ts`)
 - CLI: `npm run replay` re-scores logged decisions, `src/replay.ts`, `package.json:20`
 
@@ -42,11 +42,11 @@ Verified against bf87ce2 2026-10-29.
 - purchase (agent-service) `src/gameClients.ts:451`, called `src/contractTask.ts:95`
 - refuel (fleet-service) `src/gameClients.ts:448`, called `src/taskFsm.ts:186` via `refuelIfNeeded` (mining, contract `src/contractTask.ts:80`, scout `src/scoutTask.ts:35`)
 - acceptContract `src/gameClients.ts:390` called `src/contractDiscovery.ts:72`; deliverContract `src/gameClients.ts:457` called `src/contractTask.ts:121`; fulfillContract `src/gameClients.ts:396` called `src/contractTask.ts:140`; navigate (fuel) `src/gameClients.ts:413` called `src/taskFsm.ts:139`
-- Fleet tick runs only when armed or paused. `src/scheduler.ts:306`
-- Shadow scores and logs, never dispatches. `src/scheduler.ts:338-341`
-- Paused starts nothing new. `src/scheduler.ts:361, 366-370`; per-ship read of it (`pauseState`: finishing, waiting, null) derived in `src/pauseState.ts`, never stored
+- Fleet tick runs only when armed or paused. `src/scheduler.ts:321`
+- Shadow scores, never dispatches, and logs `planner_shadow_assignment` only when the kind or target changed (in-memory baseline, reset on arm, stop, lifecycle change). `src/scheduler.ts:353-356`, compare `src/scheduler.ts:546-551`
+- Paused starts nothing new. `src/scheduler.ts:379, 381-385`; per-ship read of it (`pauseState`: finishing, waiting, null) derived in `src/pauseState.ts`, never stored
 - Guard: knob `credit.reserveFloor` `src/knobs.ts:166`, checked at target choice `src/planner.ts:359,400,486`, `src/scoring.ts:126`
-- Guard: advisory lock, one process drives a ship `src/dispatchLock.ts:4`, `src/scheduler.ts:144`
+- Guard: advisory lock, one process drives a ship `src/dispatchLock.ts:4`, `src/scheduler.ts:134, 327`
 - Guard: restart restores live as shadow. `src/autopilotLifecycle.ts:85-94`
 - External webhook: anomaly POST (generic JSON or Telegram `sendMessage`, bot token in URL path). `src/webhookDelivery.ts:51,348`; env validated `src/config.ts:151-172`
 
