@@ -953,7 +953,7 @@ Everything the implementation deliberately doesn't do yet, in one place.
   and then given up on.
 - **A contract's expected profit is the discoverer's, adjusted per ship**
   (meta#321). The goods' price part stays frozen at discovery, because it
-  depends on market prices the decision has not re-read; the fuel part and the
+  depends on market prices the decision has not re-read; the fuel difference of the ship's own route and the
   cycle *time* are re-derived from each ship's own position under the current
   model, from routes already stored (no game call). A contract with no route
   from a ship is skipped for that ship.

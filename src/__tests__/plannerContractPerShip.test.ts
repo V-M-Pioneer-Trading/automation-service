@@ -90,13 +90,23 @@ describe("contracts scored per ship (meta#321)", () => {
   };
   const contractOption = async (ship: ShipSnapshot) => (await evaluate(ship)).options.find((o) => o.kind === "contract");
 
-  it("the near ship takes the contract; the far ship's contract score falls below its own mining score, so it does not", async () => {
+  it("the near ship takes the contract; the far ship's contract score is not positive (mining is off, so that is below its own mining), so it does not", async () => {
     await contracts.record(contract());
     await knob("mine.taskWeight", 0); // with mining off, "below mining" is "not positive"
     await knob("scout.creditsPerRefresh", 0);
-    expect(await planner.assignTarget({ ship: NEAR, now: NOW })).toMatchObject({ kind: "contract", contract: { contractId: "C-1" } });
+    const near = await planner.assignTarget({ ship: NEAR, now: NOW });
+    expect(near).toMatchObject({ kind: "contract", contract: { contractId: "C-1" } });
+    expect(near.detail).toMatchObject({ contractTravelDistance: 10, contractExpectedProfit: 100 });
     // 50 units to the market instead of 10: 40 * 5 = 200 credits of fuel more than the frozen 100 of profit allows.
     expect((await planner.assignTarget({ ship: FAR, now: NOW })).kind).not.toBe("contract");
+  });
+
+  it("the assignment detail carries the ship's own distance and profit, not the discoverer's, for a far ship that still wins", async () => {
+    await contracts.record(contract({ expectedProfit: 90_000 }));
+    const far = await planner.assignTarget({ ship: FAR, now: NOW });
+    expect(far).toMatchObject({ kind: "contract" });
+    // 50 to the market instead of the frozen 10: 40 * 5 = 200 credits of fuel less.
+    expect(far.detail).toMatchObject({ contractTravelDistance: 50, contractExpectedProfit: 89_800 });
   });
 
   it("evaluateShip: the contract option's credits per hour differs per ship", async () => {
@@ -124,6 +134,7 @@ describe("contracts scored per ship (meta#321)", () => {
   it("a ship with an empty tank at a market still gets a contract score: the route is flown on the capacity", async () => {
     await contracts.record(contract({ expectedProfit: 90_000 }));
     const empty = await contractOption(shipAt("EMPTY", "X1-HOME", 0));
+    expect(empty?.creditsPerHour).toEqual(expect.any(Number));
     expect(empty?.creditsPerHour).toBe((await contractOption(NEAR))?.creditsPerHour);
   });
 
@@ -142,7 +153,10 @@ describe("contracts scored per ship (meta#321)", () => {
 
   it("a row recorded before travel_distance existed keeps its frozen score for every ship", async () => {
     await contracts.record(contract({ expectedProfit: 90_000, travelDistance: 0 }));
-    expect((await contractOption(FAR))?.creditsPerHour).toBe((await contractOption(NEAR))?.creditsPerHour);
+    const { rows } = await pool.query<{ value: number }>("SELECT value FROM knob WHERE name = 'contract.taskWeight'");
+    const frozen = 90_000 * rows[0].value; // cycleHours 1: the frozen profit times the weight, whatever the ship
+    expect((await contractOption(FAR))?.creditsPerHour).toBeCloseTo(frozen, 2);
+    expect((await contractOption(NEAR))?.creditsPerHour).toBeCloseTo(frozen, 2);
   });
 
   it("the reserve floor is judged on the discovery route: a far ship still scores a contract whose frozen cost just clears the floor", async () => {

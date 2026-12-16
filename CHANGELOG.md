@@ -7,6 +7,10 @@ decisions were later reversed.
 
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+## A contract is scored from each ship's own position (meta#321)
+
+Contracts were scored from the route of the ship that discovered them, frozen at discovery, and that score served every ship, so a ship elsewhere got the discoverer's estimate. `Planner.contractScoreOf(record, ship, context)` now flies the ship's own route (ship, procurement market, delivery point; both legs on `fuel.capacity`, as `evaluateContract` does) over the routes already loaded: profit is the frozen profit minus the fuel price of the distance difference, and the cycle hours come from the ship's distance. `scoreContracts`, `evaluateShip` and the hand-accepted ordering all use it; `planner_assignment` records `contractTravelDistance` and `contractExpectedProfit`. No game call, no migration, no openapi change. A ship with no route to the contract skips it, with no fallback fetch. Rows recorded before `travel_distance` (0) keep the frozen score. The reserve floor is still judged on the stored row, so the planner and the Contracts read agree. Which ship takes a contract when several could stays with meta#198.
+
 ## A pin checks what the ship can do (meta#320)
 
 `POST /autopilot/ships/:s/pin` answered 200 for any kind on any ship, so a probe could be pinned to mining and idled with no reason. It now reads the ship from agent-service's stored copy (never the game) and refuses with 409 a kind the ship cannot do (no mining laser or surveyor mount, no cargo hold for contracts); scouting is never refused, an unknown mount list passes. Evaluate gains `unable` and drops the options of those kinds. The scheduler's own assignment is not masked (left for meta#198).
