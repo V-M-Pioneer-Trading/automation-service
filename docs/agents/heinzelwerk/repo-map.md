@@ -77,7 +77,7 @@ Verified against bf87ce2 2026-10-29.
 - Job `test` (postgres:16-alpine service, port 5432): `npm ci`, `npm run lint`, "Check openapi.json is up to date", `npm test`. `.github/workflows/container.yml:45-90`
 - Job `image` (pull requests only, not a required check): builds linux/arm64, no push. `.github/workflows/container.yml:96-112`
 - Job `docker` (needs test; push or dispatch on main): builds linux/arm64, pushes to GHCR. `.github/workflows/container.yml:114-203`
-- Deploy only from main tip: AWS role `github-actions-ssm-deploy` `.github/workflows/container.yml:205-210`; SSM send-command `automation-service-bootstrap-i-011b6b82a9072a385`, 90x10s poll `.github/workflows/container.yml:224-255`
+- Deploy only from main tip: AWS role `github-actions-ssm-deploy` `.github/workflows/container.yml:205-210`; SSM send-command `automation-service-bootstrap-i-011b6b82a9072a385` passing `imageTag=sha-${{ github.sha }}` (the host runs the commit this run built; the document declares it since infrastructure#181, so a workflow that sends it before that apply fails the deploy) `.github/workflows/container.yml:243-247`, 90x10s poll `.github/workflows/container.yml:224-256`
 - Concurrency group `deploy-<repo>` on main, `cancel-in-progress: false`. `:36-38`
 - No audit step in CI. `.github/workflows/container.yml:45-90`
 
