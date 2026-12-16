@@ -77,6 +77,7 @@ describe("automation-service contract loop (meta#11)", () => {
   let purchasePrice = 5;
   let includeAsteroidField = false;
   let failPurchase = false;
+  let refuseContractCalls = false;
 
   let agent: ReturnType<typeof startStubServer>;
   let fleet: ReturnType<typeof startStubServer>;
@@ -102,6 +103,7 @@ describe("automation-service contract loop (meta#11)", () => {
     purchasePrice = 5;
     includeAsteroidField = false;
     failPurchase = false;
+    refuseContractCalls = false;
 
     const contractById = (id: string | undefined) => {
       const found = contracts.find((c) => c.id === id);
@@ -126,6 +128,10 @@ describe("automation-service contract loop (meta#11)", () => {
         contract.accepted = true;
         respondJson(res, 200, { agent: { credits: 100_000 - contract.terms.payment.onAccepted }, contract });
       } else if (req.url?.match(/^\/contracts\/[\w-]+\/fulfill$/) && req.method === "POST") {
+        if (refuseContractCalls) {
+          respondJson(res, 400, { error: { message: "Contract has already been fulfilled." } });
+          return;
+        }
         const id = req.url.split("/")[2];
         const contract = contractById(id);
         contract.fulfilled = true;
@@ -162,6 +168,10 @@ describe("automation-service contract loop (meta#11)", () => {
         ship.nav.route = { arrival: new Date(clock.now().getTime() + 1000).toISOString() };
         respondJson(res, 200, { data: { nav: ship.nav } });
       } else if (req.url?.match(/^\/contracts\/[\w-]+\/deliver$/)) {
+        if (refuseContractCalls) {
+          respondJson(res, 400, { error: { message: "Contract terms are already met." } });
+          return;
+        }
         const item = ship.cargo.inventory.find((i) => i.symbol === parsed.tradeSymbol);
         if (item !== undefined) {
           item.units -= parsed.units;
@@ -696,6 +706,141 @@ describe("automation-service contract loop (meta#11)", () => {
       ].sort();
       expect(log.filter((l) => l === "agent GET /copy/contracts")).toHaveLength(1);
       expect(log).toEqual(EXPECTED_IDLE_TICK_REQUESTS);
+    }, 20_000);
+  });
+
+  describe("meta#304: a contract settled by hand while its task runs", () => {
+    const base = "/api/automation/v1/autopilot";
+    const seedRow = async (unitsRequired: number, game: { required: number; fulfilled: number; fulfilledFlag?: boolean }) => {
+      contracts = [
+        makeContract({
+          id: "C-1",
+          accepted: true,
+          fulfilled: game.fulfilledFlag ?? false,
+          terms: {
+            deadline: "2026-06-01T00:00:00Z",
+            payment: { onAccepted: 1000, onFulfilled: 19000 },
+            deliver: [{ tradeSymbol: "IRON_ORE", destinationSymbol: "X1-TEST-DEST", unitsRequired: game.required, unitsFulfilled: game.fulfilled }],
+          },
+        }),
+      ];
+      await pool.query(
+        `INSERT INTO contract (contract_id, trade_symbol, destination_waypoint, units_required, total_payment, status,
+                               expected_profit, cycle_hours, travel_distance, procurement_market, evaluated_at)
+         VALUES ('C-1', 'IRON_ORE', 'X1-TEST-DEST', $1, 20000, 'assigned', 5000, 1, 20, 'X1-TEST-MARKET', now())`,
+        [unitsRequired]
+      );
+    };
+    const seedTask = (phase: string, unitsDelivered: number) =>
+      pool.query(
+        `INSERT INTO ship_task (ship_symbol, task_kind, phase, contract_id, trade_symbol, market_waypoint,
+                                destination_waypoint, units_delivered, updated_at)
+         VALUES ('MINING-1', 'contract', $1, 'C-1', 'IRON_ORE', 'X1-TEST-MARKET', 'X1-TEST-DEST', $2, now())`,
+        [phase, unitsDelivered]
+      );
+    const contractRow = async () =>
+      (await pool.query<{ status: string; units_required: number }>("SELECT status, units_required FROM contract WHERE contract_id = 'C-1'")).rows[0];
+    const taskRow = async () =>
+      (await pool.query<{ contract_id: string | null; phase: string; failure_count: number }>("SELECT contract_id, phase, failure_count FROM ship_task")).rows[0];
+    const eventsOf = async (type: string) =>
+      (await pool.query<{ detail: Record<string, unknown> }>("SELECT detail FROM event_log WHERE type = $1", [type])).rows;
+    const arm = (g: ReturnType<typeof createTestApp>) => request(g).post(`${base}/arm`).set("Authorization", bearer()).send({});
+    const copyReads = () => agent.calls.filter((c) => c.url === "/copy/contracts").length;
+    const holdIron = (units: number) => {
+      ship.cargo.inventory = [{ symbol: "IRON_ORE", units }];
+      ship.cargo.units = units;
+    };
+
+    it("a fulfil the game refuses on a contract it fulfilled ends the task and marks the row fulfilled", async () => {
+      await seedRow(2, { required: 2, fulfilled: 2, fulfilledFlag: true });
+      await seedTask("CONTRACT_FULFILL", 2);
+      refuseContractCalls = true;
+      const gateway = app();
+      await arm(gateway);
+      await tick(gateway, 3);
+      expect((await contractRow()).status).toBe("fulfilled"); // main: assigned, the ship retries the fulfil
+      expect((await taskRow()).contract_id).toBeNull();
+      expect(await eventsOf("mining_tick_error")).toHaveLength(0);
+      expect(agent.calls.filter((c) => c.url === "/contracts/C-1/fulfill")).toHaveLength(1);
+      expect((await eventsOf("contract_reconciled")).map((e) => e.detail.reason)).toEqual(["fulfilled in the game"]);
+    }, 20_000);
+
+    it("a deliver the game refuses on a contract it shows fully delivered moves the task to CONTRACT_FULFILL", async () => {
+      await seedRow(4, { required: 4, fulfilled: 4 });
+      await seedTask("CONTRACT_DELIVER", 2);
+      holdIron(2);
+      refuseContractCalls = true;
+      const gateway = app();
+      await arm(gateway);
+      await tick(gateway, 1);
+      expect(await taskRow()).toMatchObject({ phase: "CONTRACT_FULFILL", failure_count: 0 });
+      expect((await contractRow()).status).toBe("assigned");
+      refuseContractCalls = false;
+      await tick(gateway, 1);
+      expect(agent.calls.filter((c) => c.url === "/contracts/C-1/fulfill")).toHaveLength(1);
+    }, 20_000);
+
+    it("a deliver the game refuses on a contract it shows partly delivered lowers what is owed, and the next deliver sends no more", async () => {
+      await seedRow(6, { required: 6, fulfilled: 4 }); // the task delivered 1; the operator delivered 3; 2 are left
+      await seedTask("CONTRACT_DELIVER", 1);
+      holdIron(5);
+      refuseContractCalls = true;
+      const gateway = app();
+      await arm(gateway);
+      await tick(gateway, 1);
+      expect(await contractRow()).toEqual({ status: "assigned", units_required: 3 }); // own 1 + the game's 2
+      expect((await taskRow()).failure_count).toBe(0);
+      refuseContractCalls = false;
+      await tick(gateway, 1);
+      const sent = fleet.calls.filter((c) => c.url === "/contracts/C-1/deliver").map((c) => (JSON.parse(c.body) as StubBody).units);
+      expect(sent.at(-1)).toBe(2); // main: 5, whatever the hold has
+    }, 20_000);
+
+    it("a refusal while the copy shows nothing new still counts as a failure", async () => {
+      await seedRow(4, { required: 4, fulfilled: 1 }); // the task's own unit, no more
+      await seedTask("CONTRACT_DELIVER", 1);
+      holdIron(2);
+      refuseContractCalls = true;
+      const gateway = app();
+      await arm(gateway);
+      await tick(gateway, 1);
+      expect((await taskRow()).failure_count).toBe(1);
+      expect(await contractRow()).toEqual({ status: "assigned", units_required: 4 });
+      expect(await eventsOf("mining_tick_error")).toHaveLength(1);
+    }, 20_000);
+
+    it("a copy read that fails still counts the original failure", async () => {
+      await seedRow(2, { required: 2, fulfilled: 2, fulfilledFlag: true });
+      await seedTask("CONTRACT_FULFILL", 2);
+      refuseContractCalls = true;
+      const gateway = app();
+      await arm(gateway);
+      const original = agent.server.listeners("request")[0] as (req: http.IncomingMessage, res: http.ServerResponse) => void;
+      agent.server.removeAllListeners("request");
+      agent.server.on("request", (req: http.IncomingMessage, res: http.ServerResponse) => {
+        if (req.url === "/copy/contracts" && req.method === "GET") {
+          req.resume();
+          respondJson(res, 500, { error: "down" });
+          return;
+        }
+        original(req, res);
+      });
+      await tick(gateway, 1);
+      expect((await taskRow()).failure_count).toBe(1);
+      expect((await contractRow()).status).toBe("assigned");
+      expect(await eventsOf("mining_tick_error")).toHaveLength(1);
+    }, 20_000);
+
+    it("a successful contract tick reads no copy", async () => {
+      await seedRow(2, { required: 2, fulfilled: 0 });
+      await seedTask("CONTRACT_DELIVER", 0);
+      holdIron(2);
+      const gateway = app();
+      await arm(gateway);
+      const before = copyReads();
+      await tick(gateway, 1);
+      expect(fleet.calls.filter((c) => c.url === "/contracts/C-1/deliver")).toHaveLength(1);
+      expect(copyReads()).toBe(before);
     }, 20_000);
   });
 });

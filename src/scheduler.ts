@@ -2,6 +2,8 @@ import type { Pool } from "pg";
 import type { AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
 import { discoverAndEvaluateContracts } from "./contractDiscovery";
+import { decideHandWork } from "./contractHandWork";
+import type { HandWork } from "./contractHandWork";
 import { ContractRepo } from "./contractRepo";
 import { DispatchLock } from "./dispatchLock";
 import { describeFailure, logFailure } from "./failureDetail";
@@ -380,6 +382,8 @@ export class FleetScheduler {
     try {
       result = await this.advance(task, ship);
     } catch (err) {
+      // A refusal the stored copy explains (meta#304) is applied, not counted.
+      if (await this.reconcileHandWork(task)) return;
       await this.handleTickFailure(task, err);
       return;
     }
@@ -642,6 +646,48 @@ export class FleetScheduler {
     } else if (outcome !== "repeat") {
       this.reportedNoTarget.delete(task.shipSymbol);
     }
+  }
+
+  /**
+   * A contract task whose deliver or fulfil the game refused may have been settled by hand (meta#304): `refreshFromGame`
+   * never touches an `assigned` row and discovery runs on idle ticks only, which a working ship never has. Called from
+   * the failure path only, so a healthy tick pays nothing. Reads agent-service's stored copy (no game call). True when
+   * the failure was explained and applied; a copy that cannot be read, or shows nothing new, is false and the failure
+   * counts as before.
+   */
+  private async reconcileHandWork(task: ShipTask): Promise<boolean> {
+    const { clients, contracts, events, clock, pool } = this.deps;
+    if (task.taskKind !== "contract" || task.contractId === null) return false;
+    if (task.phase !== "CONTRACT_DELIVER" && task.phase !== "CONTRACT_FULFILL") return false; // the only phases a hand delivery refuses
+    const contractId = task.contractId;
+    let outcome: HandWork | null;
+    try {
+      const [row, offered] = await Promise.all([contracts.get(contractId), clients.getContracts()]);
+      const game = offered.find((c) => c.id === contractId);
+      outcome = row === null || game === undefined ? null : decideHandWork(task, row, game);
+    } catch {
+      return false;
+    }
+    if (outcome === null || !this.isStillLive()) return false;
+
+    const applied = await withTransaction(pool, async (client) => {
+      const repo = new ContractRepo(client, clock);
+      const tasks = new ShipTaskRepo(client, clock);
+      switch (outcome.kind) {
+        case "fulfilled":
+          if (!(await repo.settleAssigned(contractId))) return false;
+          await tasks.save(idleTask(task));
+          return true;
+        case "delivered":
+          await tasks.save({ ...task, phase: "CONTRACT_FULFILL", failureCount: 0, unrelatedFailureCount: 0 });
+          return true;
+        case "partlyDelivered":
+          return repo.lowerOwedWhileAssigned(contractId, outcome.unitsRequired);
+      }
+    });
+    if (!applied) return false;
+    await events.append("contract_reconciled", { contractId, previousStatus: "assigned", by: "operator", reason: outcome.reason });
+    return true;
   }
 
   /**
