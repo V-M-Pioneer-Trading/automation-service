@@ -37,6 +37,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `scoring.ts` | The credits-per-hour arithmetic. Pure, no imports from the rest of `src` | nothing |
 | `routeCost.ts` | `fuelAwareRoute`: Dijkstra over waypoints with fuel constraints. Pure | nothing |
 | `contractDiscovery.ts` | See/evaluate/accept contracts, called inline by the scheduler before each assignment | planner, contractRepo |
+| `contractHandWork.ts` | `decideHandWork(task, row, game)`: pure, DB-free; from the stored contract copy, what a refused deliver/fulfil means (meta#304): settled, all delivered, partly delivered, or null. The scheduler's `reconcileHandWork` applies it | types from contractRepo, gameClients, shipTaskRepo |
 | `taskFsm.ts` | Shared FSM pieces: `TickResult`, `TaskContext`, travel/dock/refuel/wait resolution | gameClients, shipTaskRepo |
 | `miningTask.ts`, `contractTask.ts`, `scoutTask.ts` | Per kind: `start*Task` (how one begins), `advance*Task(ctx)` (one action per call), `*CargoAtStake(task)` (what it means by the shared columns). All three answer for the kind; none of them lives in the scheduler | taskFsm |
 | `observations.ts` | `ObservationRepo` + `calibrate()`: measured model with priors as fallback | knobs (types only) |
@@ -383,7 +384,7 @@ token → return; dispatch lock; manual ship (meta#191, read-only `get`) → in
 live mode drop a task it still holds, return; shadow mode → run shadow cycle (armed only), return; armed →
 `maybeReplan` (both a debounced request and the periodic interval are checked
 here; the request flag is cleared either way); if this ship was replanned →
-return; load/create task; idle → assign (armed only), return; paused and no pending wait (`hasPendingWait`) → return; `getShip`; `advance`; discard check; persist.
+return; load/create task; idle → assign (armed only), return; paused and no pending wait (`hasPendingWait`) → return; `getShip`; `advance` (a throw: `reconcileHandWork` for a contract task at DELIVER/FULFILL, else `handleTickFailure`); discard check; persist.
 
 Replan debounce: `lastReplanAt` gates requests (`replan.debounceSeconds`), the
 periodic fallback is measured from `lastReplanAt ?? startedAt` so a fresh arm
