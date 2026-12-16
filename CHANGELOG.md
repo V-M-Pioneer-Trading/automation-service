@@ -6,6 +6,10 @@ file is the provenance — which `meta` issue introduced each piece, and which
 decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+## A contract settled by hand under a running task (meta#304)
+
+A contract delivered or fulfilled by hand while its task was `assigned` was never refreshed (`refreshFromGame` skips `assigned` rows, discovery runs on idle ticks only), so the ship retried CONTRACT_DELIVER / CONTRACT_FULFILL until `consecutive_failures` paged. Now a refused deliver or fulfil reads agent-service's stored contract copy (failure path only, no game call) and ends or corrects the task: game fulfilled → row and task closed; all delivered → task goes to fulfil; partly delivered → owed units lowered. Event `contract_reconciled`, no new type, knob, endpoint or migration. Rejected: extending `refreshFromGame` to `assigned` rows (wrong place, would count the task's own units twice) and reading the copy on every contract tick.
+
 
 ## Signed-out visitors can look (meta#199)
 

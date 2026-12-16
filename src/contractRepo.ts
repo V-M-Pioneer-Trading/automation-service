@@ -100,6 +100,24 @@ export class ContractRepo {
   }
 
   /**
+   * The game fulfilled an `assigned` contract by hand (meta#304). Guarded on `assigned`: false when the row moved
+   * on, so the caller writes nothing else.
+   */
+  async settleAssigned(contractId: string): Promise<boolean> {
+    const { rowCount } = await this.pool.query(`UPDATE contract SET status = 'fulfilled' WHERE contract_id = $1 AND status = 'assigned'`, [contractId]);
+    return rowCount === 1;
+  }
+
+  /** Lowers what an `assigned` contract owes after a hand delivery (meta#304); never raises it. False when nothing changed. */
+  async lowerOwedWhileAssigned(contractId: string, unitsRequired: number): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      `UPDATE contract SET units_required = $2 WHERE contract_id = $1 AND status = 'assigned' AND units_required > $2`,
+      [contractId, unitsRequired]
+    );
+    return rowCount === 1;
+  }
+
+  /**
    * Refreshes what is owed on known `accepted` contracts from the game's own
    * count (meta#279): the operator can deliver or fulfil by hand, which this
    * service never sees otherwise. A plain function over a contract list, so a
