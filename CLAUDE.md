@@ -213,7 +213,7 @@ for callers who look there first.
   gateway's by the game), `denied` (the game's own `403` relayed unchanged:
   the ship is not ours), `malformed` (our request was wrong) or `rejected`
   (the game refused the action). `handleTickFailure`
-  is the only consumer that branches. `UpstreamCallError.status` is read in three places that must tell "absent" from "failed" (`copyReconcile.ts`, `copyDifferences.ts`, and the copy reads (`getShips`, `getAgent`, `getContracts`, `getCopyStatus`), which turn the copy's 503 into `CopyNotFilledError` through `copyRead`, for Evaluate and the contracts routes); `requestLine` is a rendered string for public
+  is the only consumer that branches. `UpstreamCallError.status` is read in three places that must tell "absent" from "failed" (`copyReconcile.ts`, `copyDifferences.ts`, and the copy reads (`getShip`, `getShips`, `getAgent`, `getContracts`, `getCopyStatus`), which turn the copy's 503 into `CopyNotFilledError` through `copyRead`, for Evaluate, the pin route (meta#320) and the contracts routes); `requestLine` is a rendered string for public
   event detail (#45), which nothing may parse or branch on. `server.ts`'s error handler used to re-serve one, which
   was both unreachable (no route calls an upstream service) and misleading,
   since it implied an operator's `401` might be the fleet's own expired token.
