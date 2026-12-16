@@ -46,6 +46,8 @@ export interface ShipSnapshot {
   cargo: { units: number; capacity: number; inventory: { symbol: string; units: number }[] };
   /** Present on a real SpaceTraders ship; absent in older stubs, hence optional. */
   engine?: { speed?: number };
+  /** Absent or null when the copy does not carry mounts: unknown, which `cannotDo` reads as capable. `[]` is a ship with none. */
+  mounts?: { symbol: string }[] | null;
 }
 
 export interface SurveyData {
@@ -424,7 +426,7 @@ export function createGameClients(config: {
   return {
     getShip: async (shipSymbol: string) => {
       try {
-        return await callJson<ShipSnapshot>(`${config.agentServiceUrl}/copy/ships/${shipSymbol}`);
+        return await copyRead(callJson<ShipSnapshot>(`${config.agentServiceUrl}/copy/ships/${shipSymbol}`));
       } catch (err) {
         // So an event can name the ship that was actually asked about, not
         // whichever ship the scheduler is configured for.

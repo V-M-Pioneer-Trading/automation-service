@@ -4,7 +4,9 @@ import type { GameClients } from "./gameClients";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import type { EvaluationCurrent, EvaluationOption, Planner } from "./planner";
 import { contextOf } from "./planner";
+import { cannotDo } from "./shipCapability";
 import type { ShipTask, ShipTaskRepo, TaskKind } from "./shipTaskRepo";
+import type { ShipSnapshot } from "./gameClients";
 
 /**
  * Evaluate (meta#192): for the ships an operator names, what each kind of work
@@ -26,6 +28,20 @@ export const MAX_EVALUATED_SHIPS = 100;
 
 export type EvaluationStatus = "evaluated" | "manual" | "unknown-ship" | "system-not-charted";
 
+/** A kind of work the stored ship cannot do (meta#320), and why, in the words the pin refusal uses. */
+export interface UnableKind {
+  kind: TaskKind;
+  reason: string;
+}
+
+const KINDS: TaskKind[] = ["mining", "contract", "scout"];
+
+const unableOf = (ship: ShipSnapshot): UnableKind[] =>
+  KINDS.flatMap((kind) => {
+    const reason = cannotDo(ship, kind);
+    return reason === null ? [] : [{ kind, reason }];
+  });
+
 export interface ShipEvaluation {
   shipSymbol: string;
   /** "evaluated"; "manual" (the operator flies it, no options); "unknown-ship" (not in the stored copy); "system-not-charted" (its system's waypoints are not stored, no options). */
@@ -35,6 +51,8 @@ export interface ShipEvaluation {
   current: EvaluationCurrent | null;
   /** One per kind of work with something worthwhile, best first, at most three. */
   options: EvaluationOption[];
+  /** The kinds the stored ship cannot do, with the reason; their options are left out. Empty for a ship that can do all and for an unknown ship; set for every ship in the copy, whatever the status. */
+  unable: UnableKind[];
 }
 
 export interface EvaluationDeps {
@@ -54,13 +72,17 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[]): Pr
   const taskOf = new Map<string, ShipTask>(rows.map((t) => [t.shipSymbol, t]));
   const charted = new Set(systems.filter((s) => s.charted).map((s) => s.symbol));
 
-  const answer = (shipSymbol: string, status: EvaluationStatus): ShipEvaluation => ({
-    shipSymbol,
-    status,
-    pinnedKind: taskOf.get(shipSymbol)?.pinnedKind ?? null,
-    current: null,
-    options: [],
-  });
+  const answer = (shipSymbol: string, status: EvaluationStatus): ShipEvaluation => {
+    const ship = ships.get(shipSymbol);
+    return {
+      shipSymbol,
+      status,
+      pinnedKind: taskOf.get(shipSymbol)?.pinnedKind ?? null,
+      current: null,
+      options: [],
+      unable: ship === undefined ? [] : unableOf(ship),
+    };
+  };
 
   // Which ships can be evaluated at all, before anything is read that only they need.
   const known = symbols.filter((s) => ships.has(s) && taskOf.get(s)?.manual !== true);
@@ -97,8 +119,9 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[]): Pr
     }
     // The contract the task works, by id and whatever its status: a working contract is `assigned`, which `listAccepted` leaves out.
     const taskContract = task?.taskKind === "contract" && task.contractId !== null ? await contracts.get(task.contractId) : null;
-    const { current, options } = planner.evaluateShip({ ship, task, taskContract, context, accepted, marketIntel: intel, now });
-    out.push({ shipSymbol: symbol, status: "evaluated", pinnedKind: task?.pinnedKind ?? null, current, options });
+    const unable = unableOf(ship);
+    const { current, options } = planner.evaluateShip({ ship, task, taskContract, context, accepted, marketIntel: intel, now, unable: unable.map((u) => u.kind) });
+    out.push({ shipSymbol: symbol, status: "evaluated", pinnedKind: task?.pinnedKind ?? null, current, options, unable });
   }
   return out;
 }

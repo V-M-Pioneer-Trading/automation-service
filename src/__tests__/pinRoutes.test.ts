@@ -8,7 +8,7 @@ import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { startStub, type Stub } from "../testSupport/stubServers";
 
-// meta#192: pin a ship to a kind of work. The routes store the pin and make no upstream call at all.
+// meta#192: pin a ship to a kind of work. A pin reads the stored ship once (meta#320, capability check: pinCapability.test.ts); unpin and bad input read nothing.
 describe("pin and unpin routes", () => {
   let pool: Pool;
   let upstream: Stub;
@@ -23,8 +23,23 @@ describe("pin and unpin routes", () => {
   });
   beforeEach(async () => {
     await resetDatabase(pool);
-    // One stub stands in for all three upstreams and records every call: pin and unpin must leave it empty.
-    upstream = await startStub(() => ({ status: 500, body: { error: { message: "no upstream call expected" } } }));
+    // One stub stands in for all three upstreams and records every call. It holds the two ships these tests pin, with no mounts listed (unknown, so capable); any other call is an error.
+    upstream = await startStub((req) => {
+      const ship = /^\/copy\/ships\/(MINING-1|OTHER-7)$/.exec(req.url)?.[1];
+      if (ship !== undefined) {
+        return {
+          status: 200,
+          body: {
+            symbol: ship,
+            nav: { systemSymbol: "X1", waypointSymbol: "X1-HOME", status: "DOCKED", route: { arrival: "2026-01-01T00:00:00Z" } },
+            cooldown: { expiration: null },
+            fuel: { current: 100, capacity: 100 },
+            cargo: { units: 0, capacity: 40, inventory: [] },
+          },
+        };
+      }
+      return { status: 500, body: { error: { message: "no other upstream call expected" } } };
+    });
     apps = [];
   });
   afterEach(async () => {
@@ -184,7 +199,7 @@ describe("pin and unpin routes", () => {
     expect(await storedPin("MINING-1")).toBeUndefined();
   });
 
-  it("makes no upstream call, whatever it does", async () => {
+  it("makes one stored-copy read per pin that gets past validation, and no other call, whatever it does", async () => {
     const a = app();
     await pin(a, "MINING-1", { kind: "mining" });
     await pin(a, "MINING-1", { kind: "scout" });
@@ -192,7 +207,9 @@ describe("pin and unpin routes", () => {
     await unpin(a, "MINING-1");
     await unpin(a, "MISSING-1");
     await request(a).get(`${base}/ships`);
-    expect(upstream.calls).toEqual([]);
+    await pin(a, "MINING-1", { kind: "trade" });
+    await pin(a, "bad_symbol", { kind: "mining" });
+    expect(upstream.calls.map((c) => `${c.method} ${c.url}`)).toEqual(["GET /copy/ships/MINING-1", "GET /copy/ships/MINING-1", "GET /copy/ships/OTHER-7"]);
   });
 
   it("writes only fixed fields into the event detail, never the caller's text", async () => {

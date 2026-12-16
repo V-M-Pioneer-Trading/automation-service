@@ -5,9 +5,12 @@ import { SCOPE_FLEET_CONTROL } from "../auth";
 import { InvalidTransitionError, type AutopilotMode, type AutopilotStatus } from "../autopilotState";
 import { ContractDecisionError, type ContractDecision, type HandAcceptAnswer } from "../contractDecisions";
 import { EventLog, MAX_EVENT_PAGE, type EventLogEntry } from "../eventLog";
+import { CopyNotFilledError, UpstreamCallError } from "../gameClients";
+import { logFailure } from "../failureDetail";
 import { handControlVerdict } from "../handControl";
 import { dropManualTask } from "../manualTaskDrop";
 import { pauseStateOf, type PauseState } from "../pauseState";
+import { cannotDo } from "../shipCapability";
 import { ShipTaskRepo, type ShipTask as ShipTaskRow, type TaskKind } from "../shipTaskRepo";
 import { withTransaction } from "../transaction";
 import { autopilotOf, clampLimit, HttpError, type AutopilotDeps, type ErrorBody } from "./support";
@@ -191,17 +194,39 @@ export class AutopilotController extends Controller {
    * assignment on, the planner gives the ship that kind or nothing, and never another. The pin is stored and survives a
    * restart, a replan, a pause and manual control (it applies again after back to autopilot). It preempts nothing: a task
    * under way finishes. Pinning a pinned ship replaces the pin; pinning to the same kind changes nothing and logs nothing.
-   * Operator only, like take. Makes no call to any upstream service.
+   * Operator only, like take. Refused with 409 when the stored ship cannot do the kind (meta#320: a probe cannot mine, a ship
+   * with no cargo hold cannot do contracts; scouting is never refused); the reason is the message. The check reads
+   * agent-service's stored copy of the ship, once, before anything is written, and never calls the game. A ship the copy
+   * does not hold is a 404, a copy not filled yet a 503, a copy read that failed a 502. Every pin call is checked, including
+   * a repeat of the same kind.
    */
   @Extension("x-auth", SCOPE_FLEET_CONTROL)
   @Post("ships/{shipSymbol}/pin")
   @Response<ErrorBody>(400, "shipSymbol is not a ship symbol; kind must be mining, contract or scout")
   @Response<ErrorBody>(403, "only an operator may pin or release a ship")
+  @Response<ErrorBody>(404, "the ship is not in the stored copy")
+  @Response<ErrorBody>(409, "the ship cannot do that kind of work; the message says why")
+  @Response<ErrorBody>(502, "the stored copy did not answer")
+  @Response<ErrorBody>(503, "the stored copy does not exist yet")
   public async pinShip(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskAnswer> {
     this.requireOperator(req, shipSymbol);
     const kind: unknown = (req.body as { kind?: unknown } | undefined)?.kind;
     if (!isPinnableKind(kind)) {
       throw new HttpError(400, "kind must be mining, contract or scout");
+    }
+    const { readShip } = autopilotOf(req);
+    // Never null here: the route is not registered without a scheduler (server.ts). Read before the transaction: no HTTP under the row lock.
+    if (readShip === null) throw new HttpError(503, "the stored copy is not read by this service");
+    try {
+      const reason = cannotDo(await readShip(shipSymbol), kind);
+      if (reason !== null) throw new HttpError(409, reason);
+    } catch (err) {
+      if (!(err instanceof UpstreamCallError)) throw err;
+      logFailure("pin_ship_read_error", err);
+      // `getShip` classifies the copy's own 503 (not filled once yet); a 404 is the copy not holding this ship.
+      if (err instanceof CopyNotFilledError) throw new HttpError(503, "the stored copy does not exist yet; try again shortly");
+      if (err.status === 404) throw new HttpError(404, "ship is not in the stored copy");
+      throw new HttpError(502, "the stored copy did not answer");
     }
     return await this.changePin(req, shipSymbol, kind);
   }
