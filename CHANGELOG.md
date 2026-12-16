@@ -7,6 +7,14 @@ decisions were later reversed.
 
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+## Shadow mode logs a change, not every tick (meta#305)
+
+Armed shadow mode appended one `planner_shadow_assignment` event per 5 s tick, 720 identical rows an hour per ship, pushing older events out of the Autopilot Log's 200 newest rows. It now appends only when the decision changes. The decision key is the kind plus its target: mine by `asteroidWaypoint`, contract by `contractId`, scout by `scoutWaypoint`, none by itself. Scores, detail, pin and the none-reason changing do not re-log.
+
+- The baseline is in memory only, and resets on arm, mode switch, pause and stop. A restart therefore logs one extra row; nothing is stored for it.
+- A failed append leaves the baseline unset, so the next tick retries.
+- No new game call, database read, knob, endpoint or migration.
+
 ## A contract is scored from each ship's own position (meta#321)
 
 Contracts were scored from the route of the ship that discovered them, frozen at discovery, and that score served every ship, so a ship elsewhere got the discoverer's estimate. `Planner.contractScoreOf(record, ship, context)` now flies the ship's own route (ship, procurement market, delivery point; both legs on `fuel.capacity`, as `evaluateContract` does) over the routes already loaded: profit is the frozen profit minus the fuel price of the distance difference, and the cycle hours come from the ship's distance. `scoreContracts`, `evaluateShip` and the hand-accepted ordering all use it; `planner_assignment` records `contractTravelDistance` and `contractExpectedProfit`. No game call, no migration, no openapi change. A ship with no route to the contract skips it, with no fallback fetch. Rows recorded before `travel_distance` (0) keep the frozen score. The reserve floor is still judged on the stored row, so the planner and the Contracts read agree. Which ship takes a contract when several could stays with meta#198.

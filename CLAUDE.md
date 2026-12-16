@@ -380,7 +380,7 @@ for callers who look there first.
 
 `tick()` in `scheduler.ts`, in order: status not armed/paused → return; no
 token → return; dispatch lock; manual ship (meta#191, read-only `get`) → in
-live mode drop a task it still holds, return; shadow mode → run shadow cycle (armed only), return; armed →
+live mode drop a task it still holds, return; shadow mode → run shadow cycle (armed only; logs `planner_shadow_assignment` only when kind or target changes, baseline in memory, reset on arm, switch, pause and stop; replay sees one row per change), return; armed →
 `maybeReplan` (both a debounced request and the periodic interval are checked
 here; the request flag is cleared either way); if this ship was replanned →
 return; load/create task; idle → assign (armed only), return; paused and no pending wait (`hasPendingWait`) → return; `getShip`; `advance` (a throw: `reconcileHandWork` for a contract task at DELIVER/FULFILL, else `handleTickFailure`); discard check; persist.

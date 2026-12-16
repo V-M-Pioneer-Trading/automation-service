@@ -523,11 +523,11 @@ interrupt.
 
 ## Shadow mode
 
-Arming with `mode: "shadow"` runs the full scoring cycle on the live schedule
-and logs every would-be decision as `planner_shadow_assignment`, but never
-writes task state and never dispatches a ship action. Nothing is ever assigned,
-so the same cycle recomputes every tick: a continuous preview of what live mode
-would do.
+Arming with `mode: "shadow"` runs the full scoring cycle every tick and logs a
+would-be decision as `planner_shadow_assignment` when it changes (kind or
+target), never on a repeat; the first tick after an arm, switch, pause or
+restart logs one. Replay sees one shadow row per change, not one per tick. It
+never writes task state and never dispatches a ship action (meta#305).
 
 Switching between shadow and live always requires an explicit re-arm, so nobody
 drifts from dry run into live dispatch by accident.
