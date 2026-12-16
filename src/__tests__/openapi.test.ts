@@ -134,6 +134,8 @@ describe("openapi.json error answers", () => {
         "POST /api/automation/v1/autopilot/ships/:shipSymbol/autopilot 404",
         "POST /api/automation/v1/autopilot/ships/:shipSymbol/pin 400",
         "POST /api/automation/v1/autopilot/ships/:shipSymbol/pin 403",
+        "POST /api/automation/v1/autopilot/ships/:shipSymbol/pin 404",
+        "POST /api/automation/v1/autopilot/ships/:shipSymbol/pin 409",
         "POST /api/automation/v1/autopilot/ships/:shipSymbol/unpin 400",
         "POST /api/automation/v1/autopilot/ships/:shipSymbol/unpin 403",
         "POST /api/automation/v1/autopilot/ships/:shipSymbol/unpin 404",

@@ -261,7 +261,8 @@ export class Planner {
    * What a ship could do now and what it is doing, from the same scoring `assignTarget` decides by (meta#192): one
    * option per kind that has viable work, best first (at most three), none for a kind with nothing worthwhile. Pure
    * over what the caller already read: it calls no client and writes nothing. A pin does not filter the options: the
-   * operator sees what each kind is worth, and what the pin gives up.
+   * operator sees what each kind is worth, and what the pin gives up. A kind in `unable` (the ship cannot do it) is
+   * dropped before the best is picked.
    */
   evaluateShip(params: {
     ship: ShipSnapshot;
@@ -272,19 +273,22 @@ export class Planner {
     accepted: ContractRecord[];
     marketIntel: MarketIntel[];
     now: Date;
+    /** Kinds the ship cannot do (meta#320): left out of the options before the best is picked, so the percentages measure what is left. */
+    unable?: TaskKind[];
   }): { current: EvaluationCurrent | null; options: EvaluationOption[] } {
-    const { ship, task, taskContract, context, accepted, marketIntel, now } = params;
+    const { ship, task, taskContract, context, accepted, marketIntel, now, unable = [] } = params;
     const scored = this.scoreKinds(ship, now, context, accepted, marketIntel);
 
-    const found: { kind: TaskKind; target: string; score: number; forced: boolean }[] = [];
-    if (scored.mining.chosen !== null) found.push({ kind: "mining", target: scored.mining.chosen.waypoint, score: scored.mining.chosen.score, forced: false });
+    const all: { kind: TaskKind; target: string; score: number; forced: boolean }[] = [];
+    if (scored.mining.chosen !== null) all.push({ kind: "mining", target: scored.mining.chosen.waypoint, score: scored.mining.chosen.score, forced: false });
     if (scored.contract !== null) {
-      found.push({ kind: "contract", target: scored.contract.record.contractId, score: scored.contract.score, forced: scored.contract.operatorAccepted });
+      all.push({ kind: "contract", target: scored.contract.record.contractId, score: scored.contract.score, forced: scored.contract.operatorAccepted });
     }
-    if (scored.scout !== null) found.push({ kind: "scout", target: scored.scout.waypoint, score: scored.scout.score, forced: false });
+    if (scored.scout !== null) all.push({ kind: "scout", target: scored.scout.waypoint, score: scored.scout.score, forced: false });
     // A hand-accepted contract (meta#193) is what `assignTarget` takes whatever its score, so it comes first, at 0%, with
     // its real (possibly non-positive) credits per hour. The others are measured against the best positive score, so
     // no percentage is negative and none divides by zero.
+    const found = all.filter((o) => !unable.includes(o.kind));
     found.sort((a, b) => Number(b.forced) - Number(a.forced) || b.score - a.score);
     const best = Math.max(0, ...found.map((o) => o.score));
     const options = found.map((o) => ({

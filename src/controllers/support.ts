@@ -13,6 +13,7 @@ import type { Clock } from "../clock";
 import type { ContractDecision, HandAcceptAnswer } from "../contractDecisions";
 import type { ShipEvaluation } from "../evaluation";
 import type { EventLog } from "../eventLog";
+import type { ShipSnapshot } from "../gameClients";
 import type { KnobRepo } from "../knobs";
 import type { MetricsRepo } from "../metrics";
 import type { ObservationRepo } from "../observations";
@@ -50,6 +51,8 @@ export interface AutopilotDeps {
   clock: Clock;
   /** Take awaits `settled()` (meta#191). Null without mining config; the ship routes are then not registered. */
   scheduler: FleetScheduler | null;
+  /** One ship of the stored copy (meta#320): what a pin checks the kind against. Null without mining config, like `scheduler`. */
+  readShip: ((shipSymbol: string) => Promise<ShipSnapshot>) | null;
   /** The Contracts read and the hand accept (meta#193). Null without mining config; the two routes are then not registered. */
   contractDecisions: { list: () => Promise<ContractDecision[]>; accept: (contractId: string, actor: string | null) => Promise<HandAcceptAnswer> } | null;
 }

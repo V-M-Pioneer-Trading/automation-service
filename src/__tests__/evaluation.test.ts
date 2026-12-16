@@ -73,6 +73,8 @@ describe("planner evaluation (meta#192)", () => {
     // One stub answers the three upstreams and records every call, so a test can assert exactly which were made.
     upstream = await startStub((req: Recorded) => {
       if (req.url === "/copy/ships") return copyStatus === 200 ? { status: 200, body: copyShips } : { status: copyStatus, body: "no copy yet" };
+      const one = /^\/copy\/ships\/(.+)$/.exec(req.url)?.[1];
+      if (one !== undefined) return { status: 200, body: copyShips.find((s) => (s as { symbol: string }).symbol === one) };
       if (req.url === "/copy/agent") return { status: 200, body: { credits: 1_000_000 } };
       if (req.url === "/systems") return navStatus !== 200 ? { status: navStatus, body: "x" } : { status: 200, body: { data: systems, total: systems.length } };
       if (req.url === "/systems/X1/waypoints") {
@@ -166,11 +168,12 @@ describe("planner evaluation (meta#192)", () => {
     expect(calls().sort()).toEqual(["GET /copy/agent", "GET /copy/ships", "GET /systems", "GET /systems/X1/waypoints"]);
   });
 
-  it("pin and unpin cost no call, and a later evaluation still costs only the four", async () => {
+  it("a pin costs one stored-ship read and an unpin none, and a later evaluation still costs only the four", async () => {
     const a = app();
     await request(a).post("/api/automation/v1/autopilot/ships/SHIP-1/pin").set("Authorization", bearer()).send({ kind: "mining" });
     await request(a).post("/api/automation/v1/autopilot/ships/SHIP-1/unpin").set("Authorization", bearer()).send({});
-    expect(calls()).toEqual([]);
+    expect(calls()).toEqual(["GET /copy/ships/SHIP-1"]);
+    upstream.calls.length = 0;
     await evaluate(a, "SHIP-1");
     expect(calls()).toHaveLength(4);
   });
@@ -204,10 +207,48 @@ describe("planner evaluation (meta#192)", () => {
     await repo.takeManualControl("SHIP-1");
     const res = await evaluate(app(), "SHIP-1,NOPE-1");
     expect(evaluationsOf(res)).toEqual([
-      { shipSymbol: "SHIP-1", status: "manual", pinnedKind: null, current: null, options: [] },
-      { shipSymbol: "NOPE-1", status: "unknown-ship", pinnedKind: null, current: null, options: [] },
+      { shipSymbol: "SHIP-1", status: "manual", pinnedKind: null, current: null, options: [], unable: [] },
+      { shipSymbol: "NOPE-1", status: "unknown-ship", pinnedKind: null, current: null, options: [], unable: [] },
     ]);
     expect(calls().sort()).toEqual(["GET /copy/ships", "GET /systems"]);
+  });
+
+  describe("a ship that cannot do a kind (meta#320)", () => {
+    const PROBE = { mounts: [], cargo: { units: 0, capacity: 0, inventory: [] } };
+    const MINER = { mounts: [{ symbol: "MOUNT_MINING_LASER_II" }, { symbol: "MOUNT_SURVEYOR_I" }] };
+
+    it("a probe lists only scout, with mining and contract as unable, and no kind it cannot do in the options", async () => {
+      await new ContractRepo(pool, clock).record(contract());
+      copyShips = [{ ...copyShip("PROBE-1"), ...PROBE }, { ...copyShip("SHIP-1"), ...MINER }];
+      const [probe, miner] = evaluationsOf(await evaluate(app(), "PROBE-1,SHIP-1"));
+      expect(probe.options.map((o) => o.kind)).toEqual(["scout"]);
+      expect(probe.options[0].differencePercent).toBe(0); // measured against what is left, not the dropped mining
+      expect((probe as Evaluation & { unable: unknown[] }).unable).toEqual([
+        { kind: "mining", reason: "cannot mine: no mining mount" },
+        { kind: "contract", reason: "cannot do contracts: no cargo hold" },
+      ]);
+      expect(miner.options.map((o) => o.kind).sort()).toEqual(["contract", "mining", "scout"]);
+      expect((miner as Evaluation & { unable: unknown[] }).unable).toEqual([]);
+    });
+
+    it("unable is computed for a manual ship, and a pinned probe shows its pin beside the reason", async () => {
+      copyShips = [{ ...copyShip("PROBE-1"), ...PROBE }];
+      const repo = new ShipTaskRepo(pool, clock);
+      await repo.takeManualControl("PROBE-1");
+      await repo.setPin("PROBE-1", "mining");
+      expect(evaluationsOf(await evaluate(app(), "PROBE-1"))[0]).toMatchObject({
+        status: "manual",
+        pinnedKind: "mining",
+        options: [],
+        unable: [{ kind: "mining", reason: "cannot mine: no mining mount" }, { kind: "contract", reason: "cannot do contracts: no cargo hold" }],
+      });
+    });
+
+    it("unable is computed for a ship in an uncharted system too", async () => {
+      copyShips = [{ ...copyShip("FAR-1", "X9", "X9-HOME"), ...PROBE }];
+      systems = [{ symbol: "X9", charted: false, connections: [] }];
+      expect(evaluationsOf(await evaluate(app(), "FAR-1"))[0]).toMatchObject({ status: "system-not-charted", options: [], unable: [expect.anything(), expect.anything()] });
+    });
   });
 
   it("a manual ship that is pinned still shows its pin", async () => {
@@ -267,7 +308,7 @@ describe("planner evaluation (meta#192)", () => {
     const res = await evaluate(app(), "SHIP-1");
     const text = JSON.stringify(res.body);
     for (const leak of ["credits\"", "knobs", "candidates", "\"x\"", "\"y\"", "1000000", "model", "currentCredits"]) expect(text).not.toContain(leak);
-    expect(Object.keys(evaluationsOf(res)[0]).sort()).toEqual(["current", "options", "pinnedKind", "shipSymbol", "status"]);
+    expect(Object.keys(evaluationsOf(res)[0]).sort()).toEqual(["current", "options", "pinnedKind", "shipSymbol", "status", "unable"]);
   });
 
   describe("input", () => {

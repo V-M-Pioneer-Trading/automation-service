@@ -283,6 +283,23 @@
         "type": "object",
         "additionalProperties": true
       },
+      "UnableKind": {
+        "description": "A kind of work the stored ship cannot do (meta#320), and why, in the words the pin refusal uses.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/TaskKind"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
       "ShipEvaluation": {
         "properties": {
           "shipSymbol": {
@@ -315,6 +332,13 @@
             },
             "type": "array",
             "description": "One per kind of work with something worthwhile, best first, at most three."
+          },
+          "unable": {
+            "items": {
+              "$ref": "#/components/schemas/UnableKind"
+            },
+            "type": "array",
+            "description": "The kinds the stored ship cannot do, with the reason; their options are left out. Empty for a ship that can do all and for an unknown ship; set for every ship in the copy, whatever the status."
           }
         },
         "required": [
@@ -322,7 +346,8 @@
           "status",
           "pinnedKind",
           "current",
-          "options"
+          "options",
+          "unable"
         ],
         "type": "object",
         "additionalProperties": true
@@ -2037,9 +2062,49 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "the ship is not in the stored copy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the ship cannot do that kind of work; the message says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "the stored copy did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the stored copy does not exist yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
-        "description": "Pins a ship to one kind of work (meta#192). The body is `{ \"kind\": \"mining\" | \"contract\" | \"scout\" }`. From the next\nassignment on, the planner gives the ship that kind or nothing, and never another. The pin is stored and survives a\nrestart, a replan, a pause and manual control (it applies again after back to autopilot). It preempts nothing: a task\nunder way finishes. Pinning a pinned ship replaces the pin; pinning to the same kind changes nothing and logs nothing.\nOperator only, like take. Makes no call to any upstream service.",
+        "description": "Pins a ship to one kind of work (meta#192). The body is `{ \"kind\": \"mining\" | \"contract\" | \"scout\" }`. From the next\nassignment on, the planner gives the ship that kind or nothing, and never another. The pin is stored and survives a\nrestart, a replan, a pause and manual control (it applies again after back to autopilot). It preempts nothing: a task\nunder way finishes. Pinning a pinned ship replaces the pin; pinning to the same kind changes nothing and logs nothing.\nOperator only, like take. Refused with 409 when the stored ship cannot do the kind (meta#320: a probe cannot mine, a ship\nwith no cargo hold cannot do contracts; scouting is never refused); the reason is the message. The check reads\nagent-service's stored copy of the ship, once, before anything is written, and never calls the game. A ship the copy\ndoes not hold is a 404, a copy not filled yet a 503, a copy read that failed a 502. Every pin call is checked, including\na repeat of the same kind.",
         "tags": [
           "autopilot"
         ],

@@ -5,6 +5,7 @@ import { bearer, machineBearer } from "../testSupport/authTokens";
 import { createPool, migrate } from "../db";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
+import { startStub } from "../testSupport/stubServers";
 
 // Every 4xx answer a controller gives itself (meta#168), pinned by status and exact body.
 // The envelope is what a caller parses; the wording is what an operator reads.
@@ -59,6 +60,33 @@ describe("controller error answers", () => {
     const res = await request(app()).get(`${base}/autopilot/ships/NOPE-1`);
     expect(res.status).toBe(404);
     expect(res.body).toEqual({ error: { message: "no task for this ship yet" } });
+  });
+
+  // meta#320: the pin answers from one stored-copy read; the stub holds a probe and nothing else.
+  const pinWith = async (shipSymbol: string) => {
+    const copy = await startStub((req) =>
+      req.url === "/copy/ships/PROBE-1"
+        ? { status: 200, body: { symbol: "PROBE-1", nav: { systemSymbol: "X1", waypointSymbol: "X1-HOME", status: "DOCKED", route: { arrival: "2026-01-01T00:00:00Z" } }, cooldown: { expiration: null }, fuel: { current: 0, capacity: 0 }, cargo: { units: 0, capacity: 0, inventory: [] }, mounts: [] } }
+        : { status: 404, body: { error: { message: "no ship" } } }
+    );
+    try {
+      const a = createTestApp(pool, undefined, { agentServiceUrl: copy.url, fleetServiceUrl: copy.url, navigationServiceUrl: copy.url, miningShipSymbol: "MINING-1", schedulerIntervalMs: 100_000, replanIntervalMs: 300_000 });
+      return await request(a).post(`${base}/autopilot/ships/${shipSymbol}/pin`).set("Authorization", bearer()).send({ kind: "mining" });
+    } finally {
+      await copy.close();
+    }
+  };
+
+  it("POST /autopilot/ships/:ship/pin answers 409 with the reason alone for a kind the ship cannot do", async () => {
+    const res = await pinWith("PROBE-1");
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: { message: "cannot mine: no mining mount" } });
+  });
+
+  it("POST /autopilot/ships/:ship/pin answers 404 for a ship the stored copy does not hold", async () => {
+    const res = await pinWith("GONE-1");
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: { message: "ship is not in the stored copy" } });
   });
 
   it("GET /planner/knobs answers 400 for an unknown class", async () => {
