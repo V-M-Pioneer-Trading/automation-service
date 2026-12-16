@@ -951,9 +951,12 @@ Everything the implementation deliberately doesn't do yet, in one place.
   against a slow webhook queue behind each other's retry budget. A delivery
   that fails every attempt is retried on later ticks, up to a bounded total,
   and then given up on.
-- **A contract's expected profit stays frozen** at discovery, because it
-  depends on market prices the decision has not re-read. Its cycle *time* is
-  re-derived under the current model, so the half that can be kept honest is.
+- **A contract's expected profit is the discoverer's, adjusted per ship**
+  (meta#321). The goods' price part stays frozen at discovery, because it
+  depends on market prices the decision has not re-read; the fuel part and the
+  cycle *time* are re-derived from each ship's own position under the current
+  model, from routes already stored (no game call). A contract with no route
+  from a ship is skipped for that ship.
 - **`market_stale`'s "in active use" window** is a fixed 24h lookback, not a knob.
 - **Scout and contract overhead is assumed, not measured.** Both are charged
   `cycle.transactOverheadHoursPrior` rather than mining's measured residual,

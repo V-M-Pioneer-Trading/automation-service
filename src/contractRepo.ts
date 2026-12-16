@@ -11,11 +11,11 @@ export interface ContractRecord {
   unitsRequired: number;
   totalPayment: number;
   status: ContractStatus;
-  /** The deterministic evaluation's expected profit (payment - procurement - travel), fixed at evaluation time. */
+  /** The deterministic evaluation's expected profit (payment - procurement - travel), fixed at evaluation time from the discovering ship's position: the baseline the planner adjusts per ship (meta#321). */
   expectedProfit: number;
   /** The evaluation's estimated hours to complete one full cycle — feeds the planner's score alongside mining. */
   cycleHours: number;
-  /** Route distance frozen at evaluation, so cycle time can be re-derived under the current model. */
+  /** The discovering ship's route distance, frozen at evaluation: the baseline for each ship's own distance, and the cycle-time input under the current model. */
   travelDistance: number;
   procurementMarket: string | null;
   /** An operator accepted it by hand (meta#193): the planner prefers it to mining and scouting, the floor still applies. */

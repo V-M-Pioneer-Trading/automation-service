@@ -6,6 +6,7 @@ import { KnobRepo } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
 import { ObservationRepo } from "../observations";
 import { Planner } from "../planner";
+import { ShipTaskRepo } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
@@ -103,5 +104,75 @@ describe("contracts scored per ship (meta#321)", () => {
     const near = await contractOption(NEAR);
     const far = await contractOption(FAR);
     expect(near?.creditsPerHour).toBeGreaterThan(far?.creditsPerHour ?? Infinity);
+  });
+  it("a contract task's current score is from that ship's own position", async () => {
+    const record = contract({ expectedProfit: 90_000, status: "assigned" });
+    await contracts.record(record);
+    const repo = new ShipTaskRepo(pool, new FakeClock(NOW));
+    const current = async (ship: ShipSnapshot) => {
+      const row = await repo.getOrCreate(ship.symbol);
+      const context = await planner.loadContext("X1");
+      const task = { ...row, taskKind: "contract" as const, contractId: "C-1" };
+      return (planner.evaluateShip({ ship, task, taskContract: record, context, accepted: [], marketIntel: [], now: NOW })).current;
+    };
+    const near = await current(NEAR);
+    const far = await current(FAR);
+    expect(near?.creditsPerHour).not.toBeNull();
+    expect(near?.creditsPerHour).toBeGreaterThan(far?.creditsPerHour ?? Infinity);
+  });
+
+  it("a ship with an empty tank at a market still gets a contract score: the route is flown on the capacity", async () => {
+    await contracts.record(contract({ expectedProfit: 90_000 }));
+    const empty = await contractOption(shipAt("EMPTY", "X1-HOME", 0));
+    expect(empty?.creditsPerHour).toBe((await contractOption(NEAR))?.creditsPerHour);
+  });
+
+  it("a ship with no route to the contract gets no option, and a null current score", async () => {
+    const record = contract({ expectedProfit: 90_000 });
+    await contracts.record(record);
+    const lost = shipAt("LOST", "X1-NOWHERE");
+    expect((await evaluate(lost)).options.find((o) => o.kind === "contract")).toBeUndefined();
+    const row = await new ShipTaskRepo(pool, new FakeClock(NOW)).getOrCreate("LOST");
+    const context = await planner.loadContext("X1");
+    const { current } = planner.evaluateShip({
+      ship: lost, task: { ...row, taskKind: "contract", contractId: "C-1" }, taskContract: record, context, accepted: [], marketIntel: [], now: NOW,
+    });
+    expect(current).toMatchObject({ kind: "contract", target: "C-1", creditsPerHour: null });
+  });
+
+  it("a row recorded before travel_distance existed keeps its frozen score for every ship", async () => {
+    await contracts.record(contract({ expectedProfit: 90_000, travelDistance: 0 }));
+    expect((await contractOption(FAR))?.creditsPerHour).toBe((await contractOption(NEAR))?.creditsPerHour);
+  });
+
+  it("the reserve floor is judged on the discovery route: a far ship still scores a contract whose frozen cost just clears the floor", async () => {
+    // cost frozen = 100,000 - 100 = 99,900; the far ship's own cost would be 100,100, which would breach.
+    const { rows } = await pool.query<{ value: number }>("SELECT value FROM knob WHERE name = 'credit.reserveFloor'");
+    const credits = rows[0].value + 100_000;
+    planner = new Planner(
+      fakeGameClients({
+        getSystemWaypoints: () => Promise.resolve([waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]), waypoint("X1-MARKET", "PLANET", 10, ["MARKETPLACE"]), waypoint("X1-FAR", "PLANET", 60, ["MARKETPLACE"])]),
+        getAgent: () => Promise.resolve({ credits }),
+      }),
+      new KnobRepo(pool),
+      new ObservationRepo(pool, new FakeClock(NOW)),
+      contracts,
+      new MarketIntelRepo(pool, new FakeClock(NOW))
+    );
+    await contracts.record(contract({ operatorAccepted: true }));
+    expect(await planner.assignTarget({ ship: FAR, now: NOW })).toMatchObject({ kind: "contract", contract: { contractId: "C-1" } });
+  });
+
+  it("scoring two ships calls the game exactly as often with an accepted contract as without", async () => {
+    const callsFor = async () => {
+      calls.length = 0;
+      await planner.assignTarget({ ship: NEAR, now: NOW });
+      await planner.assignTarget({ ship: FAR, now: NOW });
+      return [...calls];
+    };
+    const without = await callsFor();
+    await contracts.record(contract());
+    expect(await callsFor()).toEqual(without);
+    expect(without.length).toBeGreaterThan(0);
   });
 });

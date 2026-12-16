@@ -80,6 +80,9 @@ export interface EvaluationCurrent {
 interface ScoredContract {
   record: ContractRecord;
   score: number;
+  /** The expected profit and route distance for this ship (meta#321), not the discoverer's frozen ones. */
+  expectedProfit: number;
+  travelDistance: number;
   operatorAccepted: boolean;
 }
 
@@ -87,8 +90,8 @@ interface ScoredContract {
 const beatsContract = (a: ScoredContract, b: ScoredContract): boolean => {
   if (a.operatorAccepted !== b.operatorAccepted) return a.operatorAccepted;
   if (a.operatorAccepted) {
-    return a.record.expectedProfit !== b.record.expectedProfit
-      ? a.record.expectedProfit > b.record.expectedProfit
+    return a.expectedProfit !== b.expectedProfit
+      ? a.expectedProfit > b.expectedProfit
       : a.record.contractId < b.record.contractId;
   }
   return a.score > b.score;
@@ -220,6 +223,8 @@ export class Planner {
         contract: bestContract.record,
         detail: decisionDetail("contract", mining.detail, {
           contractId: bestContract.record.contractId,
+          contractTravelDistance: round(bestContract.travelDistance, 2),
+          contractExpectedProfit: round(bestContract.expectedProfit, 2),
           ...comparison,
           taskWeight: context.knobs["contract.taskWeight"],
           ...(bestContract.operatorAccepted ? { operatorAccepted: true } : {}),
@@ -313,7 +318,7 @@ export class Planner {
       }
       case "contract":
         target = task.contractId ?? "";
-        score = taskContract === null ? null : this.contractScoreOf(taskContract, context);
+        score = taskContract === null ? null : (this.contractScoreOf(taskContract, ship, context)?.score ?? null);
         break;
     }
     return {
@@ -332,7 +337,7 @@ export class Planner {
   ): { mining: MiningScoring; contract: ScoredContract | null; scout: { waypoint: string; score: number; elapsedHours: number } | null } {
     return {
       mining: this.scoreMining(ship, context),
-      contract: this.scoreContracts(accepted, context),
+      contract: this.scoreContracts(accepted, ship, context),
       scout: this.scoreScouting(ship, marketIntel, now, context),
     };
   }
@@ -415,9 +420,11 @@ export class Planner {
    * The best accepted contract nobody is working yet. Gets the same
    * reserve-floor protection mining candidates get: totalPayment minus
    * expectedProfit is procurement plus travel combined, a conservative upper
-   * bound on what the contract spends before its payment lands.
+   * bound on what the contract spends before its payment lands. The floor is
+   * judged on the row (the discovery route), not per ship, so this and the
+   * contracts read agree (meta#321). Scored from `ship`'s own position.
    */
-  private scoreContracts(accepted: ContractRecord[], context: DecisionContext): ScoredContract | null {
+  private scoreContracts(accepted: ContractRecord[], ship: ShipSnapshot, context: DecisionContext): ScoredContract | null {
     const { knobs, credits } = context;
     // The operator's ruling (meta#193) bypasses the profit threshold only: with the contract weight at 0 contracts are off.
     const handAcceptedCounts = knobs["contract.taskWeight"] > 0;
@@ -426,42 +433,57 @@ export class Planner {
       if (record.procurementMarket === null) continue; // evaluated as unworkable — nowhere to buy the good
       // The one floor rule, shared with the contracts read's `waiting: reserve-floor`. A hand-accepted contract waits here too.
       if (contractBreachesReserveFloor({ contract: record, currentCredits: credits, reserveFloor: knobs["credit.reserveFloor"] })) continue;
-      const score = this.contractScoreOf(record, context);
+      const scored = this.contractScoreOf(record, ship, context);
+      if (scored === null) continue; // no route from this ship's position (another system, unreachable): skipped for it
       const operatorAccepted = record.operatorAccepted && handAcceptedCounts;
-      if (!operatorAccepted && score <= 0) continue;
-      const candidate = { record, score, operatorAccepted };
+      if (!operatorAccepted && scored.score <= 0) continue;
+      const candidate = { record, ...scored, operatorAccepted };
       if (best === null || beatsContract(candidate, best)) best = candidate;
     }
     return best;
   }
 
   /**
-   * One contract's score, with no viability rule applied: what `scoreContracts` ranks by, and what an evaluation reports
-   * for the contract a ship is working (meta#192), whatever its status.
+   * One contract's score for one ship, with no viability rule applied: what `scoreContracts` ranks by, and what an
+   * evaluation reports for the contract a ship is working (meta#192), whatever its status. Null when the ship has no
+   * route to the contract (the market or the delivery point is outside the system's routes, or out of fuel range).
    *
-   * Cycle time is re-derived from the frozen route under the *current*
-   * model, not read back as frozen at discovery. Mining is always scored
-   * on today's calibration, so a contract evaluated on a cold fleet at the
-   * prior speed used to be compared against mining scores that had since
-   * doubled — half-fresh and half-stale, and systematically so. What stays
-   * frozen is expectedProfit, which depends on market prices this decision
-   * has not re-read and so cannot honestly recompute.
+   * The row freezes the discovering ship's baseline: `expectedProfit` and `travelDistance`, from that ship's position
+   * (meta#321). Another ship's profit is that baseline plus the fuel difference of its own route
+   * (ship -> market -> delivery point, over the routes already loaded: no game call). The market price of the goods
+   * stays frozen, since this decision has not re-read it. Cycle time is re-derived from the ship's distance under the
+   * *current* model, not read back as frozen at discovery: mining is always scored on today's calibration, so a
+   * contract evaluated on a cold fleet at the prior speed used to be compared against mining scores that had since
+   * doubled.
+   *
+   * Both legs fly on a full tank, as `evaluateContract` does: `fuelAwareRoute` flies the first leg on its initial
+   * fuel even at a fuel station, so a low-tank ship would otherwise lose every contract.
    */
-  private contractScoreOf(record: ContractRecord, context: DecisionContext): number {
-    const { knobs } = context;
-    const cycleHoursNow =
-      record.travelDistance > 0
-        ? cycleHours({
-            distance: record.travelDistance,
-            speedUnitsPerHour: context.model.speedUnitsPerHour,
-            overheadHours: knobs["cycle.transactOverheadHoursPrior"],
-          })
-        : record.cycleHours; // recorded before travel_distance existed
-    return contractScore({
-      expectedProfit: record.expectedProfit,
-      cycleHours: cycleHoursNow,
-      taskWeight: knobs["contract.taskWeight"],
-    });
+  private contractScoreOf(
+    record: ContractRecord,
+    ship: ShipSnapshot,
+    context: DecisionContext
+  ): { score: number; expectedProfit: number; travelDistance: number } | null {
+    const { knobs, model, routeWaypoints } = context;
+    let travelDistance = record.travelDistance;
+    let expectedProfit = record.expectedProfit;
+    let hours = record.cycleHours; // recorded before travel_distance existed: the frozen score stands
+    if (record.travelDistance > 0) {
+      if (record.procurementMarket === null) return null;
+      const tank = ship.fuel.capacity;
+      const toMarket = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, record.procurementMarket, tank, tank);
+      const toDestination =
+        toMarket === null ? null : fuelAwareRoute(routeWaypoints, record.procurementMarket, record.destinationWaypoint, tank, tank);
+      if (toMarket === null || toDestination === null) return null;
+      travelDistance = toMarket.distance + toDestination.distance;
+      expectedProfit = record.expectedProfit - (travelDistance - record.travelDistance) * model.fuelCreditsPerUnitDistance;
+      hours = cycleHours({
+        distance: travelDistance,
+        speedUnitsPerHour: model.speedUnitsPerHour,
+        overheadHours: knobs["cycle.transactOverheadHoursPrior"],
+      });
+    }
+    return { score: contractScore({ expectedProfit, cycleHours: hours, taskWeight: knobs["contract.taskWeight"] }), expectedProfit, travelDistance };
   }
 
   /**
@@ -538,7 +560,8 @@ export class Planner {
    * subtract. Pure arithmetic over an already-loaded context and already-read
    * markets, so evaluating many contracts costs one fetch of each, not one per
    * contract. Runs once per contract, when it's first seen; the result is
-   * frozen into the contract record and scored against mining from then on.
+   * frozen into the contract record as the discovering ship's baseline;
+   * `contractScoreOf` adjusts it to each ship's own position (meta#321).
    *
    * v1 simplification: only the contract's first deliverable is evaluated.
    */
@@ -565,9 +588,8 @@ export class Planner {
     }
     if (cheapest === null) return unviable(`no market in ${context.systemSymbol} sells ${deliverable.tradeSymbol}`);
 
-    // fuel.capacity, not fuel.current: this estimates the trip for whichever
-    // ship eventually takes the contract, not necessarily the one read here, so
-    // a full tank is the right assumption.
+    // fuel.capacity, not fuel.current: a full tank is the right assumption for
+    // the baseline, and `contractScoreOf` flies every other ship the same way.
     const tank = ship.fuel.capacity;
     const toMarket = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, cheapest.waypoint, tank, tank);
     const toDestination =
