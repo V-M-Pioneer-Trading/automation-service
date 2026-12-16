@@ -53,7 +53,7 @@ describe("Contracts routes (meta#193)", () => {
       if (req.method === "GET" && path === "/systems/X1/waypoints") {
         return {
           status: 200,
-          body: { data: [{ symbol: "X1-HOME", type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] }, { symbol: "X1-BELT", type: "ASTEROID_FIELD", x: 20, y: 0, traits: [] }, { symbol: "X1-MARKET", type: "PLANET", x: 10, y: 0, traits: [{ symbol: "MARKETPLACE" }] }] },
+          body: { data: [{ symbol: "X1-HOME", type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] }, { symbol: "X1-BELT", type: "ASTEROID_FIELD", x: 20, y: 0, traits: [] }, { symbol: "X1-MARKET", type: "PLANET", x: 10, y: 0, traits: [{ symbol: "MARKETPLACE" }] }, { symbol: "X1-DEST", type: "PLANET", x: 10, y: 0, traits: [] }] },
         };
       }
       if (req.method === "POST" && path.endsWith("/accept")) {

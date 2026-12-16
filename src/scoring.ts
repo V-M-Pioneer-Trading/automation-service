@@ -61,9 +61,9 @@ export function miningScore(input: MiningScoreInput): { cycleHours: number; scor
 }
 
 export interface ContractScoreInput {
-  /** Payment minus procurement minus travel, frozen when the contract was evaluated. */
+  /** Payment minus procurement minus travel: frozen at evaluation, adjusted to the ship's own route by the planner (meta#321). */
   expectedProfit: number;
-  /** Also frozen at evaluation time — the contract's route doesn't change once accepted. */
+  /** Hours for the ship's own route, or the frozen ones for a row recorded before travel_distance (meta#321). */
   cycleHours: number;
   taskWeight: number;
 }
