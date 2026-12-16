@@ -368,10 +368,10 @@ export function createApp(options: AppOptions) {
     })
   );
 
-  // One route reads upstream stores, and only stores: the evaluation (meta#192)
+  // Two routes read upstream stores, and only stores: the evaluation (meta#192)
   // reads agent-service's copy and navigation-service's cache, never the game,
-  // and answers an upstream failure itself (evaluation route). No other route
-  // calls an upstream service: they read Postgres or flip in-memory state, and
+  // and the pin (meta#320) reads one ship of the copy; both answer an upstream
+  // failure themselves. No other route calls an upstream service: they read Postgres or flip in-memory state, and
   // the game is only ever touched from a
   // scheduler tick, whose failures are classified and handled there. This used
   // to re-serve an `UpstreamCallError`'s status code, which was unreachable and

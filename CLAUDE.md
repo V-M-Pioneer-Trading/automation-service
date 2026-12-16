@@ -32,6 +32,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `auth.ts` | Scope constants, `routePolicy` (what each tsoa route requires) and `declaring()`, the registrar that puts that declaration first on every tsoa route | clerk-client |
 | `scheduler.ts` | `FleetScheduler`: the tick (replan → assign → advance one FSM step → persist) | planner, discovery, FSMs, repos |
 | `planner.ts` | `Planner`: one `DecisionContext` per decision, scores mining/contract/scout, pure `evaluateContract`, pure `evaluateShip` | scoring, routeCost, observations, repos |
+| `shipCapability.ts` | `cannotDo(ship, kind)` (meta#320): the reason a stored ship cannot do a kind of work, or null. Pure, fixed constants; unknown mounts are capable | gameClients types |
 | `evaluation.ts` | `evaluateShips`: the Evaluate read (meta#192), a store-only read for the named ships. Reads `getShips` (agent-service copy), `getAgent`, `getKnownSystems` once each and `getSystemWaypoints` once per charted system, then scores with the planner. Writes nothing | planner, clients, repos |
 | `contractDecisions.ts` | The operator's side of contracts (meta#193): `listContractDecisions` (the Contracts read: Postgres joined with agent-service's stored copy, no game call) and `acceptByHand` (the press: one transaction around row lock, copy read and at most one `acceptContract`) | contractRepo, eventLog, failureDetail, gameClients, knobs, scoring, transaction, clock, autopilotState and shipTaskRepo (types) |
 | `scoring.ts` | The credits-per-hour arithmetic. Pure, no imports from the rest of `src` | nothing |
@@ -311,7 +312,7 @@ for callers who look there first.
   `unknown` and read by hand (at most `MAX_EVALUATED_SHIPS` = 100 distinct symbols, a fixed bound). An upstream
   failure is answered `503` (the copy's own, no copy yet) or `502`, with fixed wording and the full error in the
   container log only. **Known limit:** contracts are scored from the frozen route of the ship that discovered them,
-  for every ship (no per-ship filtering), and a probe is offered mining: no capability check.
+  for every ship (no per-ship filtering). **A ship's capability (meta#320)** is `shipCapability.cannotDo(ship, kind)`: pure, fixed constants, read from the stored ship copy (`mounts`, `cargo.capacity`), never the game. `evaluateShips` sets `unable` on every ship found in the copy and passes the kinds to `Planner.evaluateShip`, which drops their options before `best` is picked; `scoreKinds` and `assignTarget` are untouched.
 - **A pin is a hard constraint, changed only by the pin routes, and the assignment write is the guard** (meta#192).
   `ship_task.pinned_kind` (`ShipTask.pinnedKind`, one of `TaskKind`, nullable, required on the type) is written by
   `POST .../ships/:s/pin|unpin` (`ShipTaskRepo.setPin`, row locked first, event in the same transaction) and
@@ -335,7 +336,7 @@ for callers who look there first.
   `planner_discarded_pin_changed`. **Known limits:** a pin committing during the accept call itself (after the re-read) still lets that accept finish: discovery has no row lock; the once-per-pin memory is per process (a restart reports once
   more); pin, unpin, pin again between two ticks of a ship that reported `none` is not reported a second time;
   contracts are scored as the planner always scored them (frozen route from the ship that discovered them, no
-  per-ship filtering), and no capability check stops a probe from being pinned to mining.
+  per-ship filtering). **Capability (meta#320):** the pin route refuses (409) a kind `cannotDo` rules out, after one `readShip` (`getShip`, wrapped in `copyRead`, read before the transaction: no HTTP under the row lock; 404 / 503 / 502 as Evaluate answers). Known limits: `assignTarget` is not masked by capability for unpinned ships, and a ship pinned then losing a part is still assigned the pinned kind by the scheduler (only `MINING_SHIP_SYMBOL` is dispatched today; meta#198 reopens both).
 
 ## Autopilot lifecycle and restarts (Q29)
 

@@ -7,6 +7,10 @@ decisions were later reversed.
 
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+## A pin checks what the ship can do (meta#320)
+
+`POST /autopilot/ships/:s/pin` answered 200 for any kind on any ship, so a probe could be pinned to mining and idled with no reason. It now reads the ship from agent-service's stored copy (never the game) and refuses with 409 a kind the ship cannot do (no mining laser or surveyor mount, no cargo hold for contracts); scouting is never refused, an unknown mount list passes. Evaluate gains `unable` and drops the options of those kinds. The scheduler's own assignment is not masked (left for meta#198).
+
 ## A contract settled by hand under a running task (meta#304)
 
 A contract delivered or fulfilled by hand while its task was `assigned` was never refreshed (`refreshFromGame` skips `assigned` rows, discovery runs on idle ticks only), so the ship retried CONTRACT_DELIVER / CONTRACT_FULFILL until `consecutive_failures` paged. Now a refused deliver or fulfil reads agent-service's stored contract copy (failure path only, no game call) and ends or corrects the task: game fulfilled → row and task closed; all delivered → task goes to fulfil; partly delivered → owed units lowered. Event `contract_reconciled`, no new type, knob, endpoint or migration. Rejected: extending `refreshFromGame` to `assigned` rows (wrong place, would count the task's own units twice) and reading the copy on every contract tick.
