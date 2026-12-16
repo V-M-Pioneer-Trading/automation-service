@@ -18,7 +18,7 @@ import { dropManualTask } from "./manualTaskDrop";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import { advanceMiningTask, miningCargoAtStake, startMiningTask } from "./miningTask";
 import type { ObservationRepo } from "./observations";
-import type { Planner } from "./planner";
+import type { Planner, TargetAssignment } from "./planner";
 import { taskKindOf } from "./planner";
 import { advanceScoutTask, scoutCargoAtStake, startScoutTask } from "./scoutTask";
 import type { ShipTask, TaskKind } from "./shipTaskRepo";
@@ -108,6 +108,16 @@ export interface FleetSchedulerDeps {
  * no target gets one as its own tick's action, so a task whose cycle just
  * completed is re-targeted on its very next tick with no separate sweep.
  */
+/** What shadow mode compares between ticks: the kind of work and its target. The ship is fixed per service; the score detail never counts. */
+function shadowDecisionKey(assignment: TargetAssignment): string {
+  switch (assignment.kind) {
+    case "mine": return `mine:${assignment.asteroidWaypoint}`;
+    case "contract": return `contract:${assignment.contract.contractId}`;
+    case "scout": return `scout:${assignment.scoutWaypoint}`;
+    case "none": return "none";
+  }
+}
+
 export class FleetScheduler {
   private readonly loop: IntervalLoop;
   // Fleet-wide replan (meta#13) state: lastReplanAt gates every trigger source
@@ -135,6 +145,8 @@ export class FleetScheduler {
   private failedThisTick = false;
   private replanError: unknown = null;
   private lifecycle: string | null = null;
+  // The last decision shadow mode logged (meta#305), in memory only; null = nothing logged since the last arm, switch, pause or stop.
+  private lastShadowDecision: string | null = null;
   // Stale rows already reported, so the replan logs each once, not every run.
   private readonly reportedStale = new Set<string>();
   // Pinned ships already reported as having nothing viable, ship -> the pin it was reported under (meta#192). A pinned
@@ -173,6 +185,7 @@ export class FleetScheduler {
     const lifecycle = `${state.getStatus()}/${state.getMode() ?? "none"}`;
     if (lifecycle !== this.lifecycle) {
       this.lifecycle = lifecycle;
+      this.lastShadowDecision = null;
       this.clearStreaks();
     }
     this.failedThisTick = false;
@@ -231,6 +244,7 @@ export class FleetScheduler {
     // fleet as aborted, and re-arming an armed fleet changes no lifecycle.
     this.clearStreaks();
     this.lifecycle = null;
+    this.lastShadowDecision = null;
     this.startedAt = this.deps.clock.now();
     this.loop.start();
   }
@@ -245,6 +259,7 @@ export class FleetScheduler {
     this.standbyLogged = false;
     this.clearStreaks();
     this.lifecycle = null;
+    this.lastShadowDecision = null;
   }
 
   /**
@@ -529,7 +544,11 @@ export class FleetScheduler {
     // decision is stale — fine to have computed (it's read-only), just not
     // worth logging as "what shadow just decided".
     if (state.getStatus() !== "armed" || state.getMode() !== "shadow") return;
+    // Log only a change of decision (kind or target); the baseline moves once the row is written, so a failed append retries.
+    const decision = shadowDecisionKey(assignment);
+    if (decision === this.lastShadowDecision) return;
     await events.append("planner_shadow_assignment", assignment.detail);
+    this.lastShadowDecision = decision;
   }
 
   /**

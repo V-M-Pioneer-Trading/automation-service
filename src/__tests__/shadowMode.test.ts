@@ -57,6 +57,10 @@ describe("automation-service shadow mode (meta#21)", () => {
   let fleet: ReturnType<typeof startStubServer>;
   let nav: ReturnType<typeof startStubServer>;
   let agentUrl: string, fleetUrl: string, navUrl: string;
+  // Per-case knobs the stubs read at request time (meta#305).
+  let credits: number;
+  let belts: { symbol: string; x: number }[];
+  let shipGate: Promise<void> | null;
 
   beforeAll(async () => {
     pool = createPool(databaseUrl());
@@ -72,14 +76,19 @@ describe("automation-service shadow mode (meta#21)", () => {
     // cases assert the mining target it would have chosen.
     await resetDatabase(pool);
     clock = new FakeClock(new Date("2026-01-01T00:00:00Z"));
+    credits = 100_000;
+    belts = [{ symbol: "X1-TEST-BELT", x: 10 }];
+    shipGate = null;
 
     agent = startStubServer((req, _body, res) => {
       if (req.url === "/copy/agent" && req.method === "GET") {
-        respondJson(res, 200, { credits: 100_000 });
+        respondJson(res, 200, { credits });
         return;
       }
       if (req.url === "/copy/ships/MINING-1" && req.method === "GET") {
-        respondJson(res, 200, makeShip());
+        const reply = () => { respondJson(res, 200, makeShip()); };
+        if (shipGate !== null) void shipGate.then(reply);
+        else reply();
         return;
       }
       if (req.url === "/copy/contracts" && req.method === "GET") {
@@ -96,7 +105,7 @@ describe("automation-service shadow mode (meta#21)", () => {
         respondJson(res, 200, {
           data: [
             { symbol: "X1-TEST-MARKET", type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
-            { symbol: "X1-TEST-BELT", type: "ASTEROID_FIELD", x: 10, y: 0, traits: [] },
+            ...belts.map((b) => ({ symbol: b.symbol, type: "ASTEROID_FIELD", x: b.x, y: 0, traits: [] })),
           ],
         });
       } else {
@@ -161,13 +170,9 @@ describe("automation-service shadow mode (meta#21)", () => {
     const armedEventRes = await request(gateway).get("/api/automation/v1/autopilot/events?limit=1");
     expect((armedEventRes.body as { events: unknown[] }).events[0]).toMatchObject({ type: "armed", detail: { mode: "shadow" } }); // persisted, not just echoed in the HTTP response
 
-    let shadowEvents = 0;
-    for (let t = 0; t < 200 && shadowEvents < 2; t++) {
-      const eventsRes = await request(gateway).get("/api/automation/v1/autopilot/events?limit=100");
-      shadowEvents = (eventsRes.body as { events: ShadowEvent[] }).events.filter((e) => e.type === "planner_shadow_assignment").length;
-      if (shadowEvents < 2) await forceFleetTick(gateway);
-    }
-    expect(shadowEvents).toBeGreaterThanOrEqual(2); // the cycle replays every tick, not just once
+    await tick(gateway, 3); // the cycle runs every tick, but logs the unchanged decision once (meta#305)
+    const shadowEvents = ((await request(gateway).get("/api/automation/v1/autopilot/events?limit=100")).body as { events: ShadowEvent[] }).events.filter((e) => e.type === "planner_shadow_assignment").length;
+    expect(shadowEvents).toBe(1);
 
     const eventsRes = await request(gateway).get("/api/automation/v1/autopilot/events?limit=100");
     const shadowEvent = (eventsRes.body as { events: ShadowEvent[] }).events.find((e) => e.type === "planner_shadow_assignment");
@@ -202,6 +207,104 @@ describe("automation-service shadow mode (meta#21)", () => {
     // request landing on the fleet stub.
     expect(fleet.calls[0]).toMatchObject({ method: "POST", url: "/ships/MINING-1/orbit" });
   }, 10_000);
+
+  describe("logs a decision only when it changes (meta#305)", () => {
+    const auth = () => ({ Authorization: bearer() });
+    const arm = (g: ReturnType<typeof createTestApp>, mode: string) => request(g).post("/api/automation/v1/autopilot/arm").set(auth()).send({ mode });
+    const shadowRows = async (g: ReturnType<typeof createTestApp>) => {
+      const res = await request(g).get("/api/automation/v1/autopilot/events?limit=200");
+      return (res.body as { events: ShadowEvent[] }).events.filter((e) => e.type === "planner_shadow_assignment");
+    };
+
+    it("appends one row for the same decision over several ticks", async () => {
+      const g = app();
+      await arm(g, "shadow");
+      await tick(g, 5);
+      expect(await shadowRows(g)).toHaveLength(1);
+    }, 10_000);
+
+    it("appends again, with the full detail, when the target changes", async () => {
+      const g = app();
+      await arm(g, "shadow");
+      await tick(g, 2);
+      belts = [{ symbol: "X1-TEST-BELT-2", x: 1 }];
+      await tick(g, 2);
+      const rows = await shadowRows(g);
+      expect(rows).toHaveLength(2);
+      expect(rows[0]?.detail.chosen).toBe("X1-TEST-BELT-2");
+      expect(Object.keys(rows[0]?.detail ?? {}).length).toBeGreaterThan(1);
+    }, 10_000);
+
+    it("does not append when only the scores change", async () => {
+      const g = app();
+      await arm(g, "shadow");
+      await tick(g, 1);
+      credits = 99_000;
+      await tick(g, 3);
+      expect(await shadowRows(g)).toHaveLength(1);
+    }, 10_000);
+
+    it("appends again after a re-arm with an unchanged decision", async () => {
+      const g = app();
+      await arm(g, "shadow");
+      await tick(g, 2);
+      await arm(g, "shadow");
+      await tick(g, 2);
+      expect(await shadowRows(g)).toHaveLength(2);
+    }, 10_000);
+
+    it("appends again after a live to shadow switch", async () => {
+      const g = app();
+      await arm(g, "shadow");
+      await tick(g, 1);
+      await arm(g, "live");
+      await arm(g, "shadow");
+      await tick(g, 2);
+      expect(await shadowRows(g)).toHaveLength(2);
+    }, 10_000);
+
+    it("appends again after pause and a re-arm in shadow", async () => {
+      const g = app();
+      await arm(g, "shadow");
+      await tick(g, 2);
+      await request(g).post("/api/automation/v1/autopilot/pause").set(auth());
+      await tick(g, 1);
+      await arm(g, "shadow");
+      await tick(g, 2);
+      expect(await shadowRows(g)).toHaveLength(2);
+    }, 10_000);
+
+    it("does not log, or advance the baseline, when the fleet is paused mid-decision", async () => {
+      const g = app();
+      await arm(g, "shadow");
+      let release: () => void = () => undefined;
+      shipGate = new Promise<void>((r) => { release = r; });
+      const inFlight = forceFleetTick(g);
+      await new Promise((r) => setTimeout(r, 200));
+      // Pause drains the loop, so it settles only once the held tick is let go.
+      const pausing = request(g).post("/api/automation/v1/autopilot/pause").set(auth()).then(() => undefined);
+      await new Promise((r) => setTimeout(r, 100));
+      release();
+      await Promise.all([inFlight, pausing]);
+      shipGate = null;
+      expect(await shadowRows(g)).toHaveLength(0);
+      // The stale tick did not mark its decision as logged: the next armed one still logs it.
+      await arm(g, "shadow");
+      await tick(g, 2);
+      expect(await shadowRows(g)).toHaveLength(1);
+    }, 10_000);
+
+    it("retries the append on the next tick when it failed", async () => {
+      const g = app();
+      await arm(g, "shadow");
+      await pool.query("CREATE OR REPLACE FUNCTION fail_shadow() RETURNS trigger AS $f$ BEGIN RAISE EXCEPTION 'boom'; END $f$ LANGUAGE plpgsql");
+      await pool.query("CREATE TRIGGER fail_shadow BEFORE INSERT ON event_log FOR EACH ROW WHEN (NEW.type = 'planner_shadow_assignment') EXECUTE FUNCTION fail_shadow()");
+      try { await tick(g, 1); } finally { await pool.query("DROP TRIGGER fail_shadow ON event_log"); }
+      expect(await shadowRows(g)).toHaveLength(0);
+      await tick(g, 2);
+      expect(await shadowRows(g)).toHaveLength(1);
+    }, 10_000);
+  });
 
   it("defaults to live mode when no mode is specified, preserving pre-meta#21 behavior", async () => {
     const gateway = app();
