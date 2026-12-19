@@ -386,6 +386,8 @@ export class FleetScheduler {
       return;
     }
     if (status === "paused" && !hasPendingWait(task)) return; // idle between steps
+    // A wait that has not elapsed needs no ship read (meta#312). Same operator as resolveWaitIfElapsed; the clock only moves forward.
+    if (task.waitingUntil !== null && this.deps.clock.now() < task.waitingUntil) return;
 
     const ship = await clients.getShip(shipSymbol);
     // A Pause landing during the awaits above must not start a new step (meta#197): the status read at the top of the

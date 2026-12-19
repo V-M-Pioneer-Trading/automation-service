@@ -125,7 +125,7 @@ for callers who look there first.
   `waiting` / `null`, derived on every ship-task answer from the stored row,
   status, mode and `FleetScheduler.shipSymbol`. It must mirror the tick, so both
   use `isIdle` and `hasPendingWait`: change one rule, change both (a drift-guard
-  test compares the read with whether the next paused tick reaches `getShip`). The
+  test compares the read with whether a paused tick reaches `getShip` once the wait has elapsed). The
   read calls no client: it is a row read plus in-memory state, status and mode
   read after the rows. A row whose wait elapsed reads `finishing` until the next
   tick; a ship in transit with no recorded wait reads `waiting`. **Pause answers
@@ -383,7 +383,7 @@ token → return; dispatch lock; manual ship (meta#191, read-only `get`) → in
 live mode drop a task it still holds, return; shadow mode → run shadow cycle (armed only; logs `planner_shadow_assignment` only when kind or target changes, baseline in memory, reset on arm, switch, pause and stop; replay sees one row per change), return; armed →
 `maybeReplan` (both a debounced request and the periodic interval are checked
 here; the request flag is cleared either way); if this ship was replanned →
-return; load/create task; idle → assign (armed only), return; paused and no pending wait (`hasPendingWait`) → return; `getShip`; `advance` (a throw: `reconcileHandWork` for a contract task at DELIVER/FULFILL, else `handleTickFailure`); discard check; persist.
+return; load/create task; idle → assign (armed only), return; paused and no pending wait (`hasPendingWait`) → return; wait not elapsed (`waitingUntil` after `clock.now()`) → return, no `getShip` (meta#312; armed and paused alike); `getShip`; `advance` (a throw: `reconcileHandWork` for a contract task at DELIVER/FULFILL, else `handleTickFailure`); discard check; persist.
 
 Replan debounce: `lastReplanAt` gates requests (`replan.debounceSeconds`), the
 periodic fallback is measured from `lastReplanAt ?? startedAt` so a fresh arm

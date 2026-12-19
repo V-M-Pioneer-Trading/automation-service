@@ -99,7 +99,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     return { tasks, events, s };
   };
 
-  /** The configured ship is mid-wait, so a tick on it is clean and makes no upstream call but getShip. */
+  /** The configured ship's wait has elapsed, so a tick on it reads the ship (meta#312: a wait still under way reads nothing), resolves the wait and makes no other upstream call. */
   const seedWaiting = async (tasks: ShipTaskRepo): Promise<void> => {
     const base = await tasks.getOrCreate(SHIP);
     await tasks.save({
@@ -107,12 +107,12 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       taskKind: "mining",
       phase: "EXTRACT",
       asteroidWaypoint: "X1-BELT",
-      waitingUntil: new Date(NOW.getTime() + 3_600_000),
+      waitingUntil: new Date(NOW.getTime() - 3_600_000),
     });
   };
 
   const errorDetails = async (events: EventLog) =>
-    (await events.list(200)).filter((e) => e.type === "mining_tick_error").map((e) => e.detail);
+    (await events.list(2000)).filter((e) => e.type === "mining_tick_error").map((e) => e.detail);
   const anomalyCount = async (): Promise<number> =>
     Number((await pool.query<{ n: string }>("SELECT COUNT(*) AS n FROM anomaly WHERE type = 'repeated_denied'")).rows[0].n);
 
@@ -296,7 +296,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       for (let i = 1; i <= TICKS_PER_REPLAN * REPEATED_DENIED_THRESHOLD; i++) {
         clock.advance(TICK_MS);
         const replanDue = i % TICKS_PER_REPLAN === 0;
-        // Idle only on the replan tick, so only the replan asks the game about the ship.
+        // The replan tick is idle; the other ticks seed an elapsed wait, so every tick asks for the ship.
         if (replanDue) await tasks.save(idleTask(await tasks.getOrCreate(SHIP)));
         else await seedWaiting(tasks);
         denyNext = replanDue;
@@ -307,7 +307,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       expect(await trippedCount(events)).toBe(1);
       await a.forceTick();
       expect(await anomalyCount()).toBe(1);
-      expect(await errorDetails(events)).toHaveLength(REPEATED_DENIED_THRESHOLD); // one per replan; the clean ticks logged nothing
+      expect(await errorDetails(events)).toHaveLength(REPEATED_DENIED_THRESHOLD); // one per replan; the clean ticks log only mining_wait_resolved
     });
 
     it("a replan that completes ends the replan run: 4 denied replans, 1 good, 1 denied does not page", async () => {
@@ -414,8 +414,9 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       const clients = fakeGameClients({
         getShip: (symbol: string) => (healthy ? Promise.resolve(ship(symbol)) : Promise.reject(deniedFor(symbol))),
       });
-      const { tasks, s, events } = build(clients, 100_000);
-      await seedWaiting(tasks);
+      const { tasks, s: scheduler, events } = build(clients, 100_000);
+      // A clean tick resolves the wait, so each tick starts from a fresh elapsed wait.
+      const s = { forceTick: async () => { await seedWaiting(tasks); await scheduler.forceTick(); } };
       const { a, deliver } = startAnomalyScheduler(events);
 
       const cycle = async () => {
@@ -471,8 +472,9 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       const clients = fakeGameClients({
         getShip: (symbol: string) => (healthy ? Promise.resolve(ship(symbol)) : Promise.reject(deniedFor(symbol))),
       });
-      const { tasks, s, events } = build(clients, 100_000);
-      await seedWaiting(tasks);
+      const { tasks, s: scheduler, events } = build(clients, 100_000);
+      // A clean tick resolves the wait, so each tick starts from a fresh elapsed wait (paused, it is still resolved).
+      const s = { forceTick: async () => { await seedWaiting(tasks); await scheduler.forceTick(); } };
 
       for (let i = 0; i < REPEATED_DENIED_THRESHOLD - 1; i++) await s.forceTick();
       state.pause();

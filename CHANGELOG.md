@@ -7,6 +7,13 @@ decisions were later reversed.
 
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+## The tick skips the ship read while a wait runs (meta#312)
+
+Every tick called `getShip` for a ship with a pending wait (a flight, a cooldown), although resolving a wait needs no ship read. `FleetScheduler.tick()` now returns before `getShip` while `waitingUntil` has not elapsed, armed or paused alike; a paused ship with a future wait still counts as finishing. Waiting for a timer costs no read.
+
+- Visible change: a failing `getShip` (or a missing contract row for a contract task) now surfaces once the wait elapses, not during it (product ruling: https://github.com/V-M-Pioneer-Trading/meta/issues/312#issuecomment-7860958831).
+- No knob, endpoint or migration.
+
 ## Shadow mode logs a change, not every tick (meta#305)
 
 Armed shadow mode appended one `planner_shadow_assignment` event per 5 s tick, 720 identical rows an hour per ship, pushing older events out of the Autopilot Log's 200 newest rows. It now appends only when the decision changes. The decision key is the kind plus its target: mine by `asteroidWaypoint`, contract by `contractId`, scout by `scoutWaypoint`, none by itself. Scores, detail, pin and the none-reason changing do not re-log.
