@@ -296,7 +296,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       for (let i = 1; i <= TICKS_PER_REPLAN * REPEATED_DENIED_THRESHOLD; i++) {
         clock.advance(TICK_MS);
         const replanDue = i % TICKS_PER_REPLAN === 0;
-        // Idle only on the replan tick, so only the replan asks the game about the ship.
+        // The replan tick is idle; the other ticks seed an elapsed wait, so every tick asks for the ship.
         if (replanDue) await tasks.save(idleTask(await tasks.getOrCreate(SHIP)));
         else await seedWaiting(tasks);
         denyNext = replanDue;

@@ -282,11 +282,16 @@ flowchart TD
     ID -->|no, armed| AS[assign a target<br/>see How it decides] --> X
     ID -->|yes| PW{paused and not<br/>mid-wait?}
     PW -->|yes| X
-    PW -->|no| AD[advance the task's state machine<br/>by one action]
+    PW -->|no| WE{wait still running?}
+    WE -->|yes| X
+    WE -->|no| AD[advance the task's state machine<br/>by one action]
     AD --> DS{aborted or switched to<br/>shadow meanwhile?}
     DS -->|yes| DC[discard result, log it] --> X
     DS -->|no| SV[save task → record what was learned → log event] --> X
 ```
+
+A wait under way (a flight, a cooldown) costs no ship read: the tick returns
+before it asks for the ship, armed or paused alike.
 
 All three machines share their travel, docking and refuelling steps, and every
 one of them **refuels at every marketplace it docks at**: the sell market, the
