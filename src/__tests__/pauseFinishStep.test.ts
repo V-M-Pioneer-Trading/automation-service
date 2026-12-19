@@ -208,7 +208,7 @@ describe("pause finishes the step (meta#197)", () => {
     expect(after.pauseState).toBeNull();
   });
 
-  it("T7: the read says finishing exactly when the next paused tick reaches getShip", async () => {
+  it("T7: the read says finishing exactly when a paused tick reaches getShip, before or after the wait elapses", async () => {
     const rows: [string, () => Promise<void>, "shadow" | "live"][] = [
       ["idle", () => Promise.resolve(), "live"],
       ["future wait", () => rig.seed(mining({ waitingUntil: past(600_000) })), "live"],
@@ -233,10 +233,46 @@ describe("pause finishes the step (meta#197)", () => {
       await rig.pause();
       const states = await rig.pauseStates();
       const state: ShipTaskBody["pauseState"] = states[SHIP] ?? null;
-      const before = rig.game.count("getShip");
       await rig.tick();
-      const reachedGetShip = rig.game.count("getShip") - before === 1;
+      const firstTick = rig.game.count("getShip");
+      rig.clock.advance(700_000); // past every seeded wait
+      await rig.tick();
+      const reachedGetShip = rig.game.count("getShip") > 0;
       expect({ name, reachedGetShip }).toEqual({ name, reachedGetShip: state === "finishing" });
+      if (name === "future wait") expect(firstTick).toBe(0); // the wait had not elapsed: no read
     }
+  });
+
+  describe("a wait that has not elapsed costs no getShip (meta#312)", () => {
+    it.each<["armed" | "paused"]>([["armed"], ["paused"]])("%s: ticks before the wait elapses read nothing and leave the row alone", async (mode) => {
+      await rig.seed(mining({ waitingUntil: past(600_000) }));
+      await rig.arm();
+      if (mode === "paused") await rig.pause();
+      const before = await rig.one();
+      await rig.tick(3);
+      expect(rig.game.calls).toEqual([]);
+      expect(await rig.one()).toEqual(before);
+    });
+
+    it.each<["armed" | "paused"]>([["armed"], ["paused"]])("%s: once the wait has elapsed one getShip reads the ship and the wait resolves", async (mode) => {
+      await rig.seed(mining({ waitingUntil: past(600_000) }));
+      await rig.arm();
+      if (mode === "paused") await rig.pause();
+      rig.clock.advance(600_000); // exactly the deadline: elapsed, same operator as the FSM
+      await rig.tick();
+      expect(rig.game.count("getShip")).toBe(1);
+      const resolved = await rig.one();
+      expect(resolved.waitingUntil).toBeNull();
+      expect(resolved.phase).toBe("SURVEY");
+    });
+
+    it("a rejecting getShip is not called during the wait, so no mining_tick_error is logged", async () => {
+      const spy = jest.spyOn(rig.game.clients, "getShip").mockRejectedValue(new Error("game down"));
+      await rig.seed(mining({ waitingUntil: past(600_000) }));
+      await rig.arm();
+      await rig.tick(3);
+      expect(spy).not.toHaveBeenCalled();
+      expect(await rig.events("mining_tick_error")).toEqual([]);
+    });
   });
 });
