@@ -7,6 +7,10 @@ decisions were later reversed.
 
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+## The take route's description says what a repeat take does (meta#300, meta#347)
+
+The route's description said taking a ship already manual "changes nothing and logs nothing". True only when the ship holds no task: a repeat take on a ship with a leftover task drops it and logs one `manual_task_dropped` (meta#289, pinned by `manualControl.test.ts`). The JSDoc, and so `openapi.json`, now say that. Description text only, no behaviour change.
+
 ## The tick skips the ship read while a wait runs (meta#312)
 
 Every tick called `getShip` for a ship with a pending wait (a flight, a cooldown), although resolving a wait needs no ship read. `FleetScheduler.tick()` now returns before `getShip` while `waitingUntil` has not elapsed, armed or paused alike; a paused ship with a future wait still counts as finishing. Waiting for a timer costs no read.

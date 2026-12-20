@@ -169,7 +169,9 @@ export class AutopilotController extends Controller {
   /**
    * Takes manual control of a ship (meta#191): the autopilot leaves it alone from its next tick. Operator only: the
    * service's own machine token also holds `fleet:control`. Any ship may be taken, row or not, because live mode locks
-   * every ship to hand actions. Taking a ship already manual changes nothing and logs nothing.
+   * every ship to hand actions. A repeat take on a ship that is already manual and holds no task changes nothing and logs
+   * nothing; on a ship with a leftover task it drops that task and logs one `manual_task_dropped` (never a second
+   * `ship_manual_control_taken`).
    */
   @Extension("x-auth", SCOPE_FLEET_CONTROL)
   @Post("ships/{shipSymbol}/manual")
