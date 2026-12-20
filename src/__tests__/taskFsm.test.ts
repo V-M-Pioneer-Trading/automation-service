@@ -1,7 +1,7 @@
 import type { Clock } from "../clock";
 import type { ContractRecord } from "../contractRepo";
 import { advanceContractTask, startContractTask } from "../contractTask";
-import type { ShipSnapshot } from "../gameClients";
+import { CopyNotFilledError, type Contract, type ShipSnapshot } from "../gameClients";
 import { advanceMiningTask, startMiningTask } from "../miningTask";
 import { advanceScoutTask, startScoutTask } from "../scoutTask";
 import type { ShipTask } from "../shipTaskRepo";
@@ -116,8 +116,29 @@ describe("refuelling", () => {
 });
 
 describe("contract purchase", () => {
+  // The stored copy as the game shows it: nothing done by hand. A default stub, because an unstubbed read rejects and
+  // the purchase would silently take the "copy unreadable, buy as today" path (meta#353).
+  const gameContract = (overrides: Partial<Contract> = {}, delivered = 0): Contract => ({
+    id: "C-1",
+    factionSymbol: "COSMIC",
+    type: "PROCUREMENT",
+    terms: {
+      deadline: "2026-06-01T00:00:00Z",
+      payment: { onAccepted: 1000, onFulfilled: 19000 },
+      deliver: [{ tradeSymbol: "IRON_ORE", destinationSymbol: "X1-DEST", unitsRequired: 10, unitsFulfilled: delivered }],
+    },
+    accepted: true,
+    fulfilled: false,
+    expiration: "2026-06-01T00:00:00Z",
+    deadlineToAccept: "2026-06-01T00:00:00Z",
+    ...overrides,
+  });
   const purchaseCtx = (overrides: Partial<TaskContext>) =>
-    ctx({ task: task({ taskKind: "contract", phase: "CONTRACT_PURCHASE", contractId: "C-1", asteroidWaypoint: null }), ...overrides });
+    ctx({
+      task: task({ taskKind: "contract", phase: "CONTRACT_PURCHASE", contractId: "C-1", asteroidWaypoint: null }),
+      clients: fakeGameClients({ getContracts: jest.fn().mockResolvedValue([gameContract()]) }),
+      ...overrides,
+    });
 
   it("tops the tank up at the procurement market before buying, so the delivery leg can't strand the ship", async () => {
     const refuel = jest.fn().mockResolvedValue({ data: {} });
@@ -146,6 +167,68 @@ describe("contract purchase", () => {
     });
     expect(purchase).toHaveBeenCalledWith("SHIP-1", "IRON_ORE", 5);
     expect(result).toMatchObject({ event: "contract_purchase", task: { phase: "CONTRACT_TRAVEL_TO_DESTINATION" } });
+  });
+
+  describe("a contract settled by hand before the purchase (meta#353)", () => {
+    const withCopy = (getContracts: jest.Mock, purchase: jest.Mock) => ({
+      ...purchaseCtx({ clients: fakeGameClients({ getContracts, purchase }) }),
+      contract,
+    });
+    const bought = () => jest.fn().mockResolvedValue({ data: { transaction: { totalPrice: 500 } } });
+
+    it("reads the stored copy once and buys when nothing was done by hand", async () => {
+      const getContracts = jest.fn().mockResolvedValue([gameContract()]);
+      const purchase = bought();
+      const result = await advanceContractTask(withCopy(getContracts, purchase));
+      expect(getContracts).toHaveBeenCalledTimes(1);
+      expect(purchase).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ event: "contract_purchase" });
+      expect(result?.handWork).toBeUndefined();
+    });
+
+    it.each([
+      ["fulfilled", gameContract({ fulfilled: true }, 10), { kind: "fulfilled" }],
+      ["delivered", gameContract({}, 10), { kind: "delivered" }],
+      ["partly delivered", gameContract({}, 5), { kind: "partlyDelivered", unitsRequired: 5 }],
+    ])("buys nothing and hands the outcome to the scheduler when the copy shows it %s", async (_name, game, outcome) => {
+      const purchase = bought();
+      const result = await advanceContractTask(withCopy(jest.fn().mockResolvedValue([game]), purchase));
+      expect(purchase).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ event: "contract_hand_work", handWork: outcome, task: { phase: "CONTRACT_PURCHASE" } });
+    });
+
+    it("buys as today when the copy cannot be read", async () => {
+      const purchase = bought();
+      const unread = jest.fn().mockRejectedValue(new CopyNotFilledError("503", "unavailable", "GET /copy/contracts: 503", { status: 503 }));
+      const result = await advanceContractTask(withCopy(unread, purchase));
+      expect(purchase).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ event: "contract_purchase" });
+    });
+
+    it("buys as today when the copy does not list the contract", async () => {
+      const purchase = bought();
+      const result = await advanceContractTask(withCopy(jest.fn().mockResolvedValue([gameContract({ id: "C-2" })]), purchase));
+      expect(purchase).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ event: "contract_purchase" });
+    });
+
+    it("reads no copy on a dock tick, a refuel tick, or when the purchase is skipped", async () => {
+      const getContracts = jest.fn().mockResolvedValue([gameContract()]);
+      const dock = jest.fn().mockResolvedValue({ data: {} });
+      const refuel = jest.fn().mockResolvedValue({ data: {} });
+      const orbit = ship({ nav: { systemSymbol: "X1", waypointSymbol: "X1-MARKET", status: "IN_ORBIT", route: { arrival: NOW.toISOString() } } });
+      const docking = await advanceContractTask({ ...purchaseCtx({ ship: orbit, clients: fakeGameClients({ getContracts, dock }) }), contract });
+      expect(docking?.event).toBe("contract_dock");
+      const refuelling = await advanceContractTask({
+        ...purchaseCtx({ ship: ship({ fuel: { current: 30, capacity: 100 } }), clients: fakeGameClients({ getContracts, refuel }) }),
+        contract,
+      });
+      expect(refuelling?.event).toBe("contract_refuel");
+      const full = ship({ cargo: { units: 10, capacity: 10, inventory: [{ symbol: "IRON_ORE", units: 10 }] } });
+      const skipped = await advanceContractTask({ ...purchaseCtx({ ship: full, clients: fakeGameClients({ getContracts }) }), contract });
+      expect(skipped?.event).toBe("contract_purchase_skipped");
+      expect(getContracts).not.toHaveBeenCalled();
+    });
   });
 
   it("skips the purchase when the hold already carries everything owed", async () => {

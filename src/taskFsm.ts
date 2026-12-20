@@ -1,4 +1,5 @@
 import type { Clock } from "./clock";
+import type { HandWork } from "./contractHandWork";
 import type { GameClients, NavRoute, ShipSnapshot } from "./gameClients";
 import type { ShipTask, TaskPhase } from "./shipTaskRepo";
 
@@ -39,6 +40,12 @@ export interface TickResult {
   event: string;
   detail: Record<string, unknown>;
   observations?: TickObservations;
+  /**
+   * Set only by the contract FSM, when the stored copy shows the operator settled the contract by hand before a
+   * purchase (meta#353). The task is unchanged and nothing was bought; the scheduler applies the outcome instead
+   * of saving the task.
+   */
+  handWork?: HandWork;
 }
 
 /** Everything an FSM needs to advance one ship by one action. */
