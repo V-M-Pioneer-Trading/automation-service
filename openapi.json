@@ -1631,7 +1631,7 @@
             }
           }
         },
-        "description": "Takes manual control of a ship (meta#191): the autopilot leaves it alone from its next tick. Operator only: the\nservice's own machine token also holds `fleet:control`. Any ship may be taken, row or not, because live mode locks\nevery ship to hand actions. Taking a ship already manual changes nothing and logs nothing.",
+        "description": "Takes manual control of a ship (meta#191): the autopilot leaves it alone from its next tick. Operator only: the\nservice's own machine token also holds `fleet:control`. Any ship may be taken, row or not, because live mode locks\nevery ship to hand actions. A repeat take on a ship that is already manual and holds no task changes nothing and logs\nnothing; on a ship with a leftover task it drops that task and logs one `manual_task_dropped` (never a second\n`ship_manual_control_taken`).",
         "tags": [
           "autopilot"
         ],
