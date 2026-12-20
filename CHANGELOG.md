@@ -7,6 +7,15 @@ decisions were later reversed.
 
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+## A contract settled by hand before the purchase buys nothing (meta#353)
+
+A contract fulfilled, or fully hand-delivered, while the ship was travelling to the procurement market or standing at `CONTRACT_PURCHASE` still bought a hold of goods for it: meta#304 reads the stored copy on the failure path only, and a purchase that succeeds is not one. Now `dispatchPurchase` reads the stored contracts copy (`getContracts()`, no game call) once, right before `purchase`, and runs `decideHandWork` on it (which now covers `CONTRACT_PURCHASE` like `CONTRACT_DELIVER`). The FSM returns `TickResult.handWork` with the task unchanged and nothing bought; the scheduler applies it through `applyHandWork` (extracted from `reconcileHandWork`), logs `contract_reconciled`, and saves nothing of the step. An outcome that cannot be applied (the row moved on) is a counted failure, bounded like any other.
+
+- One copy read per purchase call. Dock, refuel and travel-leg ticks read nothing. An unreadable copy, or a contract missing from it, buys as before.
+- Partly delivered: the tick lowers `units_required` and buys nothing; the next tick buys the new remainder (min of what is owed and the free hold). That one-tick delay is intended: the row owns the units owed (meta#279), so the number is never bought on before it is written.
+- Failure counters are not reset by this path (as in meta#304); the next successful tick resets them.
+- Known limit: goods already aboard stay in the hold after a `fulfilled` or `delivered` outcome, as after a hand-take.
+
 ## The take route's description says what a repeat take does (meta#300, meta#347)
 
 The route's description said taking a ship already manual "changes nothing and logs nothing". True only when the ship holds no task: a repeat take on a ship with a leftover task drops it and logs one `manual_task_dropped` (meta#289, pinned by `manualControl.test.ts`). The JSDoc, and so `openapi.json`, now say that. Description text only, no behaviour change.

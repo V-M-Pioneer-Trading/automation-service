@@ -1,4 +1,6 @@
+import { decideHandWork } from "./contractHandWork";
 import type { ContractRecord } from "./contractRepo";
+import type { Contract } from "./gameClients";
 import type { ContractPhase, ShipTask, TaskPhase } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
 import type {
@@ -91,6 +93,19 @@ async function dispatchPurchase(ctx: TaskContext, contract: ContractRecord): Pro
       event: "contract_purchase_skipped",
       detail: { shipSymbol: task.shipSymbol, reason: owed <= 0 ? "cargo already holds what's owed" : "cargo full" },
     };
+  }
+  // The operator may have settled the contract by hand while the ship travelled (meta#353): one read of the stored
+  // copy (no game call) before the only call that spends credits. An unreadable copy or a contract missing from it
+  // says nothing, so the ship buys as before; only the read is guarded, so a bug in the rule stays loud.
+  let game: Contract | undefined;
+  try {
+    game = (await clients.getContracts()).find((c) => c.id === contract.contractId);
+  } catch {
+    game = undefined;
+  }
+  const handWork = game === undefined ? null : decideHandWork(task, contract, game);
+  if (handWork !== null) {
+    return { task, event: "contract_hand_work", detail: { shipSymbol: task.shipSymbol, contractId: contract.contractId, kind: handWork.kind }, handWork };
   }
   const res = await clients.purchase(task.shipSymbol, tradeSymbol, units);
   return {

@@ -415,6 +415,18 @@ export class FleetScheduler {
       return;
     }
 
+    // The contract FSM found the work done by hand before it bought (meta#353): apply that, keep the task, save and log
+    // nothing of the step. An outcome that cannot be applied (the row moved on) is a counted failure, never a silent loop.
+    if (result.handWork !== undefined) {
+      if (!(await this.applyHandWork(task, result.handWork))) {
+        await this.handleTickFailure(
+          task,
+          new Error(`hand work could not be applied: ${result.handWork.kind}, contract row not assigned or not lowerable`)
+        );
+      }
+      return;
+    }
+
     if (result.event === "contract_fulfilled" && task.contractId !== null) {
       await this.deps.contracts.setStatus(task.contractId, "fulfilled");
     }
@@ -672,12 +684,13 @@ export class FleetScheduler {
   /**
    * A contract task whose deliver or fulfil the game refused may have been settled by hand (meta#304): `refreshFromGame`
    * never touches an `assigned` row and discovery runs on idle ticks only, which a working ship never has. Called from
-   * the failure path only, so a healthy tick pays nothing. Reads agent-service's stored copy (no game call). True when
-   * the failure was explained and applied; a copy that cannot be read, or shows nothing new, is false and the failure
-   * counts as before.
+   * the failure path only, so a healthy deliver or fulfil tick pays nothing; the purchase tick reads the copy itself
+   * right before it buys (meta#353) and hands the outcome to `applyHandWork`. Reads agent-service's stored copy (no
+   * game call). True when the failure was explained and applied; a copy that cannot be read, or shows nothing new, is
+   * false and the failure counts as before.
    */
   private async reconcileHandWork(task: ShipTask): Promise<boolean> {
-    const { clients, contracts, events, clock, pool } = this.deps;
+    const { clients, contracts } = this.deps;
     if (task.taskKind !== "contract" || task.contractId === null) return false;
     if (task.phase !== "CONTRACT_DELIVER" && task.phase !== "CONTRACT_FULFILL") return false; // the only phases a hand delivery refuses
     const contractId = task.contractId;
@@ -689,7 +702,15 @@ export class FleetScheduler {
     } catch {
       return false;
     }
-    if (outcome === null || !this.isStillLive()) return false;
+    if (outcome === null) return false;
+    return this.applyHandWork(task, outcome);
+  }
+
+  /** Applies what the stored copy showed (meta#304, meta#353); true when the row or the task changed, false when the row moved on. */
+  private async applyHandWork(task: ShipTask, outcome: HandWork): Promise<boolean> {
+    const { events, clock, pool } = this.deps;
+    const contractId = task.contractId;
+    if (contractId === null || !this.isStillLive()) return false;
 
     const applied = await withTransaction(pool, async (client) => {
       const repo = new ContractRepo(client, clock);
