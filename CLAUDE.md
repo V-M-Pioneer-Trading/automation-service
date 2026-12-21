@@ -32,7 +32,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `auth.ts` | Scope constants, `routePolicy` (what each tsoa route requires) and `declaring()`, the registrar that puts that declaration first on every tsoa route | clerk-client |
 | `scheduler.ts` | `FleetScheduler`: the tick (fleet read → replan → walk every ship of the copy: assign or advance one FSM step → persist) | planner, discovery, FSMs, repos, shipCapability (the discovery taker rule, meta#198), dispatchLock, gameClients |
 | `planner.ts` | `Planner`: one `DecisionContext` per decision, scores mining/contract/scout, pure `evaluateContract`, pure `evaluateShip`; `openWalk` (one shared read per fleet walk, meta#198) | scoring, routeCost, observations, repos, shipCapability (the capability mask, meta#198), gameClients (types), lookup |
-| `shipCapability.ts` | `cannotDo(ship, kind)` (meta#320): the reason a stored ship cannot do a kind of work, or null. Pure, fixed constants; unknown mounts are capable | gameClients types |
+| `shipCapability.ts` | `cannotDo(ship, kind)` (meta#320): the reason a stored ship cannot do a kind of work, or null. Pure, fixed constants; unknown mounts are capable. `unableOf(ship)` / `UnableKind`: every kind it refuses, with the reason, for Evaluate and the two task reads (meta#355) | gameClients types |
 | `evaluation.ts` | `evaluateShips`: the Evaluate read (meta#192), a store-only read for the named ships. Reads `getShips` (agent-service copy), `getAgent`, `getKnownSystems` once each and `getSystemWaypoints` once per charted system, then scores with the planner. Writes nothing | planner, clients, repos, shipCapability |
 | `contractDecisions.ts` | The operator's side of contracts (meta#193): `listContractDecisions` (the Contracts read: Postgres joined with agent-service's stored copy, no game call) and `acceptByHand` (the press: one transaction around row lock, copy read and at most one `acceptContract`) | contractRepo, eventLog, failureDetail, gameClients, knobs, scoring, transaction, clock, autopilotState and shipTaskRepo (types) |
 | `scoring.ts` | The credits-per-hour arithmetic. Pure, no imports from the rest of `src` | nothing |
@@ -172,15 +172,21 @@ for callers who look there first.
   counts as driven. It must mirror the tick, so both
   use `isIdle` and `hasPendingWait`: change one rule, change both (a drift-guard
   test compares the read with whether a paused tick takes a step once the wait has elapsed). The
-  read calls no client: it is a row read plus in-memory state, status and mode
-  read after the rows. A row whose wait elapsed reads `finishing` until the next
+  pause state calls no client: it is a row read plus in-memory state, status and mode
+  read after the rows. (The two reads' `unable` does read the stored copy, below.) A row whose wait elapsed reads `finishing` until the next
   tick; a ship in transit with no recorded wait reads `waiting`. **Pause answers
   after `scheduler.settled()`**, outside the lifecycle queue (as take does), because a
   tick that read the ship before Pause saves its result only after its game call
-  returns; abort is not held up. The wire type is an interface named `ShipTask`
-  in the autopilot controller extending the domain row (`ShipTaskRow`): a
-  differently named view type would make tsoa drop the `ShipTask` schema
-  consumers generate types for. **Known limits:** per process (a standby replica
+  returns; abort is not held up. The wire types live in the autopilot controller: `ShipTaskChange` extends the
+  domain row (`ShipTaskRow`) with `pauseState` and is what the four writes (take, back, pin, unpin) answer, with no
+  copy read; `ShipTask` extends it with the required `unable` (meta#355) and is what the two reads answer. Keep the
+  read type named `ShipTask`: a differently named read type would make tsoa drop the `ShipTask` schema consumers
+  generate types for. **`unable` on the reads** (meta#355) is `unableOf(ship)` (`shipCapability.ts`, the rule and
+  phrases Evaluate uses) over the stored copy: the list read reads its rows first and then makes one `readShips`
+  (`GET /copy/ships`, none for an empty list), the single read one `readShip` after its row (a 404 costs no call),
+  both capped at `UNABLE_READ_TIMEOUT_MS` (2 s, fixed). Any failed copy read, a ship missing from the copy or a
+  malformed one gives `unable: []` and the read still answers 200, with no log line (the `shortcut:` comment names
+  the load and the blind spot). **Known limits:** per process (a standby replica
   would read `finishing` and advance nothing); a game call already sent when
   Pause lands still lands.
 - **Idle predicate** is `asteroid_waypoint IS NULL AND contract_id IS NULL`
