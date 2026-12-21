@@ -11,8 +11,10 @@ export type PauseState = "finishing" | "waiting";
 
 /**
  * Derived on every read from the stored row and the lifecycle state: no stored
- * column, no game call. Every non-manual row is driven (meta#198: the scheduler
- * walks every ship of the copy). It mirrors
+ * column, no game call. Every non-manual row of a ship in the scheduler's last successful fleet read is driven
+ * (meta#198: the scheduler walks every ship of the copy); a row of a ship absent from it reads `null`, as no tick
+ * advances it. `fleet` is that read's symbols, held in memory (no read at request time); `null` before any fleet read
+ * has succeeded (boot, a standby replica), when every non-manual row counts as driven. It mirrors
  * the scheduler tick under Pause, using the same predicates (`isIdle`,
  * `hasPendingWait`), so the read and the tick cannot drift.
  *
@@ -23,11 +25,14 @@ export type PauseState = "finishing" | "waiting";
 export function pauseStateOf(
   task: ShipTask,
   status: AutopilotStatus,
-  mode: AutopilotMode | null
+  mode: AutopilotMode | null,
+  fleet: ReadonlySet<string> | null = null
 ): PauseState | null {
   if (status !== "paused") return null;
   // The autopilot does not drive a manual ship; the read already carries `manual`.
   if (task.manual) return null;
+  // Nor a ship the last fleet read did not list: a leftover row no tick advances.
+  if (fleet !== null && !fleet.has(task.shipSymbol)) return null;
   // Shadow never advances a row: paused-live comes back paused-shadow after a restart and nothing will finish.
   if (mode === "shadow") return "waiting";
   if (isIdle(task)) return "waiting";

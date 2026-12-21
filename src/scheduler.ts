@@ -103,6 +103,8 @@ const mayDiscoverWith = (row: ShipTask, ship: ShipSnapshot): boolean => mayTakeC
 
 /** The fleet-level key of the tick source's denied streaks: a failure no ship can be named for (the fleet read). */
 const FLEET_STREAK = "";
+// The replan source's one run, in the same map as the tick source's runs; no ship symbol contains a space.
+const REPLAN_STREAK = " replan";
 
 /** `reportedNoTarget`'s spell key for an unpinned ship (meta#198 W7). */
 const NO_PIN = "none";
@@ -184,12 +186,11 @@ export class FleetScheduler {
   private standbyLogged = false;
   // Runs of identical `denied` failures, so a stuck ship is reported instead of looping silently. The tick source keeps
   // one run per ship (meta#198), plus FLEET_STREAK for a failure no ship can be named for; the replan source keeps one
-  // run. Sources are kept apart because they run at different rates: a replan fails once per replan interval with many
+  // run (REPLAN_STREAK). Sources are kept apart because they run at different rates: a replan fails once per replan interval with many
   // clean ticks between, and those clean ticks say nothing about the replan. Only a clean outcome of the SAME source
   // resets its run (a replan that completes; that ship's step that completes), and so does any change of lifecycle
   // (pause, abort, re-arm, mode). In memory on purpose: a restart restarts it.
-  private readonly tickStreaks = new Map<string, { key: string; count: number }>();
-  private replanStreak: { key: string; count: number } | null = null;
+  private readonly streaks = new Map<string, { key: string; count: number }>();
   // Ships whose step failed this tick (and FLEET_STREAK when the tick itself did): a failed step keeps its run.
   private readonly failedThisTick = new Set<string>();
   private replanError: unknown = null;
@@ -206,6 +207,15 @@ export class FleetScheduler {
   private readonly reportedNoTarget = new Map<string, string>();
   // Ships already reported as sitting in an uncharted system, ship -> that system (meta#198): one event per spell.
   private readonly reportedUncharted = new Map<string, string>();
+  /**
+   * The symbols of the last successful fleet read, so the pause-state read can tell a leftover row from a driven one
+   * without a read of its own (meta#198 T2); null until a fleet read has succeeded in this process (boot, a standby
+   * replica), when every non-manual row counts as driven.
+   */
+  private fleetRead: ReadonlySet<string> | null = null;
+  get lastFleet(): ReadonlySet<string> | null {
+    return this.fleetRead;
+  }
   // The unit of work in flight (one ship's step, a replan), which `settled()` waits for (meta#198 W3).
   private inFlight: Promise<unknown> | null = null;
 
@@ -218,14 +228,27 @@ export class FleetScheduler {
     this.loop = new IntervalLoop(deps.intervalMs, () => this.runTick(), async (err) => {
       const source: FailureSource = err === this.replanError ? "replan" : "tick";
       if (source === "tick") this.failedThisTick.add(FLEET_STREAK);
-      const shipSymbol = this.requestedShipOf(err);
-      await deps.events.append("mining_tick_error", {
-        ...(shipSymbol !== undefined ? { shipSymbol } : {}),
-        request: logFailure("mining_tick_error", err),
-        failureKind: verdictOf(err),
-      });
-      await this.noteFailure(err, source, shipSymbol);
+      await this.recordStepFailure(err, source, this.requestedShipOf(err));
     });
+  }
+
+  /**
+   * The pair every caught failure records: one `mining_tick_error` (naming the ship when one is known, plus any of the
+   * row's counters in `extra`) and its count towards the source's denied run.
+   */
+  private async recordStepFailure(
+    err: unknown,
+    source: FailureSource,
+    shipSymbol: string | undefined,
+    extra: Record<string, unknown> = {}
+  ): Promise<void> {
+    await this.deps.events.append("mining_tick_error", {
+      ...(shipSymbol !== undefined ? { shipSymbol } : {}),
+      request: logFailure("mining_tick_error", err),
+      failureKind: verdictOf(err),
+      ...extra,
+    });
+    await this.noteFailure(err, source, shipSymbol);
   }
 
   /** The ship the failing call asked about, when it said so; a fleet-level failure names none (meta#198 W4). */
@@ -247,12 +270,11 @@ export class FleetScheduler {
     await this.tick();
     // Reached only when the tick completed (a fleet read or replan failure
     // throws past here). Shadow counts: its failures are real ones.
-    if (!this.failedThisTick.has(FLEET_STREAK) && state.getStatus() === "armed") this.tickStreaks.delete(FLEET_STREAK);
+    if (!this.failedThisTick.has(FLEET_STREAK) && state.getStatus() === "armed") this.streaks.delete(FLEET_STREAK);
   }
 
   private clearStreaks(): void {
-    this.tickStreaks.clear();
-    this.replanStreak = null;
+    this.streaks.clear();
   }
 
   /**
@@ -265,17 +287,15 @@ export class FleetScheduler {
   private async noteFailure(err: unknown, source: FailureSource, shipSymbol: string | undefined): Promise<void> {
     // Nothing is recorded for a loop that was stopped or an aborted fleet.
     if (this.loop.stopped || this.deps.state.getStatus() === "aborted") return;
-    const streakOf = shipSymbol ?? FLEET_STREAK;
+    const run = source === "replan" ? REPLAN_STREAK : (shipSymbol ?? FLEET_STREAK);
     if (verdictOf(err) !== "denied") {
-      if (source === "replan") this.replanStreak = null;
-      else this.tickStreaks.delete(streakOf);
+      this.streaks.delete(run);
       return;
     }
-    const key = `${streakOf}|${String(err)}`;
-    const streak = source === "replan" ? this.replanStreak : this.tickStreaks.get(streakOf);
+    const key = `${shipSymbol ?? FLEET_STREAK}|${String(err)}`;
+    const streak = this.streaks.get(run);
     const count = streak?.key === key ? streak.count + 1 : 1;
-    if (source === "replan") this.replanStreak = { key, count };
-    else this.tickStreaks.set(streakOf, { key, count });
+    this.streaks.set(run, { key, count });
     // Every multiple, not just the first: a failure that outlasts the anomaly
     // cooldown must page again, and the cooldown dedupes the ones inside it.
     if (count % REPEATED_DENIED_THRESHOLD !== 0) return;
@@ -400,6 +420,7 @@ export class FleetScheduler {
     // The fleet is the copy's ship list (meta#198 W1): one store read per tick, no game call, ordered by symbol. A ship
     // new in the copy is walked from the next tick on; each step uses this list's snapshot (no per-ship getShip).
     const ships = [...(await clients.getShips())].sort((a, b) => (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0));
+    this.fleetRead = new Set(ships.map((ship) => ship.symbol));
     const walk: Walk = { ships, mode: state.getMode(), discovered: false };
 
     // A replan that considered a ship already spent its one action for this
@@ -410,7 +431,7 @@ export class FleetScheduler {
       try {
         const result = await this.unit(() => this.maybeReplan(walk));
         if (result !== null) {
-          this.replanStreak = null; // a replan ran to completion
+          if (!this.failedThisTick.has(REPLAN_STREAK)) this.streaks.delete(REPLAN_STREAK); // a replan ran clean
           replanned = result;
         }
       } catch (err) {
@@ -428,21 +449,20 @@ export class FleetScheduler {
 
   /** One ship's step, its failure caught for that ship (meta#198 W4): same events, that ship's symbol, the walk goes on. */
   private async stepShipIsolated(ship: ShipSnapshot, walk: Walk): Promise<void> {
-    const { events, state } = this.deps;
+    const { state } = this.deps;
     try {
       await this.stepShip(ship, walk);
     } catch (err) {
       this.failedThisTick.add(ship.symbol);
       try {
-        await events.append("mining_tick_error", { shipSymbol: ship.symbol, request: logFailure("mining_tick_error", err), failureKind: verdictOf(err) });
-        await this.noteFailure(err, "tick", ship.symbol);
+        await this.recordStepFailure(err, "tick", ship.symbol);
       } catch (logErr) {
         console.error(`automation-service: could not record the failure of ${ship.symbol}'s step`, logErr);
       }
       return;
     }
     // Only that ship's clean step ends its run (meta#198 W4). Shadow counts: its failures are real ones.
-    if (!this.failedThisTick.has(ship.symbol) && state.getStatus() === "armed") this.tickStreaks.delete(ship.symbol);
+    if (!this.failedThisTick.has(ship.symbol) && state.getStatus() === "armed") this.streaks.delete(ship.symbol);
   }
 
   /**
@@ -673,10 +693,25 @@ export class FleetScheduler {
       }
     }
     const plannerWalk = plannable.length > 0 ? await this.plannerWalkOf(walk) : null;
-    // Greedy in walk order (meta#198 W5): each decision reads the spend the earlier ones committed.
-    if (plannerWalk !== null) for (const { task, ship } of plannable) await this.assignTarget(task, ship, walk, plannerWalk);
+    // Greedy in walk order (meta#198 W5): each decision reads the spend the earlier ones committed. Each assignment's
+    // failure is caught for that ship, like a walk step (meta#198 T1): the replan goes on to the remaining idle ships.
+    if (plannerWalk !== null) for (const { task, ship } of plannable) await this.assignIsolated(task, ship, walk, plannerWalk);
     await this.deps.events.append("replan_executed", { reason, shipsConsidered: idle.length });
     return new Set(idle.map((t) => t.shipSymbol));
+  }
+
+  /** One idle ship's assignment inside a replan, its failure caught for that ship and counted in the replan's run. */
+  private async assignIsolated(task: ShipTask, ship: ShipSnapshot, walk: Walk, plannerWalk: PlannerWalk): Promise<void> {
+    try {
+      await this.assignTarget(task, ship, walk, plannerWalk);
+    } catch (err) {
+      this.failedThisTick.add(REPLAN_STREAK); // a replan with a failed assignment keeps the replan's run
+      try {
+        await this.recordStepFailure(err, "replan", ship.symbol);
+      } catch (logErr) {
+        console.error(`automation-service: could not record the failure of ${ship.symbol}'s assignment`, logErr);
+      }
+    }
   }
 
   /**
@@ -721,8 +756,7 @@ export class FleetScheduler {
       } catch (err) {
         walk.planner = null;
         this.failedThisTick.add(FLEET_STREAK);
-        await this.deps.events.append("mining_tick_error", { request: logFailure("mining_tick_error", err), failureKind: verdictOf(err) });
-        await this.noteFailure(err, "tick", undefined);
+        await this.recordStepFailure(err, "tick", undefined);
       }
     }
     return walk.planner;
@@ -946,15 +980,10 @@ export class FleetScheduler {
       unrelatedFailureCount: task.unrelatedFailureCount + (blamesTarget ? 0 : 1),
     };
     this.failedThisTick.add(shipSymbol);
-    await events.append("mining_tick_error", {
-      shipSymbol,
-      request: logFailure("mining_tick_error", err),
-      failureKind: kind,
+    await this.recordStepFailure(err, "tick", shipSymbol, {
       failureCount: counted.failureCount,
       unrelatedFailureCount: counted.unrelatedFailureCount,
     });
-
-    await this.noteFailure(err, "tick", shipSymbol);
 
     // Same discard invariant as the success path: an abort or a switch to
     // shadow mode mid-flight must stop this failure from mutating ship_task.

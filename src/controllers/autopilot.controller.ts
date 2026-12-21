@@ -62,7 +62,7 @@ function withPauseState({ state, scheduler }: AutopilotDeps, rows: ShipTaskRow[]
   const status = state.getStatus();
   const mode = state.getMode();
   // The ship routes exist only with a scheduler; without one nothing is driven, so nothing is pausing.
-  return rows.map((row) => ({ ...row, pauseState: scheduler === null ? null : pauseStateOf(row, status, mode) }));
+  return rows.map((row) => ({ ...row, pauseState: scheduler === null ? null : pauseStateOf(row, status, mode, scheduler.lastFleet) }));
 }
 
 /** Runs a contracts call and answers a refusal of the domain module as the `HttpError` of the same status and message. */

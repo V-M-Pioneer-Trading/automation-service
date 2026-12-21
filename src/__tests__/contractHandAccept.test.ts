@@ -263,6 +263,10 @@ describe("Contracts read and hand accept (meta#193)", () => {
         fleet = [SHIP, "OTHER-2", "NEW-3"]; // a ship new in the copy, no row yet: it may fly it
         expect(await waiting(live())).toBeNull();
       });
+      it("a copy with no ships is neither manual nor pinned away (meta#198 T4)", async () => {
+        fleet = [];
+        expect(await waiting(live())).toBeNull();
+      });
       it("reserve floor, by the planner's own rule", async () => {
         credits = 10_000; // cost 10,200
         expect(await waiting(live())).toBe("reserve-floor");

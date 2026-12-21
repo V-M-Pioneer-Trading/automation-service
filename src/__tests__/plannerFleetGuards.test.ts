@@ -279,7 +279,7 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
       expect((await read()).find((d) => d.contractId === "C-B")?.waiting).toBeNull();
       copyShips = [worker(0)];
       expect((await read()).find((d) => d.contractId === "C-B")?.waiting).toBe("reserve-floor");
-      copyShips = [{ ...worker(0), symbol: "OTHER-9" }]; // the worker gone from the copy (meta#198: an empty copy reads manual, no ship to fly it)
+      copyShips = [{ ...worker(0), symbol: "OTHER-9" }]; // the worker gone from the copy: its row reserves nothing
       expect((await read()).find((d) => d.contractId === "C-B")?.waiting).toBeNull();
     });
   });

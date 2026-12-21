@@ -315,6 +315,26 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
       expect(actionsOf("B-2")).toEqual([]);
       expect((await tasks.get("A-1"))?.waitingUntil).toBeNull(); // the wait was resolved
     });
+
+    it("T2: a row of a ship absent from the last fleet read reads null; before any fleet read every row counts as driven", async () => {
+      put(miner("A-1", "X1-BELT"));
+      update("A-1", (s) => ({ ...s, nav: { ...s.nav, status: "IN_ORBIT" } }));
+      const later = new Date(NOW.getTime() + 60_000); // not elapsed: the paused tick leaves both waits pending
+      await working("A-1", { phase: "EXTRACT", waitingUntil: later });
+      await working("GONE-9", { phase: "EXTRACT", waitingUntil: later }); // left over: not a ship of the copy
+      state.arm("live");
+      state.pause();
+      const s = build();
+      const row = async (symbol: string) => {
+        const t = await tasks.get(symbol);
+        if (t === null) throw new Error(`no row for ${symbol}`);
+        return t;
+      };
+      expect(pauseStateOf(await row("GONE-9"), "paused", "live", s.lastFleet)).toBe("finishing"); // no fleet read yet
+      await s.forceTick();
+      expect(pauseStateOf(await row("GONE-9"), "paused", "live", s.lastFleet)).toBeNull();
+      expect(pauseStateOf(await row("A-1"), "paused", "live", s.lastFleet)).toBe("finishing");
+    });
   });
 
   describe("criterion 4: reads per tick", () => {
@@ -494,6 +514,29 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
       await tick;
       await s.forceTick();
       expect(actionsOf("B-2")).toEqual([]);
+    });
+
+    it("T1: idle ship A's planner throws during a replan: ship B is still assigned, the event names A, the replan is logged", async () => {
+      const original = Object.getOwnPropertyDescriptor(Planner.prototype, "assignTarget")?.value as Planner["assignTarget"]; // the real method, called on the spied instance
+      const assign = jest.spyOn(Planner.prototype, "assignTarget").mockImplementation(function (this: Planner, input) {
+        if (input.ship.symbol === "A-1") return Promise.reject(new Error("boom"));
+        return original.call(this, input);
+      });
+      try {
+        put(miner("A-1"), miner("B-2"));
+        await tasks.getOrCreate("A-1");
+        await tasks.getOrCreate("B-2");
+        state.arm("live");
+        const s = build();
+        s.requestReplan("test");
+        await s.forceTick();
+        expect((await decisionsFor("B-2")).length).toBe(1);
+        expect(await decisionsFor("A-1")).toEqual([]);
+        expect((await eventsOf("mining_tick_error")).map((e) => e.detail.shipSymbol)).toEqual(["A-1"]);
+        expect(await eventsOf("replan_executed")).toHaveLength(1);
+      } finally {
+        assign.mockRestore();
+      }
     });
 
     it("ship A's step throws: ship B still advances, and the event names A", async () => {

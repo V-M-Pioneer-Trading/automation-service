@@ -124,12 +124,13 @@ export async function listContractDecisions(deps: ContractDecisionDeps): Promise
     tasks.listAll(),
   ]);
   // The fleet is the copy's ships (meta#198 W11), with their rows (a ship with no row yet is neither manual nor pinned).
-  // `manual`: no ship of the fleet is out of manual control. `pinned-away`: every ship out of it is pinned away from
-  // contracts. One copy read, no game call.
+  // `manual`: the fleet has ships and none is out of manual control. `pinned-away`: every ship out of it is pinned away
+  // from contracts. A copy with no ships is neither (meta#198 T4): no rule speaks for a fleet that is not there. One
+  // copy read, no game call.
   const rowOf = new Map(taskRows.map((t) => [t.shipSymbol, t]));
   const driven = ships.filter((s) => rowOf.get(s.symbol)?.manual !== true);
-  const allManual = driven.length === 0;
-  const allPinnedAway = driven.every((s) => {
+  const allManual = ships.length > 0 && driven.length === 0;
+  const allPinnedAway = driven.length > 0 && driven.every((s) => {
     const pin = rowOf.get(s.symbol)?.pinnedKind ?? null;
     return pin !== null && pin !== "contract";
   });
