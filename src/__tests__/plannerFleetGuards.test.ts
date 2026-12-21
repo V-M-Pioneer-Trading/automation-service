@@ -262,10 +262,10 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
       copyShips = [worker(), MINER]; // the Contracts read takes its ship's snapshot from the copy
       const state = new AutopilotState();
       state.arm("live");
-      const decisions = await listContractDecisions({ pool, clock, clients, knobs: new KnobRepo(pool), state, tasks: new ShipTaskRepo(pool, clock), shipSymbol: WORKER });
+      const decisions = await listContractDecisions({ pool, clock, clients, knobs: new KnobRepo(pool), state, tasks: new ShipTaskRepo(pool, clock) });
       expect(decisions.find((d) => d.contractId === "C-B")?.waiting).toBe("reserve-floor");
       credits = 300_000;
-      const later = await listContractDecisions({ pool, clock, clients, knobs: new KnobRepo(pool), state, tasks: new ShipTaskRepo(pool, clock), shipSymbol: WORKER });
+      const later = await listContractDecisions({ pool, clock, clients, knobs: new KnobRepo(pool), state, tasks: new ShipTaskRepo(pool, clock) });
       expect(later.find((d) => d.contractId === "C-B")?.waiting).toBeNull();
     });
 
@@ -274,12 +274,12 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
       credits = 100_000;
       const state = new AutopilotState();
       state.arm("live");
-      const read = () => listContractDecisions({ pool, clock, clients, knobs: new KnobRepo(pool), state, tasks: new ShipTaskRepo(pool, clock), shipSymbol: WORKER });
+      const read = () => listContractDecisions({ pool, clock, clients, knobs: new KnobRepo(pool), state, tasks: new ShipTaskRepo(pool, clock) });
       copyShips = [worker(30)];
       expect((await read()).find((d) => d.contractId === "C-B")?.waiting).toBeNull();
       copyShips = [worker(0)];
       expect((await read()).find((d) => d.contractId === "C-B")?.waiting).toBe("reserve-floor");
-      copyShips = [];
+      copyShips = [{ ...worker(0), symbol: "OTHER-9" }]; // the worker gone from the copy (meta#198: an empty copy reads manual, no ship to fly it)
       expect((await read()).find((d) => d.contractId === "C-B")?.waiting).toBeNull();
     });
   });

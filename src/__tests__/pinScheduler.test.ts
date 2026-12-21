@@ -68,9 +68,9 @@ describe("pinned ships and the scheduler (meta#192)", () => {
 
   const recordingClients = (): GameClients =>
     fakeGameClients({
-      getShip: (symbol: string) => {
-        calls.push(`getShip ${symbol}`);
-        return Promise.resolve(ship());
+      getShips: () => {
+        calls.push("getShips");
+        return Promise.resolve([ship()]);
       },
       getContracts: () => {
         calls.push("getContracts");
@@ -86,6 +86,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
 
   // The planner is not under test here: it answers whatever the test set, and counts as a call.
   const fakePlanner = {
+    openWalk: () => Promise.resolve({ shared: undefined, waypoints: new Map() }),
     assignTarget: async (params: { pin?: TaskKind | null }) => {
       calls.push("planner");
       plannerPins.push(params.pin ?? null);
@@ -108,7 +109,6 @@ describe("pinned ships and the scheduler (meta#192)", () => {
       marketIntel: new MarketIntelRepo(pool, clock),
       observations: new ObservationRepo(pool, clock),
       pool,
-      shipSymbol: SHIP,
       intervalMs: 100_000,
       replanIntervalMs,
     });
@@ -185,16 +185,17 @@ describe("pinned ships and the scheduler (meta#192)", () => {
       const s = build();
       await pinTo(kind);
       await s.forceTick();
-      expect(calls).toEqual([`getShip ${SHIP}`, "planner"]);
+      expect(calls).toEqual(["getShips", "planner"]);
     });
 
-    // The pin commits while the tick is awaiting getShip: the row read before it is stale, so discovery must read the pin again.
+    // The pin commits while the step awaits the walk's systems read (meta#198: after the row read, before discovery):
+    // the row read before it is stale, so discovery must read the pin again.
     const clientsPinningDuringGetShip = (): GameClients => {
       const recording = recordingClients();
       return {
         ...recording,
-        getShip: async (symbol: string) => {
-          const answer = await recording.getShip(symbol);
+        getKnownSystems: async () => {
+          const answer = await recording.getKnownSystems();
           await tasks().setPin(SHIP, "mining");
           return answer;
         },
@@ -206,16 +207,16 @@ describe("pinned ships and the scheduler (meta#192)", () => {
       await tasks().getOrCreate(SHIP);
       const s = build(fakePlanner, clientsPinningDuringGetShip());
       await s.forceTick();
-      expect(calls).toEqual([`getShip ${SHIP}`, "planner"]);
+      expect(calls).toEqual(["getShips", "planner"]);
     });
 
-    it("replan, a pin committed during its getShip: no getContracts, no acceptContract (one ship read serves discovery and the assignment, meta#198)", async () => {
+    it("replan, a pin committed during its systems read: no getContracts, no acceptContract (one ship read serves discovery and the assignment, meta#198)", async () => {
       state.arm("live");
       await tasks().getOrCreate(SHIP);
       const s = build(fakePlanner, clientsPinningDuringGetShip());
       s.requestReplan("manual");
       await s.forceTick();
-      expect(calls).toEqual([`getShip ${SHIP}`, "planner"]);
+      expect(calls).toEqual(["getShips", "planner"]);
     });
 
     it("tick, unpinned: discovery runs as before", async () => {
@@ -223,7 +224,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
       state.arm("live");
       const s = build();
       await s.forceTick();
-      expect(calls).toEqual([`getShip ${SHIP}`, "getContracts", "planner"]);
+      expect(calls).toEqual(["getShips", "getContracts", "planner"]);
     });
 
     it("tick, pinned to contract: discovery runs", async () => {
@@ -241,7 +242,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
       await pinTo("mining");
       s.requestReplan("manual");
       await s.forceTick();
-      expect(calls).toEqual([`getShip ${SHIP}`, "planner"]);
+      expect(calls).toEqual(["getShips", "planner"]);
       expect(calls.some((c) => c.startsWith("acceptContract"))).toBe(false);
     });
 
@@ -377,7 +378,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
       await pinTo("contract");
       calls.length = 0;
       await s.forceTick();
-      expect(calls).toEqual([`getShip ${SHIP}`]); // the FSM's step, never the planner
+      expect(calls).toEqual(["getShips"]); // the FSM's step, never the planner
       expect(await tasks().get(SHIP)).toMatchObject({ taskKind: running?.taskKind, asteroidWaypoint: running?.asteroidWaypoint, pinnedKind: "contract" });
 
       // The task completes (idleTask spreads the row): the pin is still there for the next decision.
@@ -434,14 +435,14 @@ describe("pinned ships and the scheduler (meta#192)", () => {
       expect(await eventsOf("planner_no_viable_target")).toHaveLength(3);
     });
 
-    it("unpinned behaviour is unchanged: two events every tick, no pinnedKind key", async () => {
+    it("unpinned reports once per spell too (meta#198 W7: a pool of idle ships must not log a pair each a tick), no pinnedKind key", async () => {
       state.arm("live");
       const s = build();
       await s.forceTick();
       await s.forceTick();
-      expect(await eventsOf("planner_assignment")).toHaveLength(2);
+      expect(await eventsOf("planner_assignment")).toHaveLength(1);
       const none = await eventsOf("planner_no_viable_target");
-      expect(none).toHaveLength(2);
+      expect(none).toHaveLength(1);
       expect(none[0].detail).toEqual({ shipSymbol: SHIP });
     });
 
@@ -499,7 +500,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
 
     const realBuild = () => {
       const clients = fakeGameClients({
-        getShip: () => Promise.resolve({ ...ship(), nav: { ...ship().nav, waypointSymbol: "X1-HOME" } }),
+        getShips: () => Promise.resolve([{ ...ship(), nav: { ...ship().nav, waypointSymbol: "X1-HOME" } }]),
         getContracts: () => Promise.resolve([]),
         getKnownSystems: () => Promise.resolve([{ symbol: "X1", charted: true }]),
         getAgent: () => Promise.resolve({ credits: 1_000_000 }),

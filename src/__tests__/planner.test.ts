@@ -9,6 +9,7 @@ import { bearer, machineBearer, TEST_MACHINE } from "../testSupport/authTokens";
 import { createPool, migrate } from "../db";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
+import { copyShipBody, isCopyShipRead } from "../testSupport/copyShips";
 
 interface Candidate {
   waypoint: string;
@@ -119,8 +120,8 @@ describe("automation-service planner (meta#10)", () => {
         respondJson(res, 200, { credits });
         return;
       }
-      if (req.url === "/copy/ships/MINING-1" && req.method === "GET") {
-        respondJson(res, 200, makeShip());
+      if (isCopyShipRead(req.method, req.url, "MINING-1")) {
+        respondJson(res, 200, copyShipBody(req.url, makeShip()));
         return;
       }
       if (req.url === "/copy/contracts" && req.method === "GET") {
@@ -189,7 +190,6 @@ describe("automation-service planner (meta#10)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
-      miningShipSymbol: "MINING-1",
       schedulerIntervalMs: 100_000, // never fires on its own; forceFleetTick drives every tick
       replanIntervalMs: 300_000,
     });

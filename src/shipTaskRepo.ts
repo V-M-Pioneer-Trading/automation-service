@@ -230,7 +230,8 @@ export class ShipTaskRepo {
   async listIdle(shipSymbols: string[]): Promise<ShipTask[]> {
     const { rows } = await this.pool.query<TaskRow>(
       `SELECT ${TASK_COLUMNS} FROM ship_task
-       WHERE asteroid_waypoint IS NULL AND contract_id IS NULL AND NOT manual AND ship_symbol = ANY($1::text[])`,
+       WHERE asteroid_waypoint IS NULL AND contract_id IS NULL AND NOT manual AND ship_symbol = ANY($1::text[])
+       ORDER BY ship_symbol`,
       [shipSymbols]
     );
     return rows.map(rowToTask);

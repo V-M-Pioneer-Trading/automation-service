@@ -7,6 +7,19 @@ decisions were later reversed.
 
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+## The autopilot drives every ship of the stored copy (meta#198)
+
+The fleet scheduler drove one configured ship (`MINING_SHIP_SYMBOL`). Each tick now reads agent-service's stored ship list once (`getShips`, no game call) and walks every ship in it, ordered by symbol, one action per ship, each step on that list's snapshot (no per-ship `getShip`). A ship new in the copy is driven from the next tick, no restart.
+
+- **Lifecycle per ship.** Before each ship's step the walk re-reads the lifecycle: a stop, an abort or a mode switch ends the walk; paused only resolves a recorded wait; then the row (manual skip with the live backstop drop, the pin) and, in shadow, that ship's preview.
+- **`settled()` waits for one unit**: one ship's step (with the discovery pass when that ship is the taker) or a replan, so take, back and pause answer after at most one unit.
+- **Isolation.** One ship's throw is that ship's: `mining_tick_error` names it and the walk goes on. Denied runs are per ship, reset only by that ship's clean step; the fleet read and the replan keep one run each. `repeated_denied_tripped` drops `configuredShipSymbol` (ai-service reads it; its side is out of scope here). `dispatch_standby` drops `shipSymbol`.
+- **Shared reads per walk.** `Planner.openWalk` reads balance, knobs and calibration once per walk, `getKnownSystems` once, `getSystemWaypoints` once per system; the committed spend is still read per decision, over the copy fleet. Discovery runs once per tick for the first idle taker in walk order, before the walk's planner read.
+- **Once per spell for every ship.** `planner_no_viable_target` and `planner_assignment` are logged once per (ship, pin-or-none) spell for unpinned ships too, so a pool of idle ships does not log a pair each a tick.
+- **Shadow previews every ship**, with per-ship memory; each ship is previewed alone (known limit: several may preview the same contract).
+- **Lock key `dispatch:fleet`**, `listIdle` ordered by symbol, `pauseStateOf(task, status, mode)` (every non-manual row is driven).
+- **Contracts read.** `waiting: manual` when no ship of the copy is out of manual control, `pinned-away` when every ship out of it is pinned away; one copy ship-list read.
+- `MINING_SHIP_SYMBOL` is no longer read (a value still set is ignored); the service starts without it. Known limit: which ship takes a contract when several could is greedy walk order.
 ## Planner guards for a many-ship fleet (meta#198)
 
 The first part of driving every ship of the stored copy: rules the planner and contract discovery need once ships differ, each safe on today's single-ship scheduler.
@@ -16,7 +29,7 @@ The first part of driving every ship of the stored copy: rules the planner and c
 - **Charted systems only.** The tick, the replan and the shadow preview read navigation-service's stored `/systems` once and plan no ship outside a `charted: true` system (no waypoint read, no discovery, no assignment); one `planner_system_not_charted` per spell.
 - **Discovery taker.** Contract discovery (it accepts) runs only for an idle ship whose pin allows contracts, that has a cargo hold, in a charted system; else no discovery that tick or replan and offers stay unseen.
 - **Reserve floor across ships.** Every floor is judged on the balance minus the not-yet-bought share of assigned contracts in any phase before fulfilment: owed (`contract.units_required - ship_task.units_delivered`) minus the contract good the ship's snapshot holds (`ContractRepo.committedSpend(fleet: ShipSnapshot[])`, `floorCredits`); a ship missing from the fleet reserves nothing, for the planner, Evaluate and the Contracts read alike. `planner_assignment` adds `committedCredits`; replay uses it. Fuel of mining and scout tasks in flight is not reserved (accepted limit).
-- `Planner.assignTarget` takes a required `fleet`, `loadContext` and `loadShared` a required fleet too. No knob, endpoint, field or migration.
+- `Planner.assignTarget` takes a required `fleet`, `loadContext` and `loadShared` a required fleet too. No knob, endpoint or migration; `planner_assignment` gains one field (`committedCredits`), which replay reads. Replay also judges the floor on the recorded `estimatedFuelCost` (0 for a fuel-free ship), falling back to the distance for older rows.
 ## A contract settled by hand before the purchase buys nothing (meta#353)
 
 A contract fulfilled, or fully hand-delivered, while the ship was travelling to the procurement market or standing at `CONTRACT_PURCHASE` still bought a hold of goods for it: meta#304 reads the stored copy on the failure path only, and a purchase that succeeds is not one. Now `dispatchPurchase` reads the stored contracts copy (`getContracts()`, no game call) once, right before `purchase`, and runs `decideHandWork` on it (which now covers `CONTRACT_PURCHASE` like `CONTRACT_DELIVER`). The FSM returns `TickResult.handWork` with the task unchanged and nothing bought; the scheduler applies it through `applyHandWork` (extracted from `reconcileHandWork`), logs `contract_reconciled`, and saves nothing of the step. An outcome that cannot be applied (the row moved on) is a counted failure, bounded like any other.

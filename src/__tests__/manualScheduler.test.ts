@@ -68,12 +68,12 @@ describe("manual ships and the scheduler (meta#191)", () => {
     cargo: { units: 0, capacity: 10, inventory: [] },
   });
 
-  /** Every call recorded; getShip and an empty contract list answered, anything else rejects (fakeGameClients). */
+  /** Every call recorded; the fleet read and an empty contract list answered, anything else rejects (fakeGameClients). */
   const recordingClients = (extra: Partial<GameClients> = {}): GameClients =>
     fakeGameClients({
-      getShip: (symbol: string) => {
-        calls.push(`getShip ${symbol}`);
-        return Promise.resolve(ship());
+      getShips: () => {
+        calls.push("getShips");
+        return Promise.resolve([ship()]);
       },
       getContracts: () => {
         calls.push("getContracts");
@@ -86,11 +86,14 @@ describe("manual ships and the scheduler (meta#191)", () => {
 
   // The planner is not under test here: it answers whatever the test set, and counts as a call.
   const planner = {
+    openWalk: () => Promise.resolve({ shared: undefined, waypoints: new Map() }),
     assignTarget: () => {
       calls.push("planner");
       return Promise.resolve(nextAssignment);
     },
   } as unknown as Planner;
+  /** Every call but the tick's fleet read (meta#198: one `getShips` per tick whatever the ships' state). */
+  const shipCalls = () => calls.filter((c) => c !== "getShips");
 
   const build = (clients: GameClients = recordingClients(), replanIntervalMs = 300_000) => {
     const knobs = new KnobRepo(pool);
@@ -106,7 +109,6 @@ describe("manual ships and the scheduler (meta#191)", () => {
       marketIntel: new MarketIntelRepo(pool, clock),
       observations: new ObservationRepo(pool, clock),
       pool,
-      shipSymbol: SHIP,
       intervalMs: 100_000,
       replanIntervalMs,
     });
@@ -167,7 +169,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
 
       await s.forceTick();
 
-      expect(calls).toEqual([]);
+      expect(shipCalls()).toEqual([]);
       const task = await tasks().get(SHIP);
       expect(task).toMatchObject({ manual: true, asteroidWaypoint: null, contractId: null, tradeSymbol: null });
       expect((await tasks().listAll()).map((t) => t.manual)).toEqual([true]);
@@ -177,7 +179,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
 
       // Dropped once: the next tick finds the row idle and does nothing at all.
       await s.forceTick();
-      expect(calls).toEqual([]);
+      expect(shipCalls()).toEqual([]);
       expect(await eventsOf("manual_task_dropped")).toHaveLength(1);
     });
 
@@ -196,7 +198,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
 
         await s.forceTick();
 
-        expect(calls).toEqual([]);
+        expect(shipCalls()).toEqual([]);
         expect(await contracts().get("C-1")).toMatchObject({ status: "accepted", unitsRequired: owed });
         // Another ship can take it: the planner's candidate list shows it.
         expect((await contracts().listAccepted()).map((c) => c.contractId)).toEqual(["C-1"]);
@@ -222,12 +224,12 @@ describe("manual ships and the scheduler (meta#191)", () => {
 
       await s.forceTick();
 
-      expect(calls).toEqual([]);
+      expect(shipCalls()).toEqual([]);
       expect((await tasks().get(SHIP))?.asteroidWaypoint).toBeNull();
       expect(await eventsOf("manual_task_dropped")).toHaveLength(1);
     });
 
-    it("shadow armed: no getShip, no shadow decision logged, and the row is left alone", async () => {
+    it("shadow armed: no ship call, no shadow decision logged, and the row is left alone", async () => {
       state.arm("shadow");
       const s = build();
       await seed({ taskKind: "mining", phase: "SURVEY", asteroidWaypoint: "X1-BELT" });
@@ -235,7 +237,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
 
       await s.forceTick();
 
-      expect(calls).toEqual([]);
+      expect(shipCalls()).toEqual([]);
       expect(await eventsOf("planner_shadow_assignment")).toHaveLength(0);
       expect(await eventsOf("manual_task_dropped")).toHaveLength(0);
       expect((await tasks().get(SHIP))?.phase).toBe("SURVEY");
@@ -246,12 +248,12 @@ describe("manual ships and the scheduler (meta#191)", () => {
       const s = build();
       await tasks().takeManualControl(SHIP);
       await s.forceTick();
-      expect(calls).toEqual([]);
+      expect(shipCalls()).toEqual([]);
 
       await back();
       await s.forceTick();
 
-      expect(calls).toEqual([`getShip ${SHIP}`, "getContracts", "planner"]);
+      expect(calls).toEqual(["getShips", "getShips", "getContracts", "planner"]); // one fleet read per tick
       expect(await tasks().get(SHIP)).toMatchObject({ manual: false, taskKind: "mining", asteroidWaypoint: "X1-BELT" });
       expect(await eventsOf("planner_assignment")).toHaveLength(1);
     });
@@ -273,7 +275,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
       schedulers = [];
       await build().forceTick();
 
-      expect(calls).toEqual([]);
+      expect(shipCalls()).toEqual([]);
       expect((await tasks().get(SHIP))?.manual).toBe(true);
     });
   });
@@ -325,7 +327,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
       await s.forceTick();
       expect(await back()).toMatchObject({ changed: true });
 
-      expect(calls).toEqual([]);
+      expect(shipCalls()).toEqual([]);
       expect(await contracts().get("C-1")).toMatchObject({ status: "accepted", unitsRequired: 20 });
       expect(await eventsOf("manual_task_dropped")).toHaveLength(1);
       expect(await tasks().get(SHIP)).toMatchObject({ manual: false, contractId: null, unitsDelivered: 0 });
@@ -363,7 +365,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
 
       await s.forceTick();
 
-      expect(calls).toEqual([]);
+      expect(shipCalls()).toEqual([]);
       expect(await eventsOf("planner_assignment")).toHaveLength(0);
       expect((await tasks().get(SHIP))?.asteroidWaypoint).toBeNull();
     });
@@ -396,6 +398,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
       if (accepted === null) throw new Error("contract row missing");
       nextAssignment = { kind: "contract", contract: accepted, detail: { shipSymbol: SHIP } };
       const deciding = {
+        openWalk: () => Promise.resolve({ shared: undefined, waypoints: new Map() }),
         assignTarget: async () => {
           await tasks().takeManualControl(SHIP); // the flag lands during the planner's await
           return nextAssignment;
@@ -413,7 +416,6 @@ describe("manual ships and the scheduler (meta#191)", () => {
         marketIntel: new MarketIntelRepo(pool, clock),
         observations: new ObservationRepo(pool, clock),
         pool,
-        shipSymbol: SHIP,
         intervalMs: 100_000,
         replanIntervalMs: 300_000,
       });
@@ -468,11 +470,11 @@ describe("manual ships and the scheduler (meta#191)", () => {
       expect(settled).toBe(true);
       // The in-flight survey landed, as a pause would have let it.
       expect(await eventsOf("mining_survey")).toHaveLength(1);
-      expect(calls).toEqual([`getShip ${SHIP}`, `survey ${SHIP}`]);
+      expect(calls).toEqual(["getShips", `survey ${SHIP}`]);
 
       calls = [];
       await s.forceTick();
-      expect(calls).toEqual([]);
+      expect(shipCalls()).toEqual([]);
       expect(await tasks().get(SHIP)).toMatchObject({ manual: true, asteroidWaypoint: null });
       expect(await eventsOf("manual_task_dropped")).toHaveLength(1);
     });
@@ -481,7 +483,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
       state.arm("live");
       const s = build();
       await s.settled();
-      expect(calls).toEqual([]);
+      expect(shipCalls()).toEqual([]);
     });
   });
 

@@ -13,10 +13,6 @@ export interface ServiceConfig {
   navigationServiceUrl: string;
   agentServiceUrl: string;
   fleetServiceUrl: string;
-  // Tracer-bullet simplification (meta#9, still true post-meta#10): the task
-  // loop drives one pre-configured ship. What that ship does is chosen by the
-  // planner; fleet-wide multi-ship dispatch is still future work.
-  miningShipSymbol: string;
   // How often the scheduler checks whether a ship's current wait has elapsed.
   // Real deploys want seconds; tests want this near-instant.
   schedulerIntervalMs: number;
@@ -184,7 +180,7 @@ export const configFromEnv = (): ServiceConfig => {
     navigationServiceUrl: requireEnv("NAVIGATION_SERVICE_URL"),
     agentServiceUrl: requireEnv("AGENT_SERVICE_URL"),
     fleetServiceUrl: requireEnv("FLEET_SERVICE_URL"),
-    miningShipSymbol: requireEnv("MINING_SHIP_SYMBOL"),
+    // MINING_SHIP_SYMBOL is no longer read (meta#198): the scheduler drives every ship of the stored copy. A value still set is ignored.
     schedulerIntervalMs: positiveNumberEnv("SCHEDULER_INTERVAL_MS", 5000),
     replanIntervalMs: positiveNumberEnv("REPLAN_INTERVAL_MS", 300_000),
     metricsRollupIntervalMs: positiveNumberEnv("METRICS_ROLLUP_INTERVAL_MS", 60_000),

@@ -10,8 +10,9 @@ import { hasPendingWait, isIdle, type ShipTask } from "./shipTaskRepo";
 export type PauseState = "finishing" | "waiting";
 
 /**
- * Derived on every read from the stored row, the lifecycle state and the one
- * ship this scheduler dispatches: no stored column, no game call. It mirrors
+ * Derived on every read from the stored row and the lifecycle state: no stored
+ * column, no game call. Every non-manual row is driven (meta#198: the scheduler
+ * walks every ship of the copy). It mirrors
  * the scheduler tick under Pause, using the same predicates (`isIdle`,
  * `hasPendingWait`), so the read and the tick cannot drift.
  *
@@ -22,12 +23,9 @@ export type PauseState = "finishing" | "waiting";
 export function pauseStateOf(
   task: ShipTask,
   status: AutopilotStatus,
-  mode: AutopilotMode | null,
-  drivenShip: string
+  mode: AutopilotMode | null
 ): PauseState | null {
   if (status !== "paused") return null;
-  // A leftover row of another ship is never advanced; Pause and Resume mean nothing for it.
-  if (task.shipSymbol !== drivenShip) return null;
   // The autopilot does not drive a manual ship; the read already carries `manual`.
   if (task.manual) return null;
   // Shadow never advances a row: paused-live comes back paused-shadow after a restart and nothing will finish.

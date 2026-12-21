@@ -2,7 +2,7 @@
 Verified against bf87ce2 2026-10-29.
 
 ## Purpose
-- SpaceTraders fleet autopilot: scores mining/contracts/scouting in credits/hour, drives ONE ship (`MINING_SHIP_SYMBOL`) through resumable task loops, calibrates from observations, raises anomalies. `package.json:4`, `src/config.ts:16-19`
+- SpaceTraders fleet autopilot: scores mining/contracts/scouting in credits/hour, drives every ship of agent-service's stored copy (one `getShips` per tick, walked in symbol order, meta#198) through resumable task loops, calibrates from observations, raises anomalies. `package.json:4`, `src/config.ts:16-19`
 - No game credential here; st-gateway injects it. Own M2M bearer on every outbound call. `src/gameClients.ts:6-11,332-336`
 
 ## Layout
@@ -43,7 +43,7 @@ Verified against bf87ce2 2026-10-29.
 - refuel (fleet-service) `src/gameClients.ts:448`, called `src/taskFsm.ts:186` via `refuelIfNeeded` (mining, contract `src/contractTask.ts:80`, scout `src/scoutTask.ts:35`)
 - acceptContract `src/gameClients.ts:390` called `src/contractDiscovery.ts:72`; deliverContract `src/gameClients.ts:457` called `src/contractTask.ts:121`; fulfillContract `src/gameClients.ts:396` called `src/contractTask.ts:140`; navigate (fuel) `src/gameClients.ts:413` called `src/taskFsm.ts:139`
 - Fleet tick runs only when armed or paused. `src/scheduler.ts:321`
-- Shadow scores, never dispatches, and logs `planner_shadow_assignment` only when the kind or target changed (in-memory baseline, reset on arm, stop, lifecycle change). `src/scheduler.ts:353-356`, compare `src/scheduler.ts:546-551`
+- Shadow scores, never dispatches, and logs `planner_shadow_assignment` only when the kind or target changed (in-memory baseline per ship, reset on arm, stop, lifecycle change). `src/scheduler.ts:353-356`, compare `src/scheduler.ts:546-551`
 - Paused starts nothing new. `src/scheduler.ts:379, 381-385`; per-ship read of it (`pauseState`: finishing, waiting, null) derived in `src/pauseState.ts`, never stored
 - Guard: knob `credit.reserveFloor` `src/knobs.ts:166`, checked at target choice `src/planner.ts:359,400,486`, `src/scoring.ts:126`
 - Guard: advisory lock, one process drives a ship `src/dispatchLock.ts:4`, `src/scheduler.ts:134, 327`
@@ -68,7 +68,7 @@ Verified against bf87ce2 2026-10-29.
 - Docker: `npm ci` + build (codegen needs `tsoa.json` and `scripts/` in the build context), runtime `npm ci --omit=dev`. `Dockerfile:4,8,14`; Node >=24 `package.json:7`
 - Local test DB: docker `postgres:16-alpine` on 5433. `CLAUDE.md:11`; `jest.env.js:1-2` defaults to 5433; CI uses 5432 `.github/workflows/container.yml:90`
 - Jest `maxWorkers: 1`. `jest.config.js:10`
-- Required env: `AUTH_M2M_TOKEN_URL`, `AUTH_M2M_CALLER_SECRET`, `AUTH_INTROSPECTION_URL`, `AUTH_INTROSPECTION_SECRET`, `DATABASE_URL`, `NAVIGATION_SERVICE_URL`, `AGENT_SERVICE_URL`, `FLEET_SERVICE_URL`, `MINING_SHIP_SYMBOL`. `src/config.ts:56-62,177-185,194-197`
+- Required env: `AUTH_M2M_TOKEN_URL`, `AUTH_M2M_CALLER_SECRET`, `AUTH_INTROSPECTION_URL`, `AUTH_INTROSPECTION_SECRET`, `DATABASE_URL`, `NAVIGATION_SERVICE_URL`, `AGENT_SERVICE_URL`, `FLEET_SERVICE_URL` (`MINING_SHIP_SYMBOL` is no longer read, meta#198). `src/config.ts:56-62,177-185,194-197`
 - Optional: `PORT`, `CORS_ALLOWED_ORIGIN`, `ANOMALY_WEBHOOK_URL`/`ANOMALY_WEBHOOK_FORMAT`, `ANOMALY_TELEGRAM_CHAT_ID`, intervals `SCHEDULER_INTERVAL_MS` 5000, `REPLAN_INTERVAL_MS` 300000, `ANOMALY_INTERVAL_MS` 60000, `METRICS_ROLLUP_INTERVAL_MS` 60000 (`src/config.ts:188`). `src/config.ts:186-192`
 - No git-ignored env file needed. `./.gitignore:1`
 

@@ -123,6 +123,16 @@ export interface DecisionContext {
   model: CalibratedModel;
 }
 
+/**
+ * What one walk of the fleet reads once and every decision of that walk shares (meta#198): the balance, knobs and
+ * calibration, and each system's waypoints, fetched on first use. The committed spend is not shared: a claim made
+ * earlier in the walk must count for the next decision, so `assignTarget` reads it per decision.
+ */
+export interface PlannerWalk {
+  shared: SharedContext;
+  waypoints: Map<string, Promise<WaypointSummary[]>>;
+}
+
 /** The part of a {@link DecisionContext} that is the same in every system. */
 export interface SharedContext {
   credits: number;
@@ -191,6 +201,24 @@ export class Planner {
     return { credits: agent.credits, committedCredits, knobs, model };
   }
 
+  /** Opens a walk (meta#198): one shared read for every decision of one fleet walk; see {@link PlannerWalk}. */
+  async openWalk(fleet: readonly ShipSnapshot[]): Promise<PlannerWalk> {
+    return { shared: await this.loadShared(fleet), waypoints: new Map() };
+  }
+
+  /** The decision context of one ship inside a walk: the walk's shared read and waypoints, this decision's committed spend. */
+  private async walkContext(walk: PlannerWalk, systemSymbol: string, fleet: readonly ShipSnapshot[]): Promise<DecisionContext> {
+    let waypoints = walk.waypoints.get(systemSymbol);
+    if (waypoints === undefined) {
+      waypoints = this.clients.getSystemWaypoints(systemSymbol);
+      walk.waypoints.set(systemSymbol, waypoints);
+      // A failed read is not kept: the next decision of the walk may try once more.
+      waypoints.catch(() => walk.waypoints.delete(systemSymbol));
+    }
+    const [read, committedCredits] = await Promise.all([waypoints, this.contracts.committedSpend(fleet)]);
+    return contextOf(systemSymbol, read, { ...walk.shared, committedCredits });
+  }
+
   /**
    * The winning target for a ship that needs one — the best mining field, the
    * best accepted-but-unassigned contract, and the most worthwhile market to
@@ -202,10 +230,12 @@ export class Planner {
     pin?: TaskKind | null;
     /** The ships whose committed contract spend the reserve floor holds back (meta#198); see `loadShared`. */
     fleet: readonly ShipSnapshot[];
+    /** The fleet walk this decision belongs to (meta#198): shared reads instead of a fresh context. */
+    walk?: PlannerWalk;
   }): Promise<TargetAssignment> {
-    const { ship, now, pin = null, fleet } = params;
+    const { ship, now, pin = null, fleet, walk } = params;
     const [context, acceptedContracts, marketIntel] = await Promise.all([
-      this.loadContext(ship.nav.systemSymbol, fleet),
+      walk === undefined ? this.loadContext(ship.nav.systemSymbol, fleet) : this.walkContext(walk, ship.nav.systemSymbol, fleet),
       this.contracts.listAccepted(),
       this.marketIntel.getAll(),
     ]);

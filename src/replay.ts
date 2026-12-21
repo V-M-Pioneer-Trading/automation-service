@@ -130,7 +130,10 @@ export function replayDecision(decision: ReplayDecision, overrides: Record<strin
       speedUnitsPerHour,
       overheadHours,
     });
-    const estimatedFuelCost = roundTripDistance * fuelCreditsPerUnitDistance;
+    // The fuel cost as the planner recorded it (meta#198): it comes from the route's fuel used, which is 0 for a
+    // fuel-free ship and not the distance, so re-deriving it from the distance would judge such a ship's floor
+    // differently from the live decision. Rows recorded without it fall back to the distance, as before.
+    const estimatedFuelCost = candidate.estimatedFuelCost ?? roundTripDistance * fuelCreditsPerUnitDistance;
     // The planner's own predicates, not a restatement of them: replay exists to
     // answer "what would the planner have done", so any rule it applies and
     // this does not is a wrong answer delivered confidently.

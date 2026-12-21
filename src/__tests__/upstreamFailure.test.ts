@@ -145,7 +145,7 @@ describe("the scheduler branches on the verdict, not the status code", () => {
   };
 
   /**
-   * Every dispatch fails; only `getShip` answers. `err` is either the one
+   * Every dispatch fails; only the fleet read (`getShips`, meta#198) answers. `err` is either the one
    * failure to throw every time, or a function of the tick number for the cases
    * about a run of failures changing character.
    *
@@ -161,8 +161,8 @@ describe("the scheduler branches on the verdict, not the status code", () => {
       override ??
       (new Proxy({} as GameClients, {
         get: (_target, prop: string) =>
-          prop === "getShip"
-            ? () => Promise.resolve(ship(hold))
+          prop === "getShips"
+            ? () => Promise.resolve([ship(hold)])
             // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the rejection reason is the test input (deliberately not always an Error)
             : () => Promise.reject(nextError()),
       }));
@@ -186,7 +186,6 @@ describe("the scheduler branches on the verdict, not the status code", () => {
       marketIntel,
       observations,
       pool,
-      shipSymbol: SHIP,
       // Long enough never to fire on its own; every tick here is forced.
       intervalMs: 100_000,
       replanIntervalMs: 100_000,
@@ -272,9 +271,9 @@ describe("the scheduler branches on the verdict, not the status code", () => {
   });
 
   describe("a ship symbol left stale by a universe reset", () => {
-    // The production case, end to end: MINING_SHIP_SYMBOL names a ship the
-    // agent no longer owns, so the very first call of every tick, getShip,
-    // gets SpaceTraders' 403 relayed by agent-service as plain text. That
+    // The production case, end to end: the agent's ships are out of reach (a
+    // universe reset), so the very first call of every tick, the fleet read
+    // (meta#198: `getShips`), gets SpaceTraders' 403 relayed by agent-service as plain text. That
     // failure is pre-FSM: it reaches the loop's error handler, not
     // handleTickFailure, so no budget is spent and the loop keeps ticking and
     // logging. Only the label was wrong, and only the label changes here.
@@ -298,12 +297,12 @@ describe("the scheduler branches on the verdict, not the status code", () => {
 
       await tick(s, 5);
 
-      expect(agentService.calls.map((c) => c.url)).toEqual(Array(5).fill(`/copy/ships/${SHIP}`));
+      expect(agentService.calls.map((c) => c.url)).toEqual(Array(5).fill("/copy/ships"));
       const errors = await detailsOf(events, "mining_tick_error");
       expect(errors).toHaveLength(5);
       for (const e of errors) {
         expect(e.failureKind).toBe("denied");
-        expect(e.request).toBe(`GET /copy/ships/${SHIP}: 403`); // the game's sentence is in the container log only (#45)
+        expect(e.request).toBe("GET /copy/ships: 403"); // the game's sentence is in the container log only (#45)
       }
       const task = await tasks.get(SHIP);
       expect(task?.asteroidWaypoint).toBe("X1-BELT");
@@ -504,11 +503,11 @@ describe("the scheduler branches on the verdict, not the status code", () => {
   });
 
   it("a failure before the FSM runs carries a verdict too", async () => {
-    // `getShip` and the planner fail through the loop's error handler, not
+    // The fleet read (`getShips`, meta#198) and the planner fail through the loop's error handler, not
     // through handleTickFailure, and during an outage those are most of the
     // failures there are. A digest filtering on failureKind saw none of them.
     const clients = fakeGameClients({
-      getShip: () => Promise.reject(new UpstreamCallError("agent-service: connect ETIMEDOUT", "unavailable")),
+      getShips: () => Promise.reject(new UpstreamCallError("agent-service: connect ETIMEDOUT", "unavailable")),
     });
     const { tasks, events, scheduler: s } = arrange(new Error("unused"), clients);
     await seedTask(tasks);

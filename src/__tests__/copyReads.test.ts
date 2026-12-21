@@ -83,6 +83,8 @@ describe("reads from the stored copy (meta#297)", () => {
           { json(res, 200, copy.rows); return; }
         case "GET /copy/agent":
           { json(res, 200, { credits: 100_000 }); return; }
+        case "GET /copy/ships": // the fleet read, once per tick (meta#198)
+          { json(res, 200, [SHIP]); return; }
         case "GET /copy/ships/MINING-1":
           { json(res, 200, SHIP); return; }
         case "GET /copy/contracts":
@@ -121,7 +123,6 @@ describe("reads from the stored copy (meta#297)", () => {
         agentServiceUrl: urlOf(agent.server),
         fleetServiceUrl: urlOf(fleet.server),
         navigationServiceUrl: urlOf(nav.server),
-        miningShipSymbol: "MINING-1",
         schedulerIntervalMs: 3_600_000, // every tick is forced
         replanIntervalMs: 3_600_000,
       },
@@ -165,7 +166,7 @@ describe("reads from the stored copy (meta#297)", () => {
     // Shadow dispatches nothing: no action reaches fleet-service.
     expect(fleet.calls).toEqual([]);
     // The reads did happen, from the copy (shadow ticks do not discover contracts; the idle live tick is pinned in contract.test.ts).
-    expect(agentCalls["GET /copy/ships/MINING-1"]).toBeGreaterThan(0);
+    expect(agentCalls["GET /copy/ships"]).toBeGreaterThan(0);
     expect(agent.calls.filter((c) => c.method !== "GET" && c.path !== "/copy/reconcile")).toEqual([]);
   }, 60_000);
 

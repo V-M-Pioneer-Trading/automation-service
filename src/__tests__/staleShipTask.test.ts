@@ -90,7 +90,6 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       marketIntel: new MarketIntelRepo(pool, clock),
       observations: new ObservationRepo(pool, clock),
       pool,
-      shipSymbol: SHIP,
       intervalMs: 100_000,
       replanIntervalMs,
     });
@@ -119,9 +118,14 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
   it("a stale idle row for another ship does not block the replan, and is left in place", async () => {
     const asked: string[] = [];
     const clients = fakeGameClients({
+      // meta#198: the fleet is the copy's ship list; the stale row's ship is not in it and is never read.
+      getShips: () => {
+        asked.push("fleet");
+        return Promise.resolve([ship(SHIP)]);
+      },
       getShip: (symbol: string) => {
         asked.push(symbol);
-        return symbol === SHIP ? Promise.resolve(ship(symbol)) : Promise.reject(new UpstreamCallError(DENIED(symbol), "denied"));
+        return Promise.reject(new UpstreamCallError(DENIED(symbol), "denied"));
       },
     });
     const { tasks, events, s } = build(clients, 0); // every tick is due a replan
@@ -150,7 +154,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
   it("mining_tick_error names the ship that was actually requested", async () => {
     const err = new UpstreamCallError(DENIED(STALE), "denied");
     err.requestedShip = STALE;
-    const clients = fakeGameClients({ getShip: () => Promise.reject(err) });
+    const clients = fakeGameClients({ getShips: () => Promise.reject(err) });
     const { events, s } = build(clients, 100_000);
 
     await s.forceTick();
@@ -158,13 +162,13 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     expect((await errorDetails(events))[0].shipSymbol).toBe(STALE);
   });
 
-  it("a failure that names no ship falls back to the configured one", async () => {
-    const clients = fakeGameClients({ getShip: () => Promise.reject(new Error("boom")) });
+  it("a failure that names no ship names none (meta#198: there is no configured ship to fall back to)", async () => {
+    const clients = fakeGameClients({ getShips: () => Promise.reject(new Error("boom")) });
     const { events, s } = build(clients, 100_000);
 
     await s.forceTick();
 
-    expect((await errorDetails(events))[0].shipSymbol).toBe(SHIP);
+    expect((await errorDetails(events))[0]).not.toHaveProperty("shipSymbol");
   });
 
   it("the real getShip tags its failure with the symbol it was asked for", async () => {
@@ -210,7 +214,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     };
 
     it("raises exactly one anomaly, delivered on its first attempt, however long it keeps failing", async () => {
-      const clients = fakeGameClients({ getShip: () => Promise.reject(deniedFor(SHIP)) });
+      const clients = fakeGameClients({ getShips: () => Promise.reject(deniedFor(SHIP)) });
       const { s, events } = build(clients, 100_000);
       const { a, deliver } = startAnomalyScheduler(events);
 
@@ -228,7 +232,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       const { rows } = await pool.query<{ detail: Record<string, unknown>; delivered_at: Date | null }>(
         "SELECT detail, delivered_at FROM anomaly WHERE type = 'repeated_denied'"
       );
-      expect(rows[0].detail.shipSymbol).toBe(SHIP);
+      expect(rows[0].detail).not.toHaveProperty("shipSymbol"); // the fleet read's run names no ship (meta#198)
       expect(rows[0].detail.consecutiveFailures).toBe(REPEATED_DENIED_THRESHOLD);
       expect(rows[0].delivered_at).not.toBeNull();
     });
@@ -238,7 +242,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       expect(describeFailure(new UpstreamCallError("GET http://h/p: 403 nope", "denied"))).toBe("upstream call failed (denied)");
       expect(describeFailure(new Error("y".repeat(1000)))).toBe("Error");
 
-      const { s, events } = build(fakeGameClients({ getShip: () => Promise.reject(deniedFor(SHIP)) }), 100_000);
+      const { s, events } = build(fakeGameClients({ getShips: () => Promise.reject(deniedFor(SHIP)) }), 100_000);
       for (let i = 0; i < REPEATED_DENIED_THRESHOLD; i++) await s.forceTick();
       const tripped = (await events.list(500)).find((e) => e.type === "repeated_denied_tripped");
       expect(tripped?.detail.request).toBe(`GET /ships/${SHIP}: 403`);
@@ -248,7 +252,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     it("does not count a run broken up by another failure", async () => {
       let n = 0;
       const clients = fakeGameClients({
-        getShip: () => {
+        getShips: () => {
           const i = n++;
           // every fifth call is a different failure, so no run reaches the threshold
           return Promise.reject(
@@ -268,11 +272,9 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     it("does not count denials that are not identical", async () => {
       let n = 0;
       const clients = fakeGameClients({
-        getShip: () => {
-          const symbol = n++ % 2 === 0 ? SHIP : STALE; // alternating subjects: never N of the same one
-          const err = deniedFor(symbol);
-          err.requestedShip = symbol;
-          return Promise.reject(err);
+        getShips: () => {
+          const symbol = n++ % 2 === 0 ? SHIP : STALE; // alternating texts on the fleet's run: never N of the same one
+          return Promise.reject(deniedFor(symbol));
         },
       });
       const { s, events } = build(clients, 100_000);
@@ -286,8 +288,10 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       const TICKS_PER_REPLAN = 60;
       const TICK_MS = 1000;
       let denyNext = false;
+      // meta#198: the replan reads no ship (it plans from the tick's snapshots); its first read is the systems read.
       const clients = fakeGameClients({
-        getShip: (symbol: string) => (denyNext ? Promise.reject(deniedFor(symbol)) : Promise.resolve(ship(symbol))),
+        getShips: () => Promise.resolve([ship(SHIP)]),
+        getKnownSystems: () => (denyNext ? Promise.reject(deniedFor(SHIP)) : Promise.resolve([{ symbol: "X1", charted: true }])),
       });
       const { tasks, s, events } = build(clients, TICKS_PER_REPLAN * TICK_MS);
       const { a } = startAnomalyScheduler(events);
@@ -314,9 +318,9 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       const TICK_MS = 1000;
       let denyNext = false;
       const clients = fakeGameClients({
-        getShip: (symbol: string) => (denyNext ? Promise.reject(deniedFor(symbol)) : Promise.resolve(ship(symbol))),
+        getShips: () => Promise.resolve([ship(SHIP)]),
         getContracts: () => Promise.resolve([]),
-        getKnownSystems: () => Promise.resolve([{ symbol: "X1", charted: true }]),
+        getKnownSystems: () => (denyNext ? Promise.reject(deniedFor(SHIP)) : Promise.resolve([{ symbol: "X1", charted: true }])),
       });
       const { tasks, s, events } = build(clients, TICKS_PER_REPLAN * TICK_MS);
 
@@ -338,7 +342,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     });
 
     it("one tripped run pages once: the same event does not page again after the cooldown", async () => {
-      const clients = fakeGameClients({ getShip: () => Promise.reject(deniedFor(SHIP)) });
+      const clients = fakeGameClients({ getShips: () => Promise.reject(deniedFor(SHIP)) });
       const { s, events } = build(clients, 100_000);
       const { a } = startAnomalyScheduler(events);
       for (let i = 0; i < REPEATED_DENIED_THRESHOLD; i++) await s.forceTick();
@@ -352,7 +356,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     });
 
     it("writes one tripped event per run, however long the failure continues, and again every threshold repeats", async () => {
-      const { s, events } = build(fakeGameClients({ getShip: () => Promise.reject(deniedFor(SHIP)) }), 100_000);
+      const { s, events } = build(fakeGameClients({ getShips: () => Promise.reject(deniedFor(SHIP)) }), 100_000);
 
       for (let i = 0; i < REPEATED_DENIED_THRESHOLD * 2 - 1; i++) await s.forceTick();
       expect(await trippedCount(events)).toBe(1);
@@ -362,7 +366,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     });
 
     it("abort then re-arm ends the run, through the real stop() and start()", async () => {
-      const { s, events } = build(fakeGameClients({ getShip: () => Promise.reject(deniedFor(SHIP)) }), 100_000);
+      const { s, events } = build(fakeGameClients({ getShips: () => Promise.reject(deniedFor(SHIP)) }), 100_000);
       for (let i = 0; i < REPEATED_DENIED_THRESHOLD - 1; i++) await s.forceTick();
 
       await s.stop(); // what the abort route does
@@ -373,7 +377,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     });
 
     it("re-arming a fleet that is already running (start() with no stop()) also ends the run", async () => {
-      const { s, events } = build(fakeGameClients({ getShip: () => Promise.reject(deniedFor(SHIP)) }), 100_000);
+      const { s, events } = build(fakeGameClients({ getShips: () => Promise.reject(deniedFor(SHIP)) }), 100_000);
       for (let i = 0; i < REPEATED_DENIED_THRESHOLD - 1; i++) await s.forceTick();
 
       s.start();
@@ -383,7 +387,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     });
 
     it("a re-arm after a trip starts counting afresh, so a failure that was not fixed pages again", async () => {
-      const { s, events } = build(fakeGameClients({ getShip: () => Promise.reject(deniedFor(SHIP)) }), 100_000);
+      const { s, events } = build(fakeGameClients({ getShips: () => Promise.reject(deniedFor(SHIP)) }), 100_000);
       for (let i = 0; i < REPEATED_DENIED_THRESHOLD; i++) await s.forceTick();
       expect(await trippedCount(events)).toBe(1);
 
@@ -412,7 +416,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     it("a flapping ship (5 denied, 1 clean, repeatedly) pages at most once per cooldown", async () => {
       let healthy = false;
       const clients = fakeGameClients({
-        getShip: (symbol: string) => (healthy ? Promise.resolve(ship(symbol)) : Promise.reject(deniedFor(symbol))),
+        getShips: () => (healthy ? Promise.resolve([ship(SHIP)]) : Promise.reject(deniedFor(SHIP))),
       });
       const { tasks, s: scheduler, events } = build(clients, 100_000);
       // A clean tick resolves the wait, so each tick starts from a fresh elapsed wait.
@@ -443,7 +447,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       let hold = false;
       const gate = new Promise<void>((r) => (release = r));
       const clients = fakeGameClients({
-        getShip: async () => {
+        getShips: async () => {
           if (hold) await gate;
           throw deniedFor(SHIP);
         },
@@ -452,7 +456,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       for (let i = 0; i < REPEATED_DENIED_THRESHOLD - 1; i++) await s.forceTick();
 
       hold = true;
-      const inFlight = s.forceTick(); // the fifth, parked at getShip
+      const inFlight = s.forceTick(); // the fifth, parked at the fleet read
       const stopping = s.stop();
       release();
       await Promise.all([inFlight, stopping]);
@@ -470,7 +474,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     it("pause, abort and re-arm end the run: 4 denied, pause, clean, re-arm, 1 denied does not page", async () => {
       let healthy = false;
       const clients = fakeGameClients({
-        getShip: (symbol: string) => (healthy ? Promise.resolve(ship(symbol)) : Promise.reject(deniedFor(symbol))),
+        getShips: () => (healthy ? Promise.resolve([ship(SHIP)]) : Promise.reject(deniedFor(SHIP))),
       });
       const { tasks, s: scheduler, events } = build(clients, 100_000);
       // A clean tick resolves the wait, so each tick starts from a fresh elapsed wait (paused, it is still resolved).
@@ -488,7 +492,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     });
 
     it("shadow mode counts: a denied in shadow is still a real problem", async () => {
-      const clients = fakeGameClients({ getShip: () => Promise.reject(deniedFor(SHIP)) });
+      const clients = fakeGameClients({ getShips: () => Promise.reject(deniedFor(SHIP)) });
       const { s, events } = build(clients, 100_000);
       state.arm("shadow");
 

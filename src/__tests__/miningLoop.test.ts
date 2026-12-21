@@ -9,6 +9,7 @@ import { bearer } from "../testSupport/authTokens";
 import { createPool, migrate } from "../db";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { databaseUrl } from "../testSupport/databaseUrl";
+import { copyShipBody, isCopyShipRead } from "../testSupport/copyShips";
 
 interface ShipTask {
   phase: string;
@@ -99,6 +100,8 @@ describe("automation-service mining loop", () => {
   let nav: ReturnType<typeof startStubServer>;
   let agentUrl: string, fleetUrl: string, navUrl: string;
   let agentResponseDelayMs = 0;
+  let orbitResponseDelayMs = 0;
+  let onOrbit: (() => void) | null = null;
   // meta#36: when true, extract yields IRON_ORE then COPPER_ORE (two distinct
   // goods before cargo fills) and a second, COPPER_ORE-only market exists —
   // exercises the multi-good sell path without disturbing the other tests'
@@ -121,6 +124,8 @@ describe("automation-service mining loop", () => {
     clock = new FakeClock(new Date("2026-01-01T00:00:00Z"));
     ship = makeShip();
     agentResponseDelayMs = 0;
+    orbitResponseDelayMs = 0;
+    onOrbit = null;
     multiGoodMode = false;
 
     agent = startStubServer((req, body, res) => {
@@ -128,7 +133,7 @@ describe("automation-service mining loop", () => {
         respondJson(res, 200, { credits: 100_000 });
         return;
       }
-      if (req.url === "/copy/ships/MINING-1" && req.method === "GET") {
+      if (isCopyShipRead(req.method, req.url, "MINING-1")) {
         // Real SpaceTraders auto-flips IN_TRANSIT -> IN_ORBIT once the arrival
         // time passes, with no client action required. Mirror that here against
         // the same fake clock the test controls, instead of leaving nav.status
@@ -137,7 +142,7 @@ describe("automation-service mining loop", () => {
         if (ship.nav.status === "IN_TRANSIT" && clock.now() >= new Date(ship.nav.route.arrival)) {
           ship.nav.status = "IN_ORBIT";
         }
-        const respond = () => { respondJson(res, 200, ship); };
+        const respond = () => { respondJson(res, 200, copyShipBody(req.url, ship)); };
         if (agentResponseDelayMs > 0) setTimeout(respond, agentResponseDelayMs);
         else respond();
         return;
@@ -177,7 +182,10 @@ describe("automation-service mining loop", () => {
     fleet = startStubServer((req, body, res) => {
       if (req.url === "/ships/MINING-1/orbit") {
         ship.nav.status = "IN_ORBIT";
-        respondJson(res, 200, { data: { nav: ship.nav } });
+        onOrbit?.();
+        const respond = () => { respondJson(res, 200, { data: { nav: ship.nav } }); };
+        if (orbitResponseDelayMs > 0) setTimeout(respond, orbitResponseDelayMs);
+        else respond();
       } else if (req.url === "/ships/MINING-1/dock") {
         ship.nav.status = "DOCKED";
         respondJson(res, 200, { data: { nav: ship.nav } });
@@ -289,7 +297,6 @@ describe("automation-service mining loop", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
-      miningShipSymbol: "MINING-1",
       schedulerIntervalMs: 100_000, // never fires on its own; forceFleetTick drives every tick
       replanIntervalMs: 300_000,
     });
@@ -484,7 +491,9 @@ describe("automation-service mining loop", () => {
     // The dispatch itself can't be un-sent once the tick has awaited it — but
     // an abort that lands while that await is in flight must still stop the
     // result from being recorded as something the (now-aborted) autopilot did.
-    agentResponseDelayMs = 250;
+    // meta#198: the ship comes from the tick's fleet read, so the slow call is the dispatch itself (an abort landing
+    // during the fleet read ends the walk before any ship is touched).
+    orbitResponseDelayMs = 250;
     // Pre-seed an already-assigned target so tick 1 goes straight to dispatch
     // (orbit) rather than spending its one atomic action on planning first —
     // this test is specifically about discarding an in-flight dispatch.
@@ -496,11 +505,13 @@ describe("automation-service mining loop", () => {
 
     await request(gateway).post("/api/automation/v1/autopilot/arm").set("Authorization", bearer()).send({});
 
-    // Start a tick without awaiting it: it blocks on the slow getShip call, so
+    // Start a tick without awaiting it: it blocks on the slow orbit call, so
     // the abort below genuinely lands mid-flight. This used to be two sleeps
     // sized by guess — 30ms to hope the tick had started, 400ms to hope it had
     // finished. Holding the promise makes both exact.
+    const orbitSent = new Promise<void>((resolve) => { onOrbit = resolve; });
     const inFlight = forceFleetTick(gateway);
+    await orbitSent; // the abort lands while the orbit call is in flight
     await request(gateway).post("/api/automation/v1/autopilot/abort").set("Authorization", bearer());
     await inFlight;
 

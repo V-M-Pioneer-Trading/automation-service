@@ -25,24 +25,25 @@ describe("pauseStateOf (meta#197)", () => {
   it.each(statuses.filter((s) => s !== "paused"))("is null whenever the status is %s", (status) => {
     for (const mode of modes) {
       for (const task of [row(), busy(), busy({ waitingUntil: WAIT })]) {
-        expect(pauseStateOf(task, status, mode, SHIP)).toBeNull();
+        expect(pauseStateOf(task, status, mode)).toBeNull();
       }
     }
   });
 
-  it.each<[string, ShipTask, AutopilotMode | null, string, PauseState | null]>([
-    ["a wait under way, live", busy({ waitingUntil: WAIT }), "live", SHIP, "finishing"],
-    ["a wait already elapsed, live: the tick still has an action to land", busy({ waitingUntil: new Date(T0.getTime() - 1) }), "live", SHIP, "finishing"],
-    ["a task with no wait (in transit, or between steps), live", busy(), "live", SHIP, "waiting"],
-    ["idle, live", row(), "live", SHIP, "waiting"],
-    ["a wait, shadow: shadow never advances a row", busy({ waitingUntil: WAIT }), "shadow", SHIP, "waiting"],
-    ["a wait, mode unknown", busy({ waitingUntil: WAIT }), null, SHIP, "finishing"],
-    ["manual with a wait", busy({ waitingUntil: WAIT, manual: true }), "live", SHIP, null],
-    ["manual, idle", row({ manual: true }), "live", SHIP, null],
-    ["another ship's row with a wait", busy({ waitingUntil: WAIT, shipSymbol: OTHER }), "live", SHIP, null],
-    ["another ship's idle row", row({ shipSymbol: OTHER }), "shadow", SHIP, null],
-  ])("paused: %s", (_name, task, mode, driven, expected) => {
-    expect(pauseStateOf(task, "paused", mode, driven)).toBe(expected);
+  it.each<[string, ShipTask, AutopilotMode | null, PauseState | null]>([
+    ["a wait under way, live", busy({ waitingUntil: WAIT }), "live", "finishing"],
+    ["a wait already elapsed, live: the tick still has an action to land", busy({ waitingUntil: new Date(T0.getTime() - 1) }), "live", "finishing"],
+    ["a task with no wait (in transit, or between steps), live", busy(), "live", "waiting"],
+    ["idle, live", row(), "live", "waiting"],
+    ["a wait, shadow: shadow never advances a row", busy({ waitingUntil: WAIT }), "shadow", "waiting"],
+    ["a wait, mode unknown", busy({ waitingUntil: WAIT }), null, "finishing"],
+    ["manual with a wait", busy({ waitingUntil: WAIT, manual: true }), "live", null],
+    ["manual, idle", row({ manual: true }), "live", null],
+    // meta#198: every non-manual row is driven, so another ship's row reads as its own.
+    ["another ship's row with a wait", busy({ waitingUntil: WAIT, shipSymbol: OTHER }), "live", "finishing"],
+    ["another ship's idle row", row({ shipSymbol: OTHER }), "shadow", "waiting"],
+  ])("paused: %s", (_name, task, mode, expected) => {
+    expect(pauseStateOf(task, "paused", mode)).toBe(expected);
   });
 });
 
@@ -82,14 +83,16 @@ describe("the pause state on the HTTP reads (meta#197)", () => {
     expect(await rig.pauseStates()).toEqual({ [SHIP]: "waiting" });
   });
 
-  it("manual reads null, another ship's row with a future wait reads null, and list equals single", async () => {
+  // meta#198 W10: every non-manual row is driven, so another ship's row reads like any other; the read stays a row read
+  // (no copy call), so a leftover row of a ship outside the copy reads finishing too (known limit).
+  it("manual reads null, another ship's row with a future wait reads finishing like any other, and list equals single", async () => {
     await rig.seed(waiting);
     await rig.seed(waiting, OTHER);
     await rig.arm();
     await rig.pause();
-    expect(await rig.pauseStates()).toEqual({ [SHIP]: "finishing", [OTHER]: null });
+    expect(await rig.pauseStates()).toEqual({ [SHIP]: "finishing", [OTHER]: "finishing" });
     await rig.seedManual(SHIP);
-    expect(await rig.pauseStates()).toEqual({ [SHIP]: null, [OTHER]: null });
+    expect(await rig.pauseStates()).toEqual({ [SHIP]: null, [OTHER]: "finishing" });
   });
 
   it("take while paused answers manual with null; return while paused answers idle with waiting", async () => {

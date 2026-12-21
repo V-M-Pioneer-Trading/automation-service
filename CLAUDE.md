@@ -30,10 +30,10 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `server.ts` | `createApp(options)`: wiring, the `app.locals` entries the controllers read, which conditional routes are omitted, `app.locals` test hooks | everything below, clerk-client |
 | `controllers/*.controller.ts` | The tsoa controllers (health, autopilot, events, planner, observability): every route of the service. Collaborators come from `app.locals` (`controllers/support.ts`) | lifecycle, repos |
 | `auth.ts` | Scope constants, `routePolicy` (what each tsoa route requires) and `declaring()`, the registrar that puts that declaration first on every tsoa route | clerk-client |
-| `scheduler.ts` | `FleetScheduler`: the tick (replan → assign → advance one FSM step → persist) | planner, discovery, FSMs, repos |
-| `planner.ts` | `Planner`: one `DecisionContext` per decision, scores mining/contract/scout, pure `evaluateContract`, pure `evaluateShip` | scoring, routeCost, observations, repos |
+| `scheduler.ts` | `FleetScheduler`: the tick (fleet read → replan → walk every ship of the copy: assign or advance one FSM step → persist) | planner, discovery, FSMs, repos, shipCapability (the discovery taker rule, meta#198), dispatchLock, gameClients |
+| `planner.ts` | `Planner`: one `DecisionContext` per decision, scores mining/contract/scout, pure `evaluateContract`, pure `evaluateShip`; `openWalk` (one shared read per fleet walk, meta#198) | scoring, routeCost, observations, repos, shipCapability (the capability mask, meta#198), gameClients (types), lookup |
 | `shipCapability.ts` | `cannotDo(ship, kind)` (meta#320): the reason a stored ship cannot do a kind of work, or null. Pure, fixed constants; unknown mounts are capable | gameClients types |
-| `evaluation.ts` | `evaluateShips`: the Evaluate read (meta#192), a store-only read for the named ships. Reads `getShips` (agent-service copy), `getAgent`, `getKnownSystems` once each and `getSystemWaypoints` once per charted system, then scores with the planner. Writes nothing | planner, clients, repos |
+| `evaluation.ts` | `evaluateShips`: the Evaluate read (meta#192), a store-only read for the named ships. Reads `getShips` (agent-service copy), `getAgent`, `getKnownSystems` once each and `getSystemWaypoints` once per charted system, then scores with the planner. Writes nothing | planner, clients, repos, shipCapability |
 | `contractDecisions.ts` | The operator's side of contracts (meta#193): `listContractDecisions` (the Contracts read: Postgres joined with agent-service's stored copy, no game call) and `acceptByHand` (the press: one transaction around row lock, copy read and at most one `acceptContract`) | contractRepo, eventLog, failureDetail, gameClients, knobs, scoring, transaction, clock, autopilotState and shipTaskRepo (types) |
 | `scoring.ts` | The credits-per-hour arithmetic. Pure, no imports from the rest of `src` | nothing |
 | `routeCost.ts` | `fuelAwareRoute`: Dijkstra over waypoints with fuel constraints, and the one fuel-free rule (tank capacity 0: no range limit, `fuelUsed` 0, meta#198). Pure | nothing |
@@ -47,7 +47,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `legacyScrub.ts` | `LegacyErrorTextScrubber`: the #45 background walk that removes pre-#45 error text from old rows, in small batches after listen; progress in `maintenance_progress` | fleetEvents |
 | `transaction.ts` | `withTransaction(pool, fn)` | pg |
 | `intervalLoop.ts` | `IntervalLoop`: the one guarded timer every scheduler runs on | nothing |
-| `dispatchLock.ts` | `DispatchLock`: Postgres advisory lock making "one process drives this ship" true across processes | pg, crypto |
+| `dispatchLock.ts` | `DispatchLock`: Postgres advisory lock making "one process drives the fleet" true across processes (key `dispatch:fleet`) | pg, crypto |
 | `fleetEvents.ts` | The event vocabulary: task progress, failed actions, credits arriving. SQL predicates only, no I/O | nothing |
 | `anomaly.ts` | `AnomalyRepo` (owns the `anomaly` table), and `AnomalyChecker` — six read-only checks that take **no `Pool` and no `KnobRepo`**: they judge, they don't retrieve | knobs (types only), marketIntel, eventLog, metrics |
 | `anomalyScheduler.ts` | Runs checks (fleet-wide `runFleetChecks` once; `runShipChecks` for each non-manual ship of the stored copy, one `getShips` read per tick, skipped for that tick when the read fails, meta#198), dedupes, persists, delivers, requests replans | anomaly, webhookDelivery |
@@ -59,7 +59,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `eventLog.ts` | Appends events, and **answers the questions asked of the log** — what the balance read, what the operator last asked for, what was earned, how much failed, which markets are priced against | clock, fleetEvents |
 | `plannerDecision.ts` | The decision record: the scoring block's type, the two `event_log.detail` layouts, and the writer/reader pair for them. Imports nothing local | nothing |
 | `pauseState.ts` | `pauseStateOf`: the pure per-ship pause read (`finishing`/`waiting`/`null`, meta#197), the mirror of the tick under Pause | autopilotState (types), shipTaskRepo (`isIdle`, `hasPendingWait`) |
-| `shipTaskRepo.ts`, `contractRepo.ts`, `marketIntelRepo.ts` | Row ↔ object repos. Repos taking `Pool \| PoolClient` can join a transaction | clock |
+| `shipTaskRepo.ts`, `contractRepo.ts`, `marketIntelRepo.ts` | Row ↔ object repos. Repos taking `Pool \| PoolClient` can join a transaction | clock; gameClients (types); contractRepo also scoring (`committedContractSpend`, meta#198) |
 | `autopilotState.ts` | In-memory status/mode, read synchronously by every tick. Changed only through `AutopilotLifecycle` | nothing |
 | `autopilotLifecycle.ts` | `AutopilotLifecycle`: every arm/pause/abort and the boot restore, serialized and persisted; `AutopilotStateRepo` (owns `autopilot_state`); the pure restart rule `restoredAfterRestart` | autopilotState, eventLog, anomaly (repo), transaction |
 | `handControl.ts` | `handControlVerdict`: the one copy of the hand-control rule (meta#191). `GET .../autopilot/ships/:s/hand-control` answers it; fleet-service and agent-service refuse an operator's hand action by that answer instead of restating the rule. Pure | autopilotState (types only) |
@@ -68,7 +68,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `auth.ts` | `SCOPE_FLEET_CONTROL`, `SCOPE_EVENTS_WRITE`, `SCOPE_PLANNER_ADVISE`: the three scopes this service declares, one literal per route (decisions 20, 22). No verification: auth-service does that (decision 21) | nothing |
 | `config.ts` | `configFromEnv()`; every numeric env var validated positive; `ANOMALY_WEBHOOK_FORMAT` validated against `WEBHOOK_FORMATS`, `ANOMALY_TELEGRAM_CHAT_ID` required iff `telegram`, a `telegram` URL shape-checked (errors never quote it); `loadIntrospectionConfig()` for the center | fs, clerk-client, webhookDelivery (format list) |
 | `gameClients.ts` | Typed fetch wrappers for the three upstream services, 15s timeout (`HAND_ACCEPT_TIMEOUT_MS` 35 s for the operator's accept press only). **Owns the failure taxonomy**: every upstream error is classified here into one `UpstreamFailureKind` | fetch |
-| `replay.ts` | CLI: re-score logged decisions under knob overrides | scoring, knobs, plannerDecision |
+| `replay.ts` | CLI: re-score logged decisions under knob overrides | scoring, knobs, plannerDecision, db, lookup |
 | `failureDetail.ts` | `describeFailure` (what a failure may say outside the process: an `UpstreamCallError`'s `requestLine`, else an identifier-shaped `code`/class name — never error text) and `logFailure` (full text to the container log, returns the public one) | gameClients (the error class) |
 
 Dependency direction is strictly downward in that table's spirit: `scoring`,
@@ -84,11 +84,31 @@ for callers who look there first.
 
 - **One atomic action per tick per ship.** Assign a target, *or* dispatch one
   command, *or* resolve one elapsed wait. `FleetScheduler.tick` returns after
-  whichever happens first. A replan that considered the configured ship counts
+  whichever happens first, per ship. A replan that considered a ship counts
   as that ship's action for the tick (`maybeReplan` returns the set it touched).
-- **One process drives a ship.** `IntervalLoop`'s guard only covers this
-  process; `DispatchLock` covers the rest. A tick that cannot take the lock
-  logs `dispatch_standby` once and does nothing. `stop()` drains the loop
+- **The tick walks every ship of the stored copy** (meta#198). One `getShips()` (agent-service's copy, no game call)
+  per tick is the fleet: ships walked in turn, ordered by symbol, each step on that list's snapshot (no per-ship
+  `getShip`). A ship new in the copy is walked from the next tick on, no restart; rows of ships not in the copy are
+  ignored (`listOtherShipSymbols(fleet)`). A failed fleet read fails the tick: one `mining_tick_error` with no
+  `shipSymbol`. **Per ship, in this order** (`stepShip`): the walk ends before the next ship when the loop is
+  stopped, the status is no longer armed/paused, or the mode is no longer the one the walk began in (`mayGoOn`: an
+  abort or a switch touches no later ship); then the step re-reads status, mode and the row: manual → skip (live
+  backstop drop as before); shadow → that ship's preview; paused → only a recorded wait is resolved; the pin as
+  before; the Pause re-check right before the dispatch stays (meta#197). **Isolation:** one ship's throw is caught for
+  that ship (`stepShipIsolated`: `mining_tick_error` naming it, its own denied run) and the walk goes on. Every event
+  names the ship in hand (`mining_task_failed`, `mining_observation`, `mining_discarded_after_abort`); the tick
+  source keeps one denied run per ship, reset only by that ship's clean step, plus one fleet run (`FLEET_STREAK`) for
+  the fleet read; the replan keeps one run. `repeated_denied_tripped` carries `shipSymbol` when one is known and no
+  `configuredShipSymbol`. **Shared reads per walk** (W6): `getKnownSystems` once, `Planner.openWalk` (balance, knobs,
+  calibration) once, `getSystemWaypoints` once per system, each on first use; a failed `openWalk` is one
+  `mining_tick_error` (no ship) and no planning for the rest of the walk, working ships still advance. The committed
+  spend is still read per decision, over the copy fleet. **`settled()` waits for one unit** (W3): the unit in flight
+  is one ship's step (with the discovery pass when that ship is the taker) or a replan, not the whole walk, so take,
+  back and pause wait for at most one unit, and `stop()` drains one unit because the walk ends at the next ship.
+- **One process drives the fleet.** `IntervalLoop`'s guard only covers this
+  process; `DispatchLock` covers the rest, one key for the whole fleet (`dispatch:fleet`; a deploy stops the old
+  container before the new one starts). A tick that cannot take the lock
+  logs `dispatch_standby` (no `shipSymbol`) once and does nothing. `stop()` drains the loop
   *before* releasing, or a standby would start dispatching alongside an
   in-flight tick. The lock holds a pooled connection for as long as it is
   held, so a `pool.end()` without a preceding `stop()` will wait forever.
@@ -98,12 +118,15 @@ for callers who look there first.
 - **A refused deliver or fulfil is checked against the stored copy** (meta#304): `refreshFromGame` still never touches `assigned` rows, and discovery runs on idle ticks only, which a working ship never has, so a contract delivered or fulfilled by hand under a running task was never seen. In `tick`'s failure path (a successful deliver or fulfil pays no extra read; the purchase is the one exception, below), a contract task at `CONTRACT_DELIVER` or `CONTRACT_FULFILL` reads `getContracts()` (agent-service's stored copy, no game call) and `decideHandWork` (`src/contractHandWork.ts`, pure) decides: the game fulfilled it → row `fulfilled` and the task idle (one transaction); all units delivered → task to `CONTRACT_FULFILL`; partly delivered → `units_required` lowered to the task's own units plus the game's remainder (only lowers, guarded on `assigned`). Each logs `contract_reconciled` and the failure is not counted. Anything else, or a copy read that throws, is the failure path as before. A task ended this way leaves the ship idle with the contract good still aboard, as after a hand-take. **At the purchase (meta#353)**: `dispatchPurchase` reads `getContracts()` once, right before `purchase` (not on dock, refuel or travel ticks), and runs `decideHandWork` for `CONTRACT_PURCHASE` (same rules as deliver). Only the read is in a try/catch: an unreadable copy or a contract missing from it buys as before. A non-null outcome buys nothing and returns `TickResult.handWork` (task unchanged, event `contract_hand_work`); `tick` applies it through `applyHandWork` after the discard check and saves nothing of the step; an outcome that cannot be applied is `handleTickFailure` (counted). Partly delivered lowers the row and buys the new remainder one tick later (the row owns the units owed). Goods already aboard stay in the hold after `fulfilled`/`delivered`. Not covered: a hand fulfilment during a travel leg is noticed only at the next purchase.
 - **Contract discovery runs once per tick, not once per ship.** What is on
   offer belongs to the agent, not to whichever ship is idle. `assignTarget`
-  takes an already-read ship so one assignment costs one ship read.
+  takes the tick's snapshot, so an assignment costs no ship read.
   **The taker** (meta#198, `mayDiscoverWith` in `scheduler.ts`): discovery accepts, so it spends, and runs only for an
   idle ship whose pin allows contracts (`mayTakeContract`, re-read right before the call), that can work one
   (`cannotDo(ship, "contract") === null`) and that sits in a charted system (below). No such ship: no discovery that
-  tick or replan, so offers stay unseen (never recorded declined) until one appears. Tick and replan alike. **Known
-  limit:** an offer whose market or delivery point lies outside the taker's system is declined from that system.
+  tick or replan, so offers stay unseen (never recorded declined) until one appears. Tick and replan alike: once per
+  tick for the fleet, for the first idle ship in walk order that passes. **Known limits:** an offer whose market or
+  delivery point lies outside the taker's system is declined from that system; which ship takes a contract when
+  several could is greedy walk order (symbol order): the first idle ship whose best target is that contract claims it,
+  and each later decision reads the spend the earlier claims committed.
 - **No planning outside a charted system** (meta#198). The planner reads a system's waypoints from navigation-service,
   and for a system its list does not show `charted: true` that read would walk SpaceTraders, re-sent every tick while
   it fails. So the tick, the replan and the shadow preview read `getKnownSystems()` (store-only) once and run neither
@@ -138,11 +161,11 @@ for callers who look there first.
   before every contract and again right before each `acceptContract` (a pause landing
   in its awaits leaves the rest unseen until Resume). Awaits inside an FSM before its
   own game call (a market read before a sale) count as the step in flight. The per-ship read is
-  `pauseStateOf(task, status, mode, drivenShip)` (`pauseState.ts`): `finishing` /
+  `pauseStateOf(task, status, mode)` (`pauseState.ts`): `finishing` /
   `waiting` / `null`, derived on every ship-task answer from the stored row,
-  status, mode and `FleetScheduler.shipSymbol`. It must mirror the tick, so both
+  status and mode; every non-manual row is driven (meta#198). It must mirror the tick, so both
   use `isIdle` and `hasPendingWait`: change one rule, change both (a drift-guard
-  test compares the read with whether a paused tick reaches `getShip` once the wait has elapsed). The
+  test compares the read with whether a paused tick takes a step once the wait has elapsed). The
   read calls no client: it is a row read plus in-memory state, status and mode
   read after the rows. A row whose wait elapsed reads `finishing` until the next
   tick; a ship in transit with no recorded wait reads `waiting`. **Pause answers
@@ -155,8 +178,8 @@ for callers who look there first.
   would read `finishing` and advance nothing); a game call already sent when
   Pause lands still lands.
 - **Idle predicate** is `asteroid_waypoint IS NULL AND contract_id IS NULL`
-  (`isIdle`, `ShipTaskRepo.listIdle(shipSymbols)`). Only idle ships *this service
-  dispatches* are ever (re)assigned (rows for other ships are ignored, logged
+  (`isIdle`, `ShipTaskRepo.listIdle(shipSymbols)`, ordered by symbol). Only idle ships *of the stored
+  copy* are ever (re)assigned (rows for other ships are ignored, logged
   once, never deleted, #40);
   running work is never preempted.
 - **`idleTask(task)` is the base for every assignment and every completion.**
@@ -286,11 +309,11 @@ for callers who look there first.
   → `assigned` and the `ship_task` write commit together, or neither does.
   `listAccepted()` only returns `accepted`, so an orphaned `assigned` row is
   invisible to the planner forever.
-- **Errors from `getShip` and other pre-FSM calls are infra errors**, caught by
-  the loop's `onError` → `mining_tick_error` without a failure count. Only
-  throws inside `advance()` count against the target.
-- **A manual ship is never driven** (meta#191). `tick()` looks the flag up
-  first and returns, so no `getShip`, planner, shadow log, replan, discovery
+- **Errors from the fleet read, the replan and other pre-FSM calls are infra errors**: the tick's own (fleet read,
+  replan) are caught by the loop's `onError`, a ship step's by `stepShipIsolated`, each → `mining_tick_error` without
+  a failure count. Only throws inside `advance()` count against the target.
+- **A manual ship is never driven** (meta#191). Its step looks the flag up
+  first and returns, so no planner, shadow log, discovery
   or dispatch happens for it; `listIdle` and `listOtherShipSymbols` leave
   manual rows out; `assignTarget` re-reads the flag after the planner's await;
   `ship_idle` and `consecutive_failures` skip it. Its task is dropped
@@ -300,7 +323,8 @@ for callers who look there first.
   and back drop it too as backstops, and never twice. The take route awaits
   `FleetScheduler.settled()` and only then drops, in a second transaction after
   the flag's: the tick in flight when the flag lands finishes its one action,
-  as with pause, and nothing is dispatched once take has answered. The order
+  as with pause, and nothing is dispatched once take has answered (meta#198: `settled()` waits for the unit in
+  flight, one ship's step, and every later step re-reads the row). The order
   is the fix: a tick that read the ship before take saves its result
   unchecked, and saving it over an already dropped row would put the released
   contract back to work with its delivered units subtracted twice. Back
@@ -313,7 +337,7 @@ for callers who look there first.
   serving take could drop while the lock holder's tick is mid-deliver, and
   its save would put the task back with the released contract owing too many
   units. Production runs one container; back has the same limit.
-- **There are two spend paths for a contract accept: discovery and the operator's press** (meta#193). The press (`POST .../autopilot/contracts/:c/accept`, `acceptByHand`) makes **exactly one game call per press, and a repeat press, a retry, a double click, two tabs or a replica never makes another**. How: (1) one transaction holds the row `FOR UPDATE` for the whole press (a pooled connection held up to 35 s, accepted: an operator's rare press), so a second press, on any replica, waits and then finds the row no longer `declined`, which answers its state with no call and no event; (2) the stored copy is read first (no game call; a copy that does not exist answers 503, never a blind call), and an offer it shows accepted is recorded with no call; (3) refusals before any call, in this one order: `expired` (offer gone or past `deadlineToAccept`), the block of an earlier attempt (below), `not-workable`, `contracts-off` (`contract.taskWeight` 0: the operator's ruling bypasses the profit threshold only); (4) the **marker is written first**: `contract_accept_attempted` `{ contractId, outcome: "started" | "refused", actor, attemptedAt }` (it records an attempt, not a failure: every press that reaches the call leaves one, a successful one too, and the public events feed shows it before `contract_accepted`) is appended and committed on its own pooled connection (committed on its own; the press's transaction and row lock stay open; stamped once that connection is held) BEFORE the call, so a process killed mid-call, a lost connection, a plain error from the call or a deploy leaves it standing, and a marker that cannot be written is a 500 with **no call at all**; (5) one `acceptContract(id, HAND_ACCEPT_TIMEOUT_MS)` with a 35 s timeout (agent-service waits 30 s, the default 15 s would lie about the outcome); (6) on success the row update is guarded on `declined` and the `contract_accepted` event (`by: "operator"`, `actor`, `previousStatus`, `gameCall`; the same type, because `fleetEvents.ts` sums its `payment` as earnings) is appended only when it changed the row; the marker is then irrelevant (the row is no longer `declined`). `unavailable`, any failure that is not a game rejection and any error class leave the marker as the only trace (409 `outcome-pending` to the next press, 502 `outcome-unknown` to this one); a game `rejected` re-reads the copy once (accepted: recorded; gone or past the deadline: 409 `expired`; else a second marker `outcome: "refused"` and 409 `refused`). **The block**: a press is blocked (409 `outcome-pending`, no call, no event) while a marker exists and `getCopyStatus().lastReconciledAt` is null or not later than the latest marker's time plus `ACCEPT_SETTLE_MS` (`isAcceptBlocked`), the sum of three named constants: `HAND_ACCEPT_TIMEOUT_MS` 35 s (our wait), `GATEWAY_SLACK_MS` 30 s (agent-service waits up to 30 s on the gateway, plus its queue) and `COPY_WALK_BUDGET_MS` 70 s (`lastReconciledAt` is the SETTLE time after the ships and contracts walks, agent-service's reconcile code, so a contract row may have been read up to a whole walk earlier; 10 s of it is for the two services' clock skew). Total 135 s, fixed, no knob. If the copy ever holds more than about 2,000 contracts the walk outgrows its budget: raise `COPY_WALK_BUDGET_MS`. The list shows `notAcceptableReason: "outcome-pending"`. The block lives in the event log (30 days of retention, no column, no timer; `acceptAttemptedAt` has no lower time bound, so the type is in `LATEST_ROW_KEPT_TYPES`: the prune keeps the newest marker overall, not one per contract, so an older contract's marker goes after 30 days, which presumes a reconcile ran in that time), so a restart keeps it. Order of a press's checks, the same as in (1) to (5): in-flight cap (409 `busy`), row (not `declined`: state, no call), copy read (503 when not filled, never a blind call; accepted in the copy: recorded with no call), expired or gone (409 `expired`), the block (409 `outcome-pending`), `not-workable`, `contracts-off`, marker, call. A block never hides an expiry. A crash after the game accepted leaves the row `declined`; `refreshFromGame` promotes it. **The only way a second call can still happen:** a NEW operator press at least 135 s after the earlier call started, after a full reconcile settled, with the game still showing the contract unaccepted in that reconcile, AND the earlier request still executing at the game after that reconcile read it: a request held at the gateway or in agent-service for more than 65 s after the call started, a walk longer than its 70 s budget, or clocks more than 10 s apart. Never from a repeat press, a retry, a double click, two tabs, a replica, a restart or a death mid-call inside the window. **Pool:** a press holds one pooled connection for the whole press and takes a second for the marker, and the pool has no connection timeout while the dispatch lock holds one for good, so an unbounded burst (queued presses each holding a connection on a row lock whose holder waits for the marker's) could freeze the service's database use. `MAX_PRESSES_IN_FLIGHT` (2, fixed, per process) bounds it: a third concurrent press answers 409 `busy` before it takes a connection, a lock or makes a call (a replica has its own cap, and the pg default pool is 10). **Known limit:** the reserve-floor gate is assignment-time only (`contractTask.ts` buys with no floor check, priced on the frozen `expectedProfit`), for a hand-accepted contract exactly as for the autopilot's own. `GET .../autopilot/contracts` (`listContractDecisions`) makes no game call: declined rows whose offer is open in the copy, accepted unassigned rows with `waiting` (`not-workable`, `not-live`, `manual`, `pinned-away`, `reserve-floor`, checked in that order; the floor uses `contractBreachesReserveFloor`, the same function `scoreContracts` uses). `declined`'s reason is derived (`unworkable` when there is no procurement market, else `below-threshold`: below the minimum when it was evaluated, the knob may have moved). The list is public (meta#199); the press needs `fleet:control` and `kind: "operator"`; both are omitted without a scheduler. `operator_accepted` (`ContractRecord.operatorAccepted`) is the one stored fact: `scoreContracts` treats such a contract as viable whatever the sign of its score while `contract.taskWeight` > 0 and the floor allows it, and it wins over mining, scouting and unflagged contracts in `assignTarget` (a pin to another kind still wins; several: highest per-ship `expectedProfit` (meta#321), then id); `planner_assignment` records `operatorAccepted: true`; `evaluateShip` lists it first at 0% with its real credits per hour and measures the others against the best positive score. `release()` leaves the flag, so a contract released by take/back wins again.
+- **There are two spend paths for a contract accept: discovery and the operator's press** (meta#193). The press (`POST .../autopilot/contracts/:c/accept`, `acceptByHand`) makes **exactly one game call per press, and a repeat press, a retry, a double click, two tabs or a replica never makes another**. How: (1) one transaction holds the row `FOR UPDATE` for the whole press (a pooled connection held up to 35 s, accepted: an operator's rare press), so a second press, on any replica, waits and then finds the row no longer `declined`, which answers its state with no call and no event; (2) the stored copy is read first (no game call; a copy that does not exist answers 503, never a blind call), and an offer it shows accepted is recorded with no call; (3) refusals before any call, in this one order: `expired` (offer gone or past `deadlineToAccept`), the block of an earlier attempt (below), `not-workable`, `contracts-off` (`contract.taskWeight` 0: the operator's ruling bypasses the profit threshold only); (4) the **marker is written first**: `contract_accept_attempted` `{ contractId, outcome: "started" | "refused", actor, attemptedAt }` (it records an attempt, not a failure: every press that reaches the call leaves one, a successful one too, and the public events feed shows it before `contract_accepted`) is appended and committed on its own pooled connection (committed on its own; the press's transaction and row lock stay open; stamped once that connection is held) BEFORE the call, so a process killed mid-call, a lost connection, a plain error from the call or a deploy leaves it standing, and a marker that cannot be written is a 500 with **no call at all**; (5) one `acceptContract(id, HAND_ACCEPT_TIMEOUT_MS)` with a 35 s timeout (agent-service waits 30 s, the default 15 s would lie about the outcome); (6) on success the row update is guarded on `declined` and the `contract_accepted` event (`by: "operator"`, `actor`, `previousStatus`, `gameCall`; the same type, because `fleetEvents.ts` sums its `payment` as earnings) is appended only when it changed the row; the marker is then irrelevant (the row is no longer `declined`). `unavailable`, any failure that is not a game rejection and any error class leave the marker as the only trace (409 `outcome-pending` to the next press, 502 `outcome-unknown` to this one); a game `rejected` re-reads the copy once (accepted: recorded; gone or past the deadline: 409 `expired`; else a second marker `outcome: "refused"` and 409 `refused`). **The block**: a press is blocked (409 `outcome-pending`, no call, no event) while a marker exists and `getCopyStatus().lastReconciledAt` is null or not later than the latest marker's time plus `ACCEPT_SETTLE_MS` (`isAcceptBlocked`), the sum of three named constants: `HAND_ACCEPT_TIMEOUT_MS` 35 s (our wait), `GATEWAY_SLACK_MS` 30 s (agent-service waits up to 30 s on the gateway, plus its queue) and `COPY_WALK_BUDGET_MS` 70 s (`lastReconciledAt` is the SETTLE time after the ships and contracts walks, agent-service's reconcile code, so a contract row may have been read up to a whole walk earlier; 10 s of it is for the two services' clock skew). Total 135 s, fixed, no knob. If the copy ever holds more than about 2,000 contracts the walk outgrows its budget: raise `COPY_WALK_BUDGET_MS`. The list shows `notAcceptableReason: "outcome-pending"`. The block lives in the event log (30 days of retention, no column, no timer; `acceptAttemptedAt` has no lower time bound, so the type is in `LATEST_ROW_KEPT_TYPES`: the prune keeps the newest marker overall, not one per contract, so an older contract's marker goes after 30 days, which presumes a reconcile ran in that time), so a restart keeps it. Order of a press's checks, the same as in (1) to (5): in-flight cap (409 `busy`), row (not `declined`: state, no call), copy read (503 when not filled, never a blind call; accepted in the copy: recorded with no call), expired or gone (409 `expired`), the block (409 `outcome-pending`), `not-workable`, `contracts-off`, marker, call. A block never hides an expiry. A crash after the game accepted leaves the row `declined`; `refreshFromGame` promotes it. **The only way a second call can still happen:** a NEW operator press at least 135 s after the earlier call started, after a full reconcile settled, with the game still showing the contract unaccepted in that reconcile, AND the earlier request still executing at the game after that reconcile read it: a request held at the gateway or in agent-service for more than 65 s after the call started, a walk longer than its 70 s budget, or clocks more than 10 s apart. Never from a repeat press, a retry, a double click, two tabs, a replica, a restart or a death mid-call inside the window. **Pool:** a press holds one pooled connection for the whole press and takes a second for the marker, and the pool has no connection timeout while the dispatch lock holds one for good, so an unbounded burst (queued presses each holding a connection on a row lock whose holder waits for the marker's) could freeze the service's database use. `MAX_PRESSES_IN_FLIGHT` (2, fixed, per process) bounds it: a third concurrent press answers 409 `busy` before it takes a connection, a lock or makes a call (a replica has its own cap, and the pg default pool is 10). **Known limit:** the reserve-floor gate is assignment-time only (`contractTask.ts` buys with no floor check, priced on the frozen `expectedProfit`), for a hand-accepted contract exactly as for the autopilot's own. `GET .../autopilot/contracts` (`listContractDecisions`) makes no game call: declined rows whose offer is open in the copy, accepted unassigned rows with `waiting` (`not-workable`, `not-live`, `manual` (no ship of the copy fleet is out of manual control, meta#198), `pinned-away` (every ship out of it is pinned away from contracts), `reserve-floor`, checked in that order; one copy ship-list read, the committed spend over that fleet; the floor uses `contractBreachesReserveFloor`, the same function `scoreContracts` uses). `declined`'s reason is derived (`unworkable` when there is no procurement market, else `below-threshold`: below the minimum when it was evaluated, the knob may have moved). The list is public (meta#199); the press needs `fleet:control` and `kind: "operator"`; both are omitted without a scheduler. `operator_accepted` (`ContractRecord.operatorAccepted`) is the one stored fact: `scoreContracts` treats such a contract as viable whatever the sign of its score while `contract.taskWeight` > 0 and the floor allows it, and it wins over mining, scouting and unflagged contracts in `assignTarget` (a pin to another kind still wins; several: highest per-ship `expectedProfit` (meta#321), then id); `planner_assignment` records `operatorAccepted: true`; `evaluateShip` lists it first at 0% with its real credits per hour and measures the others against the best positive score. `release()` leaves the flag, so a contract released by take/back wins again.
 - **Evaluate makes no game call and changes nothing** (meta#192). `GET /planner/evaluation` reads only stores:
   `getShips` (`/copy/ships`), `getAgent`, `getKnownSystems` (navigation-service `/systems`, answered from its store)
   once per request and `getSystemWaypoints` once per system that list shows as `charted: true` (served from its
@@ -343,13 +367,13 @@ for callers who look there first.
   assignment stand (no preemption). Lock order: ship_task row, then contract. `planner_assignment` is logged
   inside that transaction, after the check. A ship pinned away from contracts never triggers contract discovery
   (tick: skipped; replan: runs only when some idle ship may take a contract; both re-read the pin right before the discovery call, `mayTakeContract`), which is what keeps `acceptContract`
-  from spending credits for work the operator ruled out. A pinned ship with nothing viable logs
-  `planner_no_viable_target` (with `pinnedKind`) once per (ship, pin) from an in-memory map
-  (`reportedNoTarget`), cleared by an assignment or a changed pin, and writes no repeat `planner_assignment`; an
-  unpinned ship logs both every time, as before. `ship_idle` skips every ship with no task
+  from spending credits for work the operator ruled out. A ship with nothing viable logs
+  `planner_no_viable_target` (with `pinnedKind` when pinned) once per (ship, pin-or-none) from an in-memory map
+  (`reportedNoTarget`), cleared by an assignment or a changed pin, and writes no repeat `planner_assignment`. `ship_idle` skips every ship with no task
   (`isIdle`: a pool ship, or a pinned one the operator chose to wait, meta#198). A pin on a ship this service does not dispatch is stored and
   shown, and its row is left out of the stale-row warning like a manual one. Events: `ship_pinned`, `ship_unpinned`,
-  `planner_discarded_pin_changed`. **Known limits:** a pin committing during the accept call itself (after the re-read) still lets that accept finish: discovery has no row lock; the once-per-pin memory is per process (a restart reports once
+  `planner_discarded_pin_changed`. **Every ship, pinned or not** (meta#198 W7), logs that pair once per (ship,
+  pin-or-none) spell, so N pool ships with nothing to do do not log 2N rows a tick. **Known limits:** a pin committing during the accept call itself (after the re-read) still lets that accept finish: discovery has no row lock; the once-per-pin memory is per process (a restart reports once
   more); pin, unpin, pin again between two ticks of a ship that reported `none` is not reported a second time;
   contracts are scored per ship from that ship's own position (meta#321). **Capability (meta#320):** the pin route refuses (409) a kind `cannotDo` rules out, after one `readShip` (`getShip`, wrapped in `copyRead`, read before the transaction: no HTTP under the row lock; 404 / 503 / 502 as Evaluate answers). `assignTarget` masks capability for pinned and unpinned ships alike (meta#198), so a ship pinned then losing a part gets `none`, never the pinned kind it can no longer do.
 
@@ -395,12 +419,20 @@ for callers who look there first.
 
 ## Scheduler tick order
 
-`tick()` in `scheduler.ts`, in order: status not armed/paused → return; no
-token → return; dispatch lock; manual ship (meta#191, read-only `get`) → in
-live mode drop a task it still holds, return; shadow mode → run shadow cycle (armed only; logs `planner_shadow_assignment` only when kind or target changes, baseline in memory, reset on arm, switch, pause and stop; replay sees one row per change), return; armed →
-`maybeReplan` (both a debounced request and the periodic interval are checked
-here; the request flag is cleared either way); if this ship was replanned →
-return; load/create task; idle (armed only) → `getShip`, `getKnownSystems`, system not charted → return (meta#198), discovery when the ship may take and can work a contract, assign, return; paused and no pending wait (`hasPendingWait`) → return; wait not elapsed (`waitingUntil` after `clock.now()`) → return, no `getShip` (meta#312; armed and paused alike); `getShip`; `advance` (a throw: `reconcileHandWork` for a contract task at DELIVER/FULFILL, else `handleTickFailure`); discard check; a `handWork` result (the purchase found the contract settled by hand, meta#353) → `applyHandWork`, no persist; persist.
+`tick()` in `scheduler.ts`, in order: status not armed/paused → return; dispatch lock (`dispatch:fleet`); `getShips()`
+(the fleet, ordered by symbol; a throw fails the tick); armed live → `maybeReplan` as one unit (both a debounced
+request and the periodic interval are checked here; the request flag is cleared either way; idle ships of the fleet
+list, in symbol order, from their snapshots); then for each ship, as one unit (`stepShipIsolated`, a throw is that
+ship's): walk may not go on (`mayGoOn`) → return; replanned this tick → next ship; then `stepShip`: re-read status and
+mode; row (read-only `get`) manual → in live mode drop a task it still holds, next; shadow mode → that ship's preview
+(armed only; logs `planner_shadow_assignment` only when that ship's kind or target changes, baselines in memory per
+ship, reset on arm, switch, pause and stop; each ship previewed alone, so several may preview the same contract);
+load/create task; idle (armed only) → system not charted → next (meta#198), discovery once
+per tick for the first ship that may take and can work a contract, the walk's planner read, assign; paused and no pending wait
+(`hasPendingWait`) → next; wait not elapsed (`waitingUntil` after `clock.now()`) → next (meta#312; armed and paused
+alike); Pause re-check; `advance` on the snapshot (a throw: `reconcileHandWork` for a contract task at
+DELIVER/FULFILL, else `handleTickFailure`); discard check; a `handWork` result (the purchase found the contract settled
+by hand, meta#353) → `applyHandWork`, no persist; persist.
 
 Replan debounce: `lastReplanAt` gates requests (`replan.debounceSeconds`), the
 periodic fallback is measured from `lastReplanAt ?? startedAt` so a fresh arm
@@ -420,8 +452,9 @@ wraps an `IntervalLoop`. Semantics you can rely on:
 - `runOnce()` drains any in-flight tick then runs exactly one. Exposed to tests
   as `app.locals.forceAnomalyTick`. There is deliberately no `await` between
   a test's state mutation and `forceTick`, so no timer tick can interleave.
-- `settled()` resolves once no tick is in flight and never starts one: what
-  the take, back and pause routes wait on (meta#191, meta#197).
+- `settled()` resolves once no tick is in flight and never starts one. `FleetScheduler.settled()` is narrower
+  (meta#198): it waits for the unit of work in flight (one ship's step, a replan), not the loop's whole tick; that is
+  what the take, back and pause routes wait on (meta#191, meta#197).
 - The error callback's own rejection is swallowed (it is usually an event-log
   write, which can itself fail).
 
@@ -450,16 +483,16 @@ wraps an `IntervalLoop`. Semantics you can rely on:
   capped at owed (bought, so already out of the balance). So a multi-trip contract keeps its later trips reserved while
   trip 1 travels and delivers, and goods aboard never count twice. `units_required` is the row's current value, which
   only falls from the units the estimate was made for, so the share never under-reserves. Only rows of ships in the
-  `fleet` the caller passes count (a ship missing from it reserves nothing): the scheduler passes the snapshots it read
-  (the idle ship on a tick or shadow preview, every planned ship on a replan), Evaluate the copy's ships, the Contracts
+  `fleet` the caller passes count (a ship missing from it reserves nothing): the scheduler passes the tick's copy fleet (every ship
+  of the `getShips` list), Evaluate the copy's ships, the Contracts
   read its ship's copy snapshot (`getShips`, store-only). Read from our DB per decision, never cached, so the previous
   ship's claim counts. `planner_assignment` keeps `currentCredits` as the copy balance and adds
   `committedCredits`; replay judges the floor on the difference. Mining, contract and scout floors, `assignTarget`,
   `evaluateShip` and the Contracts read's `waiting: reserve-floor` all go through it. **Known limits:** the fuel and
   refuel spends of mining and scout tasks in flight are not reserved (accepted on meta#198, `shortcut:` in
-  `committedSpend`); the scheduler reads only idle ships today (one dispatched ship, `MINING_SHIP_SYMBOL`), so the fleet a tick or
-  replan passes holds no working ship and reserves nothing there until meta#198's fleet loop (#118) passes the
-  snapshot of every ship it drives. A record with `procurementMarket === null` is unworkable and is
+  `committedSpend`); the snapshots are the tick's, read at its start, so a purchase earlier in the same walk is still
+  reserved (its goods are not in that snapshot) while the walk's balance is also the earlier one: the two stay
+  consistent. A record with `procurementMarket === null` is unworkable and is
   skipped outright; its `expectedProfit` is `-Infinity`, which Postgres float8
   accepts and `JSON.stringify` turns into `null` inside event detail.
 - **The decision record lives in `plannerDecision.ts`.** A mining or `none`
@@ -526,7 +559,7 @@ wraps an `IntervalLoop`. Semantics you can rely on:
   ship position, cannot show that wait; the reserve floor is judged on the
   discovery route (`contractBreachesReserveFloor(record)`), shared with the
   Contracts read; a row recorded before `travel_distance` (0) keeps its frozen
-  score; which ship takes a contract when several could is meta#198.
+  score; which ship takes a contract when several could is greedy walk order (meta#198, see "Contract discovery").
 - `priorsFromKnobs(knobs)` is the only way priors should be built from knob
   values; `/planner/model` and the planner both go through it.
 
@@ -581,14 +614,10 @@ Both the planner's scout scoring and the `market_stale` check read
   snapshot as an argument; a `knobs.get()` inside one is a regression, and
   `anomaly.test.ts` fails on it.
 
-  **The fleet tick is not yet one unit**, and knowing that is the point of
-  writing the rule down. A replan calls `assignTarget` per idle ship, each of
-  which loads its own `DecisionContext` with HTTP calls in between, and
-  `maybeReplan` and `handleTickFailure` read a knob apiece. One replan is
-  therefore N snapshots spread over seconds — a far wider window than the one
-  the anomaly tick just closed, and the reason it is not fixed here is only
-  that hoisting a snapshot through `Planner.loadContext` is a change to the
-  planner's own contract, not a change to this one.
+  **The fleet tick is one planner snapshot per walk** (meta#198): `Planner.openWalk` reads balance, knobs and
+  calibration once and every decision of the walk (replan, steps, shadow previews) scores against it, with the
+  committed spend read per decision. What is still outside it: `maybeReplan` and `handleTickFailure` read a knob
+  apiece, and contract discovery loads its own context.
 
 ## Events
 
@@ -629,7 +658,7 @@ happen again is a *denominator* that reads the name literally.
 carry a `failureKind` — the verdict above — so a digest can say *why* the fleet
 is failing without anyone re-deriving it from a message string. That includes
 the `mining_tick_error`s written by the loop's own error callback, which are
-most of them during an outage (every `getShip` and planner call fails there,
+most of them during an outage (every fleet read and planner call fails there,
 before any FSM runs) — though only `mining_task_failed` and
 `contract_discovery_error` are in `NOTABLE_EVENT_TYPES`, so the digest sees
 those two and the raw event feed carries the rest.
@@ -816,7 +845,7 @@ any `detail.actor` in the body.
   Every file calls `resetDatabase(pool)` in `beforeEach`.
 - Integration tests spin up three stub `http` servers (agent, fleet, nav) on
   port 0 and a `FakeClock`; the stubs mutate a shared `ship` object so the
-  next `getShip` reflects the action. Copy an existing file's `beforeEach`
+  next fleet read (`getShips`, meta#198) reflects the action. Copy an existing file's `beforeEach`
   rather than inventing a new harness.
 - `taskFsm.test.ts` is the fast path: drives `advance*Task` with a `Proxy`
   fake `GameClients` that rejects any unstubbed call. Prefer it for FSM edge

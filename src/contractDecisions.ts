@@ -78,8 +78,6 @@ export interface ContractDecisionDeps {
   knobs: KnobRepo;
   state: AutopilotState;
   tasks: ShipTaskRepo;
-  /** The ship the autopilot dispatches. */
-  shipSymbol: string;
 }
 
 /**
@@ -115,20 +113,28 @@ const offerIsOpen = (offer: Contract | undefined, now: number): offer is Contrac
   offer !== undefined && !offer.accepted && !offer.fulfilled && Date.parse(offer.deadlineToAccept) > now;
 
 export async function listContractDecisions(deps: ContractDecisionDeps): Promise<ContractDecision[]> {
-  const { pool, clock, clients, knobs, state, tasks, shipSymbol } = deps;
+  const { pool, clock, clients, knobs, state, tasks } = deps;
   const repo = new ContractRepo(pool, clock);
-  const [rows, copy, agent, knobValues, task] = await Promise.all([
+  const [rows, copy, agent, knobValues, ships, taskRows] = await Promise.all([
     repo.listDecisions(),
     storeRead(() => clients.getContracts()),
     storeRead(() => clients.getAgent()),
     knobs.getValues(),
-    tasks.get(shipSymbol),
+    storeRead(() => clients.getShips()),
+    tasks.listAll(),
   ]);
-  // The same committed spend the planner holds back (meta#198), for the ship it drives, from that ship's copy snapshot
-  // (its cargo says what is already bought); a ship missing from the copy reserves nothing, as in the planner. Only a
-  // ship working a contract before its fulfilment can reserve anything, so only then is the copy's ship list read.
-  const reserving = task !== null && task.taskKind === "contract" && task.phase !== "CONTRACT_FULFILL";
-  const ships = reserving ? (await storeRead(() => clients.getShips())).filter((s) => s.symbol === shipSymbol) : [];
+  // The fleet is the copy's ships (meta#198 W11), with their rows (a ship with no row yet is neither manual nor pinned).
+  // `manual`: no ship of the fleet is out of manual control. `pinned-away`: every ship out of it is pinned away from
+  // contracts. One copy read, no game call.
+  const rowOf = new Map(taskRows.map((t) => [t.shipSymbol, t]));
+  const driven = ships.filter((s) => rowOf.get(s.symbol)?.manual !== true);
+  const allManual = driven.length === 0;
+  const allPinnedAway = driven.every((s) => {
+    const pin = rowOf.get(s.symbol)?.pinnedKind ?? null;
+    return pin !== null && pin !== "contract";
+  });
+  // The same committed spend the planner holds back (meta#198), over the copy fleet: each snapshot's cargo says what is
+  // already bought; a row of a ship missing from the copy reserves nothing, as in the planner.
   const committedCredits = await repo.committedSpend(ships);
   const credits = floorCredits({ credits: agent.credits, committedCredits });
   const offers = new Map(copy.map((c) => [c.id, c]));
@@ -156,8 +162,8 @@ export async function listContractDecisions(deps: ContractDecisionDeps): Promise
       let waiting: WaitingReason | null = null;
       if (!workable) waiting = "not-workable";
       else if (!live) waiting = "not-live";
-      else if (task?.manual === true) waiting = "manual";
-      else if (task?.pinnedKind != null && task.pinnedKind !== "contract") waiting = "pinned-away";
+      else if (allManual) waiting = "manual";
+      else if (allPinnedAway) waiting = "pinned-away";
       else if (contractBreachesReserveFloor({ contract: row, currentCredits: credits, reserveFloor: knobValues["credit.reserveFloor"] })) {
         waiting = "reserve-floor";
       }
@@ -214,7 +220,7 @@ const answerOf = (row: ContractRecord, gameCall: boolean): HandAcceptAnswer => (
  *   request was still executing at the game after that reconcile read it (see CLAUDE.md).
  * - A crash after the game accepted leaves the row `declined`; discovery's `refreshFromGame` promotes it from the copy.
  */
-export async function acceptByHand(deps: Omit<ContractDecisionDeps, "state" | "tasks" | "shipSymbol">, contractId: string, actor: string | null): Promise<HandAcceptAnswer> {
+export async function acceptByHand(deps: Omit<ContractDecisionDeps, "state" | "tasks">, contractId: string, actor: string | null): Promise<HandAcceptAnswer> {
   if (pressesInFlight >= MAX_PRESSES_IN_FLIGHT) throw new ContractDecisionError(409, "busy");
   pressesInFlight += 1;
   try {
@@ -224,7 +230,7 @@ export async function acceptByHand(deps: Omit<ContractDecisionDeps, "state" | "t
   }
 }
 
-async function press(deps: Omit<ContractDecisionDeps, "state" | "tasks" | "shipSymbol">, contractId: string, actor: string | null): Promise<HandAcceptAnswer> {
+async function press(deps: Omit<ContractDecisionDeps, "state" | "tasks">, contractId: string, actor: string | null): Promise<HandAcceptAnswer> {
   const { pool, clock, clients, knobs } = deps;
   const outcome = await withTransaction(pool, async (client): Promise<{ answer: HandAcceptAnswer } | { failure: "unknown" | "refused" }> => {
     const contracts = new ContractRepo(client, clock);

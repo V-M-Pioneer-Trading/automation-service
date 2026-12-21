@@ -347,7 +347,6 @@ describe("introspection wiring", () => {
           navigationServiceUrl: "http://127.0.0.1:1",
           agentServiceUrl: "http://127.0.0.1:1",
           fleetServiceUrl: "http://127.0.0.1:1",
-          miningShipSymbol: "SHIP-1",
           schedulerIntervalMs: 3_600_000,
           replanIntervalMs: 3_600_000,
         },

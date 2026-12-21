@@ -56,7 +56,6 @@ describe("pin and unpin routes", () => {
       agentServiceUrl: upstream.url,
       fleetServiceUrl: upstream.url,
       navigationServiceUrl: upstream.url,
-      miningShipSymbol: "MINING-1",
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 300_000,
     });

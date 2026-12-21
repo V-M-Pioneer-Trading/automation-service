@@ -2,12 +2,12 @@ import type { Pool, PoolClient } from "pg";
 import { createHash } from "crypto";
 
 /**
- * Makes "only one process drives this ship" true across processes, not just
- * within one.
+ * Makes "only one process drives the fleet" true across processes, not just
+ * within one. The scheduler takes one key for the whole fleet, `dispatch:fleet` (meta#198).
  *
  * The scheduler's own re-entrancy guard is an in-memory boolean: it stops one
  * process overlapping itself and does nothing about a second replica. Both
- * would read the same `MINING_SHIP_SYMBOL`, both would drive it, and two
+ * would read the same ship list from the copy, both would drive it, and two
  * schedulers reaching `CONTRACT_PURCHASE` in the same window each dispatch a
  * purchase — the agent buys twice the goods for twice the credits, while the
  * reserve-floor check that cleared the trip only ever accounted for one of
@@ -27,7 +27,7 @@ export class DispatchLock {
 
   constructor(private readonly pool: Pool, private readonly key: string) {}
 
-  /** Postgres advisory locks are keyed by bigint, so the ship symbol is hashed into one. */
+  /** Postgres advisory locks are keyed by bigint, so the key is hashed into one. */
   private lockKey(): string {
     // Signed 64-bit range: take 63 bits and let Postgres read it as positive.
     const digest = createHash("sha1").update(this.key).digest();
