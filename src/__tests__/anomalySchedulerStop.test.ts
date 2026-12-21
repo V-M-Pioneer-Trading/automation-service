@@ -107,14 +107,13 @@ describe("anomaly scheduler stop guards", () => {
     const scheduler = new AnomalyScheduler({
       state,
       repo,
-      checker: { runChecks } as unknown as AnomalyChecker,
+      checker: { runFleetChecks: runChecks, runShipChecks: () => [] } as unknown as AnomalyChecker,
       webhook: opts.webhook === false ? null : opts.webhook instanceof WebhookDelivery ? opts.webhook : ({ deliver } as unknown as WebhookDelivery),
       events,
       clock,
       knobs: new KnobRepo(pool),
       tasks: new ShipTaskRepo(pool, clock),
       gameClients: fakeGameClients({ getAgent }),
-      shipSymbol: "SHIP-1",
       onAnomalyRecorded,
       // Long enough never to fire unless a test asks: ticks are driven by forceTick.
       intervalMs: opts.intervalMs ?? 3_600_000,
