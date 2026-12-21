@@ -729,8 +729,12 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
       failing.clear();
       await tasks.returnToAutopilot("A-1");
       await again.forceTick();
-      const types = (await new EventLog(pool, clock).list(1000)).map((e) => `${e.type} ${JSON.stringify(e.detail)}`);
-      expect({ row: await tasks.get("A-1"), types: types.slice(0, 12) }).toMatchObject({ row: { manual: false, asteroidWaypoint: expect.any(String) } });
+      const row = await tasks.get("A-1");
+      if (row?.asteroidWaypoint == null) {
+        const types = (await new EventLog(pool, clock).list(1000)).map((e) => `${e.type} ${JSON.stringify(e.detail)}`);
+        throw new Error(`not assigned: ${JSON.stringify(row)} ${JSON.stringify(types.slice(0, 12))}`);
+      }
+      expect(row.manual).toBe(false);
     });
 
     it("AC6 shadow: five denials trip the event and the ship is not manual", async () => {
