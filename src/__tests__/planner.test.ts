@@ -143,6 +143,7 @@ describe("automation-service planner (meta#10)", () => {
     });
 
     nav = startStubServer((req, _body, res) => {
+      if (req.url === "/systems") { respondJson(res, 200, { data: [{ symbol: "X1-TEST", charted: true }], total: 1 }); return; } // meta#198: the planner plans only in a charted system
       if (req.url === "/systems/X1-TEST/waypoints") {
         respondJson(res, 200, {
           data: [

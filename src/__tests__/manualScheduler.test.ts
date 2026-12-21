@@ -79,6 +79,8 @@ describe("manual ships and the scheduler (meta#191)", () => {
         calls.push("getContracts");
         return Promise.resolve([]);
       },
+      // meta#198: the planner runs only in a charted system; a store read, not counted here.
+      getKnownSystems: () => Promise.resolve([{ symbol: "X1", charted: true }]),
       ...extra,
     });
 

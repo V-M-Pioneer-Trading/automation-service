@@ -7,6 +7,16 @@ decisions were later reversed.
 
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+## Planner guards for a many-ship fleet (meta#198)
+
+The first part of driving every ship of the stored copy: rules the planner and contract discovery need once ships differ, each safe on today's single-ship scheduler.
+
+- **Capability mask.** `Planner.assignTarget` masks every kind `cannotDo` refuses for the stored ship, pinned or not; a probe pinned to mining gets `none`. `evaluateShip` drops the same kinds by the same call (its `unable` parameter is gone), so Evaluate and the planner cannot drift.
+- **Fuel-free ships.** A tank of capacity 0 (a probe) flies without fuel: `fuelAwareRoute` gives it the direct hop with no range limit and `fuelUsed` 0 (new field), mining and scout floors charge it no fuel, and no FSM refuels it. Contract costs stay distance-priced, like their frozen baseline.
+- **Charted systems only.** The tick, the replan and the shadow preview read navigation-service's stored `/systems` once and plan no ship outside a `charted: true` system (no waypoint read, no discovery, no assignment); one `planner_system_not_charted` per spell.
+- **Discovery taker.** Contract discovery (it accepts) runs only for an idle ship whose pin allows contracts, that has a cargo hold, in a charted system; else no discovery that tick or replan and offers stay unseen.
+- **Reserve floor across ships.** Every floor is judged on the balance minus the not-yet-bought share of assigned contracts in any phase before fulfilment: owed (`contract.units_required - ship_task.units_delivered`) minus the contract good the ship's snapshot holds (`ContractRepo.committedSpend(fleet: ShipSnapshot[])`, `floorCredits`); a ship missing from the fleet reserves nothing, for the planner, Evaluate and the Contracts read alike. `planner_assignment` adds `committedCredits`; replay uses it. Fuel of mining and scout tasks in flight is not reserved (accepted limit).
+- `Planner.assignTarget` takes a required `fleet`, `loadContext` and `loadShared` a required fleet too. No knob, endpoint, field or migration.
 ## A contract settled by hand before the purchase buys nothing (meta#353)
 
 A contract fulfilled, or fully hand-delivered, while the ship was travelling to the procurement market or standing at `CONTRACT_PURCHASE` still bought a hold of goods for it: meta#304 reads the stored copy on the failure path only, and a purchase that succeeds is not one. Now `dispatchPurchase` reads the stored contracts copy (`getContracts()`, no game call) once, right before `purchase`, and runs `decideHandWork` on it (which now covers `CONTRACT_PURCHASE` like `CONTRACT_DELIVER`). The FSM returns `TickResult.handWork` with the task unchanged and nothing bought; the scheduler applies it through `applyHandWork` (extracted from `reconcileHandWork`), logs `contract_reconciled`, and saves nothing of the step. An outcome that cannot be applied (the row moved on) is a counted failure, bounded like any other.

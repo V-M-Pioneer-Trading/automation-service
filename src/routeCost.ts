@@ -8,6 +8,8 @@ export interface RouteWaypoint {
 
 export interface RouteResult {
   distance: number;
+  /** Fuel units the route burns: the distance for a ship with a tank, 0 for one without (meta#198). */
+  fuelUsed: number;
 }
 
 const legDistance = (a: RouteWaypoint, b: RouteWaypoint): number => Math.hypot(a.x - b.x, a.y - b.y);
@@ -33,6 +35,10 @@ const legDistance = (a: RouteWaypoint, b: RouteWaypoint): number => Math.hypot(a
  * the first leg flies on whatever is in the tank right now, but every leg after
  * a refuelling stop flies on a full one. Passing current fuel for both would
  * understate the ship's range for the entire rest of the route.
+ *
+ * A tank of capacity 0 (a probe, meta#198) means the ship flies without fuel:
+ * no range limit, no refuelling stop, nothing burnt. This is the one place
+ * that rule lives; every planner route call goes through here.
  */
 export function fuelAwareRoute(
   waypoints: RouteWaypoint[],
@@ -45,7 +51,9 @@ export function fuelAwareRoute(
   const from = bySymbol.get(fromSymbol);
   const to = bySymbol.get(toSymbol);
   if (from === undefined || to === undefined) return null;
-  if (fromSymbol === toSymbol) return { distance: 0 };
+  if (fromSymbol === toSymbol) return { distance: 0, fuelUsed: 0 };
+  // The direct hop is always the shortest (see above), and a fuel-free ship can always fly it.
+  if (tankCapacity === 0) return { distance: legDistance(from, to), fuelUsed: 0 };
 
   const best = new Map<string, number>([[fromSymbol, 0]]);
   const settled = new Set<string>();
@@ -61,7 +69,7 @@ export function fuelAwareRoute(
     }
     if (currentSymbol === null) return null; // exhausted the reachable set without finding the target
 
-    if (currentSymbol === toSymbol) return { distance: currentCost };
+    if (currentSymbol === toSymbol) return { distance: currentCost, fuelUsed: currentCost };
     settled.add(currentSymbol);
 
     const current = bySymbol.get(currentSymbol);

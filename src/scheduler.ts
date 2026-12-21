@@ -21,6 +21,7 @@ import type { ObservationRepo } from "./observations";
 import type { Planner, TargetAssignment } from "./planner";
 import { taskKindOf } from "./planner";
 import { advanceScoutTask, scoutCargoAtStake, startScoutTask } from "./scoutTask";
+import { cannotDo } from "./shipCapability";
 import type { ShipTask, TaskKind } from "./shipTaskRepo";
 import { hasPendingWait, idleTask, isIdle, mayTakeContract, ShipTaskRepo } from "./shipTaskRepo";
 import type { TickObservations, TickResult } from "./taskFsm";
@@ -94,6 +95,13 @@ export interface FleetSchedulerDeps {
   replanIntervalMs: number;
 }
 
+/**
+ * Whether contract discovery (it accepts, so it spends) may run for this idle ship (meta#198): the pin allows contracts
+ * (meta#192) and the stored ship can work one (`cannotDo`, meta#320). The caller has already checked the system is
+ * charted. Known limit: an offer whose market or delivery point lies outside the taker's system is declined from there.
+ */
+const mayDiscoverWith = (row: ShipTask, ship: ShipSnapshot): boolean => mayTakeContract(row) && cannotDo(ship, "contract") === null;
+
 /** What shadow mode compares between ticks: the kind of work and its target. The ship is fixed per service; the score detail never counts. */
 function shadowDecisionKey(assignment: TargetAssignment): string {
   switch (assignment.kind) {
@@ -153,6 +161,8 @@ export class FleetScheduler {
   // ship waiting for work gets one `planner_no_viable_target`, not two events every tick; an assignment or a changed
   // pin clears it. In memory on purpose, like the denied streaks: a restart reports once more.
   private readonly reportedNoTarget = new Map<string, TaskKind>();
+  // Ships already reported as sitting in an uncharted system, ship -> that system (meta#198): one event per spell.
+  private readonly reportedUncharted = new Map<string, string>();
 
   constructor(private readonly deps: FleetSchedulerDeps) {
     this.dispatchLock = new DispatchLock(deps.pool, `dispatch:${deps.shipSymbol}`);
@@ -378,11 +388,14 @@ export class FleetScheduler {
     if (isIdle(task)) {
       if (status === "paused") return; // never start a new assignment while paused
       const idleShip = await clients.getShip(shipSymbol);
-      // Not for a ship pinned away from contracts (meta#192). The pin is read again here: the row read above is older than the
-      // getShip await. Known limit: a pin committing during the accept itself still lets that accept finish.
+      // No planning, and so no discovery, outside a charted system (meta#198): the planner's waypoint read would walk it.
+      if (!(await this.inChartedSystem(idleShip, await this.chartedSystems()))) return;
+      // Not for a ship pinned away from contracts (meta#192), nor one that cannot work one (meta#198). The pin is read
+      // again here: the row read above is older than the getShip await. Known limit: a pin committing during the accept
+      // itself still lets that accept finish.
       const fresh = await tasks.get(shipSymbol);
-      if (fresh !== null && mayTakeContract(fresh)) await this.discoverContracts(idleShip);
-      await this.assignTarget(task, idleShip);
+      if (fresh !== null && mayDiscoverWith(fresh, idleShip)) await this.discoverContracts(idleShip);
+      await this.assignTarget(task, idleShip, [idleShip]);
       return;
     }
     if (status === "paused" && !hasPendingWait(task)) return; // idle between steps
@@ -536,15 +549,26 @@ export class FleetScheduler {
       console.warn(`automation-service: replan ignoring ship_task row for ${symbol}: not a ship this service dispatches`);
     }
     const idle = await this.deps.tasks.listIdle(dispatched);
-    // Only when some idle ship may take a contract (meta#192): ships all pinned away from them must not cause an accept.
-    const taker = idle.find(mayTakeContract);
+    // One ship read per idle ship, reused by the discovery taker and the assignment; then one systems read per replan
+    // (after the ship reads, so a replan whose ship read fails spends none).
+    const read: { task: ShipTask; ship: ShipSnapshot }[] = [];
+    for (const task of idle) read.push({ task, ship: await this.deps.clients.getShip(task.shipSymbol) });
+    const plannable: { task: ShipTask; ship: ShipSnapshot }[] = [];
+    if (read.length > 0) {
+      const charted = await this.chartedSystems();
+      for (const r of read) if (await this.inChartedSystem(r.ship, charted)) plannable.push(r);
+    }
+    // Only when some idle ship may take a contract (meta#192) and can work one, in a charted system (meta#198): ships
+    // all pinned away from contracts, or only probes, must not cause an accept.
+    const taker = plannable.find(({ task, ship }) => mayDiscoverWith(task, ship));
     if (taker !== undefined) {
       // One discovery pass for the whole replan, not one per ship. The pin is read again after the getShip await.
-      const ship = await this.deps.clients.getShip(taker.shipSymbol);
-      const fresh = await this.deps.tasks.get(taker.shipSymbol);
-      if (fresh !== null && mayTakeContract(fresh)) await this.discoverContracts(ship);
+      const fresh = await this.deps.tasks.get(taker.task.shipSymbol);
+      if (fresh !== null && mayDiscoverWith(fresh, taker.ship)) await this.discoverContracts(taker.ship);
     }
-    for (const task of idle) await this.assignTarget(task);
+    // The ships read here are the fleet whose committed contract spend the floor holds back (meta#198).
+    const fleet = plannable.map((p) => p.ship);
+    for (const { task, ship } of plannable) await this.assignTarget(task, ship, fleet);
     await this.deps.events.append("replan_executed", { reason, shipsConsidered: idle.length });
     return new Set(idle.map((t) => t.shipSymbol));
   }
@@ -553,7 +577,8 @@ export class FleetScheduler {
   private async runShadowCycle(pin: TaskKind | null): Promise<void> {
     const { clients, planner, clock, state, events, shipSymbol } = this.deps;
     const ship = await clients.getShip(shipSymbol);
-    const assignment = await planner.assignTarget({ ship, now: clock.now(), pin });
+    if (!(await this.inChartedSystem(ship, await this.chartedSystems()))) return; // meta#198: no preview walks a system either
+    const assignment = await planner.assignTarget({ ship, now: clock.now(), pin, fleet: [ship] });
     // A switch back to live, a pause, or an abort mid-flight all mean this
     // decision is stale — fine to have computed (it's read-only), just not
     // worth logging as "what shadow just decided".
@@ -563,6 +588,31 @@ export class FleetScheduler {
     if (decision === this.lastShadowDecision) return;
     await events.append("planner_shadow_assignment", assignment.detail);
     this.lastShadowDecision = decision;
+  }
+
+  /** The systems navigation-service lists as charted: a store-only read (meta#198), once per tick, replan or preview. */
+  private async chartedSystems(): Promise<Set<string>> {
+    const systems = await this.deps.clients.getKnownSystems();
+    return new Set(systems.filter((s) => s.charted).map((s) => s.symbol));
+  }
+
+  /**
+   * Whether the planner may run for this ship (meta#198): only in a system navigation-service lists as charted, since
+   * the planner's waypoint read of any other would make navigation-service walk SpaceTraders, and a failing walk would
+   * be re-sent every tick. The autopilot never charts a system: opening it on the map does. A ship outside one logs
+   * `planner_system_not_charted` once per spell (ship, system), from memory like `reportedNoTarget`.
+   */
+  private async inChartedSystem(ship: ShipSnapshot, charted: Set<string>): Promise<boolean> {
+    const systemSymbol = ship.nav.systemSymbol;
+    if (charted.has(systemSymbol)) {
+      this.reportedUncharted.delete(ship.symbol);
+      return true;
+    }
+    if (this.reportedUncharted.get(ship.symbol) !== systemSymbol) {
+      await this.deps.events.append("planner_system_not_charted", { shipSymbol: ship.symbol, systemSymbol });
+      this.reportedUncharted.set(ship.symbol, systemSymbol);
+    }
+    return false;
   }
 
   /**
@@ -592,13 +642,12 @@ export class FleetScheduler {
     }
   }
 
-  /** `ship` is passed in wherever the caller already read it, so one assignment costs one ship read. */
-  private async assignTarget(task: ShipTask, preloadedShip?: ShipSnapshot): Promise<void> {
-    const { clients, planner, clock, state, events, pool } = this.deps;
-    const ship = preloadedShip ?? (await clients.getShip(task.shipSymbol));
+  /** `ship` is the caller's read, so one assignment costs one ship read; the caller checked its system is charted (meta#198). */
+  private async assignTarget(task: ShipTask, ship: ShipSnapshot, fleet: readonly ShipSnapshot[]): Promise<void> {
+    const { planner, clock, state, events, pool } = this.deps;
 
     const pin = task.pinnedKind;
-    const assignment = await planner.assignTarget({ ship, now: clock.now(), pin });
+    const assignment = await planner.assignTarget({ ship, now: clock.now(), pin, fleet });
 
     // "Don't start anything new while paused" applies here too: a pause,
     // abort, or switch to shadow landing during these awaits must stop the

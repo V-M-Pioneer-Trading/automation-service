@@ -36,7 +36,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `evaluation.ts` | `evaluateShips`: the Evaluate read (meta#192), a store-only read for the named ships. Reads `getShips` (agent-service copy), `getAgent`, `getKnownSystems` once each and `getSystemWaypoints` once per charted system, then scores with the planner. Writes nothing | planner, clients, repos |
 | `contractDecisions.ts` | The operator's side of contracts (meta#193): `listContractDecisions` (the Contracts read: Postgres joined with agent-service's stored copy, no game call) and `acceptByHand` (the press: one transaction around row lock, copy read and at most one `acceptContract`) | contractRepo, eventLog, failureDetail, gameClients, knobs, scoring, transaction, clock, autopilotState and shipTaskRepo (types) |
 | `scoring.ts` | The credits-per-hour arithmetic. Pure, no imports from the rest of `src` | nothing |
-| `routeCost.ts` | `fuelAwareRoute`: Dijkstra over waypoints with fuel constraints. Pure | nothing |
+| `routeCost.ts` | `fuelAwareRoute`: Dijkstra over waypoints with fuel constraints, and the one fuel-free rule (tank capacity 0: no range limit, `fuelUsed` 0, meta#198). Pure | nothing |
 | `contractDiscovery.ts` | See/evaluate/accept contracts, called inline by the scheduler before each assignment | planner, contractRepo |
 | `contractHandWork.ts` | `decideHandWork(task, row, game)`: pure, DB-free; from the stored contract copy, what a refused deliver/fulfil (meta#304) or a purchase about to be made (meta#353) means: settled, all delivered, partly delivered, or null. The scheduler's `applyHandWork` applies it (`reconcileHandWork` for the failure path) | types from contractRepo, gameClients, shipTaskRepo |
 | `taskFsm.ts` | Shared FSM pieces: `TickResult`, `TaskContext`, travel/dock/refuel/wait resolution | gameClients, shipTaskRepo |
@@ -99,6 +99,23 @@ for callers who look there first.
 - **Contract discovery runs once per tick, not once per ship.** What is on
   offer belongs to the agent, not to whichever ship is idle. `assignTarget`
   takes an already-read ship so one assignment costs one ship read.
+  **The taker** (meta#198, `mayDiscoverWith` in `scheduler.ts`): discovery accepts, so it spends, and runs only for an
+  idle ship whose pin allows contracts (`mayTakeContract`, re-read right before the call), that can work one
+  (`cannotDo(ship, "contract") === null`) and that sits in a charted system (below). No such ship: no discovery that
+  tick or replan, so offers stay unseen (never recorded declined) until one appears. Tick and replan alike. **Known
+  limit:** an offer whose market or delivery point lies outside the taker's system is declined from that system.
+- **No planning outside a charted system** (meta#198). The planner reads a system's waypoints from navigation-service,
+  and for a system its list does not show `charted: true` that read would walk SpaceTraders, re-sent every tick while
+  it fails. So the tick, the replan and the shadow preview read `getKnownSystems()` (store-only) once and run neither
+  the planner nor discovery for a ship outside a charted system: no waypoint read, no assignment, the ship stays
+  without a task. One `planner_system_not_charted` `{ shipSymbol, systemSymbol }` per spell (`reportedUncharted`, in
+  memory like `reportedNoTarget`: a restart reports once more). **Known limit:** the autopilot never charts a system;
+  opening it on the map does, and the ship is planned on the next tick after.
+- **A ship with a tank of capacity 0 flies without fuel** (meta#198: a probe). `fuelAwareRoute` gives it the direct
+  hop with no range limit and `fuelUsed` 0, so mining and scout targets cost it no fuel against the floor, and no FSM
+  refuels it (`refuelIfNeeded` returns at `current >= capacity`, 0 >= 0). A contract's cost stays priced by distance
+  for every ship, as its frozen baseline is (`contractScoreOf`), which overstates a fuel-free ship's cost: the safe
+  side, and a probe has no hold anyway.
 - **FSMs are DB-free and return the next task.** `advance*Task(ctx)` takes
   `{task, ship, clients, clock}` and returns `TickResult | null`
   (`null` = wait still pending). Anything worth remembering rides on
@@ -311,7 +328,7 @@ for callers who look there first.
   `differencePercent` to 1. The answer carries no credits, knobs, candidates or positions. `ships` is declared
   `unknown` and read by hand (at most `MAX_EVALUATED_SHIPS` = 100 distinct symbols, a fixed bound). An upstream
   failure is answered `503` (the copy's own, no copy yet) or `502`, with fixed wording and the full error in the
-  container log only. **Contracts are scored per ship** (meta#321): see "A contract is scored from each ship's own position" below. **A ship's capability (meta#320)** is `shipCapability.cannotDo(ship, kind)`: pure, fixed constants, read from the stored ship copy (`mounts`, `cargo.capacity`), never the game. `evaluateShips` sets `unable` on every ship found in the copy and passes the kinds to `Planner.evaluateShip`, which drops their options before `best` is picked; `scoreKinds` and `assignTarget` are untouched.
+  container log only. **Contracts are scored per ship** (meta#321): see "A contract is scored from each ship's own position" below. **A ship's capability (meta#320)** is `shipCapability.cannotDo(ship, kind)`: pure, fixed constants, read from the stored ship copy (`mounts`, `cargo.capacity`), never the game. `assignTarget` masks every kind it refuses, pinned or not (meta#198: a probe pinned to mining gets `none`), and `Planner.evaluateShip` drops the same kinds' options before `best` is picked, by the same `cannotDo` call, so the two cannot drift; `evaluateShips` reports them as `unable` with the reason. `scoreKinds` is untouched. **The floor credits are shared too** (meta#198): `loadShared(fleet)` reads the committed contract spend of the copy's ships, so Evaluate judges the reserve floor on the planner's own number.
 - **A pin is a hard constraint, changed only by the pin routes, and the assignment write is the guard** (meta#192).
   `ship_task.pinned_kind` (`ShipTask.pinnedKind`, one of `TaskKind`, nullable, required on the type) is written by
   `POST .../ships/:s/pin|unpin` (`ShipTaskRepo.setPin`, row locked first, event in the same transaction) and
@@ -334,7 +351,7 @@ for callers who look there first.
   shown, and its row is left out of the stale-row warning like a manual one. Events: `ship_pinned`, `ship_unpinned`,
   `planner_discarded_pin_changed`. **Known limits:** a pin committing during the accept call itself (after the re-read) still lets that accept finish: discovery has no row lock; the once-per-pin memory is per process (a restart reports once
   more); pin, unpin, pin again between two ticks of a ship that reported `none` is not reported a second time;
-  contracts are scored per ship from that ship's own position (meta#321). **Capability (meta#320):** the pin route refuses (409) a kind `cannotDo` rules out, after one `readShip` (`getShip`, wrapped in `copyRead`, read before the transaction: no HTTP under the row lock; 404 / 503 / 502 as Evaluate answers). Known limits: `assignTarget` is not masked by capability for unpinned ships, and a ship pinned then losing a part is still assigned the pinned kind by the scheduler (only `MINING_SHIP_SYMBOL` is dispatched today; meta#198 reopens both).
+  contracts are scored per ship from that ship's own position (meta#321). **Capability (meta#320):** the pin route refuses (409) a kind `cannotDo` rules out, after one `readShip` (`getShip`, wrapped in `copyRead`, read before the transaction: no HTTP under the row lock; 404 / 503 / 502 as Evaluate answers). `assignTarget` masks capability for pinned and unpinned ships alike (meta#198), so a ship pinned then losing a part gets `none`, never the pinned kind it can no longer do.
 
 ## Autopilot lifecycle and restarts (Q29)
 
@@ -383,7 +400,7 @@ token → return; dispatch lock; manual ship (meta#191, read-only `get`) → in
 live mode drop a task it still holds, return; shadow mode → run shadow cycle (armed only; logs `planner_shadow_assignment` only when kind or target changes, baseline in memory, reset on arm, switch, pause and stop; replay sees one row per change), return; armed →
 `maybeReplan` (both a debounced request and the periodic interval are checked
 here; the request flag is cleared either way); if this ship was replanned →
-return; load/create task; idle → assign (armed only), return; paused and no pending wait (`hasPendingWait`) → return; wait not elapsed (`waitingUntil` after `clock.now()`) → return, no `getShip` (meta#312; armed and paused alike); `getShip`; `advance` (a throw: `reconcileHandWork` for a contract task at DELIVER/FULFILL, else `handleTickFailure`); discard check; a `handWork` result (the purchase found the contract settled by hand, meta#353) → `applyHandWork`, no persist; persist.
+return; load/create task; idle (armed only) → `getShip`, `getKnownSystems`, system not charted → return (meta#198), discovery when the ship may take and can work a contract, assign, return; paused and no pending wait (`hasPendingWait`) → return; wait not elapsed (`waitingUntil` after `clock.now()`) → return, no `getShip` (meta#312; armed and paused alike); `getShip`; `advance` (a throw: `reconcileHandWork` for a contract task at DELIVER/FULFILL, else `handleTickFailure`); discard check; a `handWork` result (the purchase found the contract settled by hand, meta#353) → `applyHandWork`, no persist; persist.
 
 Replan debounce: `lastReplanAt` gates requests (`replan.debounceSeconds`), the
 periodic fallback is measured from `lastReplanAt ?? startedAt` so a fresh arm
@@ -424,7 +441,25 @@ wraps an `IntervalLoop`. Semantics you can rely on:
   floor allows it.
 - The reserve-floor cost estimate for a contract is
   `totalPayment − expectedProfit` (procurement + travel, not broken out on the
-  record). A record with `procurementMarket === null` is unworkable and is
+  record).
+- **Every floor is judged on `floorCredits`** (meta#198, `scoring.ts`): the copy's balance minus the spend already
+  committed to assigned contracts that have not bought yet (`ContractRepo.committedSpend(fleet)`, `fleet: readonly
+  ShipSnapshot[]`): every `assigned` row whose ship's task is in any phase before `CONTRACT_FULFILL`, reserving the
+  estimate times `max(0, owed - held) / units_required` (`committedContractSpend`), where owed is
+  `contract.units_required - ship_task.units_delivered` and held is the contract good in that ship's snapshot cargo,
+  capped at owed (bought, so already out of the balance). So a multi-trip contract keeps its later trips reserved while
+  trip 1 travels and delivers, and goods aboard never count twice. `units_required` is the row's current value, which
+  only falls from the units the estimate was made for, so the share never under-reserves. Only rows of ships in the
+  `fleet` the caller passes count (a ship missing from it reserves nothing): the scheduler passes the snapshots it read
+  (the idle ship on a tick or shadow preview, every planned ship on a replan), Evaluate the copy's ships, the Contracts
+  read its ship's copy snapshot (`getShips`, store-only). Read from our DB per decision, never cached, so the previous
+  ship's claim counts. `planner_assignment` keeps `currentCredits` as the copy balance and adds
+  `committedCredits`; replay judges the floor on the difference. Mining, contract and scout floors, `assignTarget`,
+  `evaluateShip` and the Contracts read's `waiting: reserve-floor` all go through it. **Known limits:** the fuel and
+  refuel spends of mining and scout tasks in flight are not reserved (accepted on meta#198, `shortcut:` in
+  `committedSpend`); the scheduler reads only idle ships today (one dispatched ship, `MINING_SHIP_SYMBOL`), so the fleet a tick or
+  replan passes holds no working ship and reserves nothing there until meta#198's fleet loop (#118) passes the
+  snapshot of every ship it drives. A record with `procurementMarket === null` is unworkable and is
   skipped outright; its `expectedProfit` is `-Infinity`, which Postgres float8
   accepts and `JSON.stringify` turns into `null` inside event detail.
 - **The decision record lives in `plannerDecision.ts`.** A mining or `none`

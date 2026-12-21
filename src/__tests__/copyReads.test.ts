@@ -93,6 +93,7 @@ describe("reads from the stored copy (meta#297)", () => {
     });
     fleet = stubServer((_call, res) => { json(res, 200, { data: {} }); });
     nav = stubServer((call, res) => {
+      if (call.path === "/systems") { json(res, 200, { data: [{ symbol: "X1-TEST", charted: true }], total: 1 }); return; } // meta#198
       if (call.path !== "/systems/X1-TEST/waypoints") {
         json(res, 404, { error: "unhandled" });
         return;

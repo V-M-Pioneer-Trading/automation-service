@@ -1,6 +1,7 @@
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { Clock } from "./clock";
-import type { Contract } from "./gameClients";
+import type { Contract, ShipSnapshot } from "./gameClients";
+import { committedContractSpend } from "./scoring";
 
 export type ContractStatus = "declined" | "accepted" | "assigned" | "fulfilled";
 
@@ -181,6 +182,47 @@ export class ContractRepo {
   async listAccepted(): Promise<ContractRecord[]> {
     const { rows } = await this.pool.query<ContractRow>(`SELECT * FROM contract WHERE status = 'accepted' ORDER BY contract_id`);
     return rows.map(rowToRecord);
+  }
+
+  /**
+   * What the contract tasks of the ships in `fleet` have yet to spend (meta#198), for the reserve floor: every
+   * `assigned` row whose ship's task works it in any phase before `CONTRACT_FULFILL`. Units still to buy = owed
+   * minus held: owed is `contract.units_required - ship_task.units_delivered` (meta#279: the row owns the units owed,
+   * the task counts what it delivered against them), held is the contract good in that ship's cargo from its snapshot,
+   * capped at owed (bought and paid for, so already out of the copy's balance). So this trip's purchase and every later
+   * trip stay reserved, also while trip 1 travels and delivers, and goods already aboard do not count twice. A row whose
+   * ship is not in `fleet` (a scrapped ship's orphan) reserves nothing.
+   * shortcut: the fuel and refuel spends of mining and scout tasks in flight are not reserved (accepted on meta#198: small,
+   * judged per target, no stored per-task cost); upgrade if the floor is ever breached by them.
+   */
+  async committedSpend(fleet: readonly Pick<ShipSnapshot, "symbol" | "cargo">[]): Promise<number> {
+    if (fleet.length === 0) return 0;
+    const ships = new Map(fleet.map((s) => [s.symbol, s]));
+    const { rows } = await this.pool.query<{
+      ship_symbol: string;
+      trade_symbol: string;
+      total_payment: string | number;
+      expected_profit: string | number;
+      units_required: number;
+      units_delivered: number;
+    }>(
+      `SELECT t.ship_symbol, c.trade_symbol, c.total_payment, c.expected_profit, c.units_required, t.units_delivered
+         FROM contract c JOIN ship_task t ON t.contract_id = c.contract_id
+        WHERE c.status = 'assigned' AND t.task_kind = 'contract' AND t.phase <> 'CONTRACT_FULFILL' AND t.ship_symbol = ANY($1)`,
+      [[...ships.keys()]]
+    );
+    return committedContractSpend(
+      rows.map((r) => {
+        const owed = r.units_required - r.units_delivered;
+        const held = ships.get(r.ship_symbol)?.cargo.inventory.find((i) => i.symbol === r.trade_symbol)?.units ?? 0;
+        return {
+          totalPayment: Number(r.total_payment),
+          expectedProfit: Number(r.expected_profit),
+          unitsRequired: r.units_required,
+          unitsToBuy: owed - Math.min(held, owed),
+        };
+      })
+    );
   }
 
   async get(contractId: string): Promise<ContractRecord | null> {

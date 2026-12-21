@@ -112,6 +112,8 @@ describe("public event detail never names an internal address (#45)", () => {
     upstream = await startStub((req: Recorded) => {
       if (shipAnswers && req.method === "GET" && req.url === `/copy/ships/${SHIP}`) return { status: 200, body: ship() };
       if (req.method === "GET" && req.url === `/waypoints/${MARKET}/market`) return marketReply;
+      // meta#198: the idle tick reads the charted systems first (navigation-service's store).
+      if (req.method === "GET" && req.url === "/systems") return { status: 200, body: { data: [{ symbol: ship().nav.systemSymbol, charted: true }] } };
       return { status: 500, body: LEAKY_BODY };
     });
   });

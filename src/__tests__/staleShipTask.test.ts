@@ -317,6 +317,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       const clients = fakeGameClients({
         getShip: (symbol: string) => (denyNext ? Promise.reject(deniedFor(symbol)) : Promise.resolve(ship(symbol))),
         getContracts: () => Promise.resolve([]),
+        getKnownSystems: () => Promise.resolve([{ symbol: "X1", charted: true }]),
       });
       const { tasks, s, events } = build(clients, TICKS_PER_REPLAN * TICK_MS);
 

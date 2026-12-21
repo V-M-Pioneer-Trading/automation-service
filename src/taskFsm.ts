@@ -189,6 +189,7 @@ export async function dockIfNeeded(ctx: TaskContext, prefix: EventPrefix): Promi
  */
 export async function refuelIfNeeded(ctx: TaskContext, prefix: EventPrefix): Promise<TickResult | null> {
   const { task, ship, clients} = ctx;
+  // Also the fuel-free ship's rule (meta#198): a probe's tank is 0 of 0, full by this test, so it is never refuelled.
   if (ship.fuel.current >= ship.fuel.capacity) return null;
   const res = await clients.refuel(task.shipSymbol);
   const transaction = res?.data?.transaction;

@@ -72,7 +72,7 @@ describe("planner with a pin (meta#192)", () => {
     ...overrides,
   });
 
-  const decide = (pin?: TaskKind | null): Promise<TargetAssignment> => planner.assignTarget({ ship: SHIP, now: NOW, pin });
+  const decide = (pin?: TaskKind | null): Promise<TargetAssignment> => planner.assignTarget({ ship: SHIP, now: NOW, pin, fleet: [SHIP] });
   const kindsOf = (a: TargetAssignment) => (a.kind === "none" ? "none" : taskKindOf(a.kind));
 
   it("maps the planner's kinds to the stored ones in one place", () => {

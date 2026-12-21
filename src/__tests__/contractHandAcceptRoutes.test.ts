@@ -50,6 +50,7 @@ describe("Contracts routes (meta#193)", () => {
           body: { symbol: SHIP, nav: { systemSymbol: "X1", waypointSymbol: "X1-HOME", status: "DOCKED", route: { arrival: "2026-01-01T00:00:00Z" } }, cooldown: { expiration: null }, fuel: { current: 100, capacity: 100 }, cargo: { units: 0, capacity: 10, inventory: [] } },
         };
       }
+      if (req.method === "GET" && path === "/systems") return { status: 200, body: { data: [{ symbol: "X1", charted: true }], total: 1 } }; // meta#198
       if (req.method === "GET" && path === "/systems/X1/waypoints") {
         return {
           status: 200,
