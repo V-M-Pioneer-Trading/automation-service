@@ -80,6 +80,11 @@ describe("automation-service anomaly detection (meta#15)", () => {
         respondJson(res, 200, { credits });
         return;
       }
+      // The per-ship checks read the fleet from the copy (meta#198): one ship, the one these tests give a row.
+      if (req.url === "/copy/ships" && req.method === "GET") {
+        respondJson(res, 200, [{ symbol: "MINING-1" }]);
+        return;
+      }
       respondJson(res, 404, { error: "not found" });
     });
 
@@ -145,7 +150,7 @@ describe("automation-service anomaly detection (meta#15)", () => {
   it("reads the knob table exactly once per anomaly tick, and every check gets that snapshot", async () => {
     const getValues = jest.spyOn(KnobRepo.prototype, "getValues");
     const get = jest.spyOn(KnobRepo.prototype, "get");
-    const runChecks = jest.spyOn(AnomalyChecker.prototype, "runChecks");
+    const runChecks = jest.spyOn(AnomalyChecker.prototype, "runFleetChecks");
     try {
       const gateway = app({ withMining: true });
       await request(gateway).post("/api/automation/v1/autopilot/arm").set("Authorization", bearer()).send({});
@@ -175,7 +180,7 @@ describe("automation-service anomaly detection (meta#15)", () => {
       // Called at all: without this the count below is satisfied by a tick that
       // never ran a check.
       expect(runChecks).toHaveBeenCalledTimes(1);
-      const snapshot = runChecks.mock.calls[0][2];
+      const snapshot = runChecks.mock.calls[0][0];
       expect(Object.keys(snapshot).sort()).toEqual([...KNOB_NAMES].sort());
 
       expect(getValues).toHaveBeenCalledTimes(1);
@@ -252,7 +257,7 @@ describe("automation-service anomaly detection (meta#15)", () => {
 
   it("fires ship_idle when a mining task hasn't changed in over the knob threshold, only while armed and live", async () => {
     await pool.query(
-      `INSERT INTO ship_task (ship_symbol, phase, updated_at) VALUES ($1, 'EXTRACT', $2)`,
+      `INSERT INTO ship_task (ship_symbol, phase, asteroid_waypoint, updated_at) VALUES ($1, 'EXTRACT', 'X1-BELT', $2)`,
       ["MINING-1", clock.now()]
     );
     const gateway = app({ withMining: true });
@@ -268,7 +273,7 @@ describe("automation-service anomaly detection (meta#15)", () => {
 
   it("does not fire ship_idle while disarmed, even with a stale task", async () => {
     await pool.query(
-      `INSERT INTO ship_task (ship_symbol, phase, updated_at) VALUES ($1, 'EXTRACT', $2)`,
+      `INSERT INTO ship_task (ship_symbol, phase, asteroid_waypoint, updated_at) VALUES ($1, 'EXTRACT', 'X1-BELT', $2)`,
       ["MINING-1", clock.now()]
     );
     clock.advance(60 * 60 * 1000);

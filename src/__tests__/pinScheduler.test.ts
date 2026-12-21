@@ -462,7 +462,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
   describe("anomaly: ship_idle", () => {
     const checks = async (task: ShipTask | null) => {
       const checker = new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), new EventLog(pool, clock), new MetricsRepo(pool, clock));
-      return await checker.runChecks(SHIP, task, await new KnobRepo(pool).getValues());
+      return task === null ? [] : checker.runShipChecks(SHIP, task, await new KnobRepo(pool).getValues());
     };
 
     it("a pinned ship with no task, idle for a day, raises no ship_idle; a pinned ship with a stuck task still does", async () => {
@@ -471,7 +471,8 @@ describe("pinned ships and the scheduler (meta#192)", () => {
       clock.advance(24 * 3_600_000);
       const idle = await current();
       expect((await checks(idle)).map((c) => c.type)).not.toContain("ship_idle");
-      expect((await checks({ ...idle, pinnedKind: null })).map((c) => c.type)).toContain("ship_idle");
+      // Nor does an unpinned pool ship (meta#198): no task, nothing stuck.
+      expect((await checks({ ...idle, pinnedKind: null })).map((c) => c.type)).not.toContain("ship_idle");
 
       const stuck: ShipTask = { ...idle, taskKind: "mining", phase: "SURVEY", asteroidWaypoint: "X1-BELT" };
       const found = (await checks(stuck)).find((c) => c.type === "ship_idle");

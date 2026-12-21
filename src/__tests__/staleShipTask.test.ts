@@ -203,7 +203,6 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
         knobs: new KnobRepo(pool),
         tasks: new ShipTaskRepo(pool, clock),
         gameClients: null,
-        shipSymbol: SHIP,
         intervalMs: 3_600_000,
       });
       anomalySchedulers.push(a);
@@ -401,7 +400,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       const checker = new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), events, new MetricsRepo(pool, clock));
       const knobs = await new KnobRepo(pool).getValues();
       const cooldownMs = knobs["anomaly.dedupeCooldownMinutes"] * 60_000;
-      const types = async () => (await checker.runChecks(SHIP, null, knobs)).filter((c) => c.type === "repeated_denied");
+      const types = async () => (await checker.runFleetChecks(knobs)).filter((c) => c.type === "repeated_denied");
 
       clock.advance(cooldownMs - 60_000);
       expect(await types()).toHaveLength(1);

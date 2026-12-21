@@ -50,7 +50,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `dispatchLock.ts` | `DispatchLock`: Postgres advisory lock making "one process drives this ship" true across processes | pg, crypto |
 | `fleetEvents.ts` | The event vocabulary: task progress, failed actions, credits arriving. SQL predicates only, no I/O | nothing |
 | `anomaly.ts` | `AnomalyRepo` (owns the `anomaly` table), and `AnomalyChecker` — six read-only checks that take **no `Pool` and no `KnobRepo`**: they judge, they don't retrieve | knobs (types only), marketIntel, eventLog, metrics |
-| `anomalyScheduler.ts` | Runs checks, dedupes, persists, delivers, requests replans | anomaly, webhookDelivery |
+| `anomalyScheduler.ts` | Runs checks (fleet-wide `runFleetChecks` once; `runShipChecks` for each non-manual ship of the stored copy, one `getShips` read per tick, skipped for that tick when the read fails, meta#198), dedupes, persists, delivers, requests replans | anomaly, webhookDelivery |
 | `webhookDelivery.ts` | `WebhookDelivery` (POST with retry/backoff) and the body formats (`generic`, `telegram`). `telegram` is a Bot API `sendMessage` body, plain text (never add `parse_mode`); delivered means 2xx **and** `"ok": true`, and `error_code` 429's `retry_after` counts as a `Retry-After`. **The URL holds the bot token: never log it, `String(err)` or an error's message** (undici quotes the URL in some); failed attempts log only through `describeFetchFailure` and the status/`error_code`. The chat format builds one line from fields chosen per type in `SUMMARIES`; **never the raw `detail`** (free text; before #45, upstream error text). `repeated_denied`'s `request` stays out too, as defense in depth. `deliver(anomaly, signal)` takes the anomaly scheduler's stop signal, so a shutdown never waits out a backoff or a 429 `Retry-After`; a 429 ends the tick's sending. A new anomaly type that should say more than its name adds an entry there, with only short-token or numeric fields | anomaly (types only) |
 | `metrics.ts`, `metricsScheduler.ts` | Rollups over `event_log` windows | eventLog table, fleetEvents |
 | `retentionScheduler.ts` | `RetentionScheduler`: one bounded prune of `event_log` and `metrics_rollup` per tick, fixed `RETENTION_DAYS` (meta#42). What may never be deleted is the repos' call (`pruneBefore`) | eventLog, metrics |
@@ -346,8 +346,8 @@ for callers who look there first.
   from spending credits for work the operator ruled out. A pinned ship with nothing viable logs
   `planner_no_viable_target` (with `pinnedKind`) once per (ship, pin) from an in-memory map
   (`reportedNoTarget`), cleared by an assignment or a changed pin, and writes no repeat `planner_assignment`; an
-  unpinned ship logs both every time, as before. `ship_idle` skips a pinned ship with no task
-  (`isWaitingOnPin`): the operator chose the wait. A pin on a ship this service does not dispatch is stored and
+  unpinned ship logs both every time, as before. `ship_idle` skips every ship with no task
+  (`isIdle`: a pool ship, or a pinned one the operator chose to wait, meta#198). A pin on a ship this service does not dispatch is stored and
   shown, and its row is left out of the stale-row warning like a manual one. Events: `ship_pinned`, `ship_unpinned`,
   `planner_discarded_pin_changed`. **Known limits:** a pin committing during the accept call itself (after the re-read) still lets that accept finish: discovery has no row lock; the once-per-pin memory is per process (a restart reports once
   more); pin, unpin, pin again between two ticks of a ship that reported `none` is not reported a second time;

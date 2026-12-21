@@ -158,7 +158,7 @@ describe("reads from the stored copy (meta#297)", () => {
 
     // Every request agent-service saw is a read of the copy or the owed reconcile; none of the old live reads.
     for (const key of Object.keys(agentCalls)) {
-      expect(key).toMatch(/^(GET \/copy(\/(agent|contracts|ships\/MINING-1|differences))?|POST \/copy\/reconcile)$/);
+      expect(key).toMatch(/^(GET \/copy(\/(agent|contracts|ships|ships\/MINING-1|differences))?|POST \/copy\/reconcile)$/);
     }
     // Start at minute 0, then the timer at 5 and 10: three, no more.
     expect(agentCalls["POST /copy/reconcile"]).toBe(3);

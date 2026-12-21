@@ -286,7 +286,6 @@ export function createApp(options: AppOptions) {
           knobs,
           tasks,
           gameClients,
-          shipSymbol: mining?.miningShipSymbol ?? null,
           intervalMs: anomaly.intervalMs,
           onAnomalyRecorded: () => scheduler?.requestReplan("anomaly"),
           copyDifferences:

@@ -4,7 +4,7 @@ import type { Clock } from "./clock";
 import type { KnobValues } from "./knobs";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import type { ShipTask } from "./shipTaskRepo";
-import { isWaitingOnPin } from "./shipTaskRepo";
+import { isIdle } from "./shipTaskRepo";
 import type { EventLog } from "./eventLog";
 import { legacyErrorTextRemoved, REPEATED_DENIED_ANOMALY, REPEATED_DENIED_EVENT } from "./fleetEvents";
 import type { MetricsRepo } from "./metrics";
@@ -168,28 +168,37 @@ export class AnomalyChecker {
    * checks ran meant a tick that judged the fleet under one policy and
    * suppressed under another.
    */
-  async runChecks(shipSymbol: string, task: ShipTask | null, knobs: KnobValues): Promise<AnomalyCandidate[]> {
+  async runFleetChecks(knobs: KnobValues): Promise<AnomalyCandidate[]> {
     const now = this.clock.now();
-    const miningActive = this.state.getStatus() === "armed" && this.state.getMode() === "live";
-    // A manual ship (meta#191) is the operator's: the autopilot neither expects
-    // it to move nor counts its failures. Fleet-wide checks (earnings, error
-    // rate) are unchanged.
-    const driven = task !== null && !task.manual ? task : null;
-    // A pinned ship with nothing to do is waiting on purpose (meta#192): the operator chose the wait, and a page cannot help.
-    const waitingOnPin = driven !== null && isWaitingOnPin(driven);
-
     // Independent reads (different tables), so run them concurrently.
-    const [idle, earnings, failures, errorRate, marketStale, repeatedDenied] = await Promise.all([
-      miningActive && driven !== null && !waitingOnPin ? this.checkShipIdle(shipSymbol, driven, now, knobs) : Promise.resolve(null),
+    const [earnings, errorRate, marketStale, repeatedDenied] = await Promise.all([
       this.checkEarningsStalled(now, knobs),
-      // The sum, not either counter: this check's question is "has this ship
-      // stopped getting anywhere", and it does not care whose fault that is.
-      this.checkConsecutiveFailures(shipSymbol, (driven?.failureCount ?? 0) + (driven?.unrelatedFailureCount ?? 0), knobs),
       this.checkErrorRate(now, knobs),
       this.checkMarketStaleness(now, knobs),
       this.checkRepeatedDenied(now, knobs),
     ]);
-    return [idle, earnings, failures, errorRate, ...marketStale, ...repeatedDenied].filter((c): c is AnomalyCandidate => c !== null);
+    return [earnings, errorRate, ...marketStale, ...repeatedDenied].filter((c): c is AnomalyCandidate => c !== null);
+  }
+
+  /**
+   * The checks about one ship (`ship_idle`, `consecutive_failures`), run by the
+   * caller for each ship of the fleet (meta#198). No read: it judges the row it
+   * is given, with the `knobs` snapshot of the tick.
+   */
+  runShipChecks(shipSymbol: string, task: ShipTask, knobs: KnobValues): AnomalyCandidate[] {
+    // A manual ship (meta#191) is the operator's: the autopilot neither expects
+    // it to move nor counts its failures.
+    if (task.manual) return [];
+    const miningActive = this.state.getStatus() === "armed" && this.state.getMode() === "live";
+    // A ship with no task is in the pool (meta#198), and one pinned with nothing to do is waiting on purpose
+    // (meta#192): neither is stuck, and a page cannot help.
+    const waiting = isIdle(task);
+    return [
+      miningActive && !waiting ? this.checkShipIdle(shipSymbol, task, this.clock.now(), knobs) : null,
+      // The sum, not either counter: this check's question is "has this ship
+      // stopped getting anywhere", and it does not care whose fault that is.
+      this.checkConsecutiveFailures(shipSymbol, task.failureCount + task.unrelatedFailureCount, knobs),
+    ].filter((c): c is AnomalyCandidate => c !== null);
   }
 
   /**
@@ -198,8 +207,7 @@ export class AnomalyChecker {
    * idleness, so a long transit doesn't page; the clock starts when the wait
    * ends and the row still hasn't moved.
    */
-  // eslint-disable-next-line @typescript-eslint/require-await -- stays async so a throw is a rejected promise, as for its siblings in runChecks' Promise.all
-  private async checkShipIdle(shipSymbol: string, task: ShipTask, now: Date, knobs: KnobValues): Promise<AnomalyCandidate | null> {
+  private checkShipIdle(shipSymbol: string, task: ShipTask, now: Date, knobs: KnobValues): AnomalyCandidate | null {
     const thresholdMinutes = knobs["anomaly.shipIdleMinutes"];
     const idleSince = task.waitingUntil !== null && task.waitingUntil > task.updatedAt ? task.waitingUntil : task.updatedAt;
     const idleMinutes = (now.getTime() - idleSince.getTime()) / 60_000;
@@ -356,10 +364,10 @@ export class AnomalyChecker {
     return [...newestPerShip].map(([symbol, detail]) => ({ type: REPEATED_DENIED_ANOMALY, dedupeKey: `${REPEATED_DENIED_ANOMALY}:${symbol}`, detail }));
   }
 
-  private checkConsecutiveFailures(shipSymbol: string, failureCount: number, knobs: KnobValues): Promise<AnomalyCandidate | null> {
+  private checkConsecutiveFailures(shipSymbol: string, failureCount: number, knobs: KnobValues): AnomalyCandidate | null {
     const limit = knobs["anomaly.consecutiveFailureLimit"];
-    if (failureCount < limit) return Promise.resolve(null);
-    return Promise.resolve({ type: "consecutive_failures", dedupeKey: `consecutive_failures:${shipSymbol}`, detail: { shipSymbol, failureCount, limit } });
+    if (failureCount < limit) return null;
+    return { type: "consecutive_failures", dedupeKey: `consecutive_failures:${shipSymbol}`, detail: { shipSymbol, failureCount, limit } };
   }
 
   private async checkErrorRate(now: Date, knobs: KnobValues): Promise<AnomalyCandidate | null> {

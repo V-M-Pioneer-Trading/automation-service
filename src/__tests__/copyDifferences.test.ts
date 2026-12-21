@@ -76,14 +76,13 @@ describe("copy differences as anomalies", () => {
     const scheduler = new AnomalyScheduler({
       state: new AutopilotState(),
       repo,
-      checker: { runChecks: () => Promise.resolve([]) } as unknown as AnomalyChecker,
+      checker: { runFleetChecks: () => Promise.resolve([]), runShipChecks: () => [] } as unknown as AnomalyChecker,
       webhook: null,
       events: new EventLog(pool, clock),
       clock,
       knobs: new KnobRepo(pool),
       tasks: new ShipTaskRepo(pool, clock),
       gameClients: null,
-      shipSymbol: null,
       intervalMs: 3_600_000,
       copyDifferences: new CopyDifferenceSource(clients, new CopyDifferenceCursor(pool)),
     });

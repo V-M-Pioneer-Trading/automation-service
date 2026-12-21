@@ -1,4 +1,4 @@
-import type { Anomaly, AnomalyChecker, AnomalyRepo } from "./anomaly";
+import type { Anomaly, AnomalyCandidate, AnomalyChecker, AnomalyRepo } from "./anomaly";
 import type { AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
 import type { EventLog } from "./eventLog";
@@ -6,7 +6,7 @@ import type { CopyDifferenceSource } from "./copyDifferences";
 import { logFailure } from "./failureDetail";
 import type { GameClients } from "./gameClients";
 import { IntervalLoop } from "./intervalLoop";
-import type { KnobRepo } from "./knobs";
+import type { KnobRepo, KnobValues } from "./knobs";
 import type { ShipTaskRepo } from "./shipTaskRepo";
 import type { WebhookDelivery, WebhookFormat } from "./webhookDelivery";
 
@@ -81,9 +81,8 @@ export interface AnomalySchedulerDeps {
   clock: Clock;
   knobs: KnobRepo;
   tasks: ShipTaskRepo;
-  /** Null when no ship is configured — the per-ship checks then have nothing to read. */
+  /** Null without game clients — the per-ship checks then have no fleet to read. */
   gameClients: GameClients | null;
-  shipSymbol: string | null;
   intervalMs: number;
   /**
    * Fleet replan (meta#13): a newly-recorded (non-suppressed) anomaly is one of
@@ -155,7 +154,7 @@ export class AnomalyScheduler {
     // Captured once: a start() racing an un-awaited stop() replaces the field,
     // and this tick must keep the signal it was started under, never the new one.
     const signal = this.stopSignal.signal;
-    const { repo, checker, knobs, clock, tasks, shipSymbol, onAnomalyRecorded } = this.deps;
+    const { repo, checker, knobs, clock, onAnomalyRecorded } = this.deps;
     await this.maybeSnapshotCredits();
     // stop() may have landed during that (real, potentially slow) HTTP call —
     // a tick that was told to stop must not go on to read or write state.
@@ -167,9 +166,11 @@ export class AnomalyScheduler {
     // next against the new one, and the dedupe window against a third state.
     const knobValues = await knobs.getValues();
 
-    const task = shipSymbol === null ? null : await tasks.get(shipSymbol);
-    const checked = await checker.runChecks(shipSymbol ?? "unknown", task, knobValues);
+    const fleetChecked = await checker.runFleetChecks(knobValues);
     if (this.isStopped()) return;
+    const shipChecked = await this.runShipChecks(knobValues);
+    if (this.isStopped()) return;
+    const checked = [...fleetChecked, ...shipChecked];
     const pulled = await this.deps.copyDifferences?.pull();
     if (this.isStopped()) return;
     const candidates = [...checked, ...(pulled?.candidates ?? [])];
@@ -197,6 +198,24 @@ export class AnomalyScheduler {
     await pulled?.commit();
 
     if (!rateLimited) await this.redeliverMissed(signal);
+  }
+
+  /**
+   * The per-ship checks for every non-manual ship of the stored copy (meta#198):
+   * one copy read, no game call. A ship with no row gets none. A failed read
+   * skips them for this tick only: the fleet-wide checks, the copy differences
+   * and the redelivery do not depend on it.
+   */
+  private async runShipChecks(knobValues: KnobValues): Promise<AnomalyCandidate[]> {
+    const { gameClients, tasks, checker } = this.deps;
+    if (gameClients === null) return [];
+    try {
+      const ships = await gameClients.getShips();
+      const rows = await tasks.listFor(ships.map((s) => s.symbol));
+      return rows.flatMap((row) => checker.runShipChecks(row.shipSymbol, row, knobValues));
+    } catch {
+      return [];
+    }
   }
 
   /**

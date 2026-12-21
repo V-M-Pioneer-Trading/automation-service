@@ -548,9 +548,9 @@ armed. A broken ship stays worth reporting while an operator investigates.
 
 | Check | Fires when |
 |---|---|
-| `ship_idle` | A ship's task hasn't progressed in N minutes (while armed and live). Time inside a flight or cooldown it was told to wait out doesn't count, so a long transit never pages. |
+| `ship_idle` | A ship's task hasn't progressed in N minutes (while armed and live), checked for each ship of the stored copy. A ship with no task (the idle pool) and a manual ship never fire it. Time inside a flight or cooldown it was told to wait out doesn't count, so a long transit never pages. |
 | `earnings_stalled` | The money stopped: the hourly rate collapsed against its own history, **or** credits show no net increase across a window, **or** nothing sold at all for a window while the fleet was meant to be working. |
-| `consecutive_failures` | One ship accumulates N consecutive failures. |
+| `consecutive_failures` | One ship (any ship of the stored copy) accumulates N consecutive failures. |
 | `error_rate` | The error fraction of recent mining events exceeds a threshold. |
 | `market_stale` | A market the sell leg priced in the last 24h hasn't been read in person by a ship within N minutes (or ever). |
 | `repeated_denied` | The fleet scheduler saw the same `denied` failure five times in a row from one source (replan or tick). One anomaly per ship per dedupe cooldown. |
