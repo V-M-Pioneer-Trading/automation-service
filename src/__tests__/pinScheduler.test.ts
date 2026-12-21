@@ -190,7 +190,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
 
     // The pin commits while the step awaits the walk's systems read (meta#198: after the row read, before discovery):
     // the row read before it is stale, so discovery must read the pin again.
-    const clientsPinningDuringGetShip = (): GameClients => {
+    const clientsPinningDuringSystemsRead = (): GameClients => {
       const recording = recordingClients();
       return {
         ...recording,
@@ -205,15 +205,15 @@ describe("pinned ships and the scheduler (meta#192)", () => {
     it("tick, a pin committed after the row was read and before discovery: no getContracts, no acceptContract", async () => {
       state.arm("live");
       await tasks().getOrCreate(SHIP);
-      const s = build(fakePlanner, clientsPinningDuringGetShip());
+      const s = build(fakePlanner, clientsPinningDuringSystemsRead());
       await s.forceTick();
       expect(calls).toEqual(["getShips", "planner"]);
     });
 
-    it("replan, a pin committed during its systems read: no getContracts, no acceptContract (one ship read serves discovery and the assignment, meta#198)", async () => {
+    it("replan, a pin committed during its systems read: no getContracts, no acceptContract (the tick's fleet snapshot serves discovery and the assignment, meta#198)", async () => {
       state.arm("live");
       await tasks().getOrCreate(SHIP);
-      const s = build(fakePlanner, clientsPinningDuringGetShip());
+      const s = build(fakePlanner, clientsPinningDuringSystemsRead());
       s.requestReplan("manual");
       await s.forceTick();
       expect(calls).toEqual(["getShips", "planner"]);

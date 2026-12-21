@@ -163,7 +163,8 @@ for callers who look there first.
   own game call (a market read before a sale) count as the step in flight. The per-ship read is
   `pauseStateOf(task, status, mode)` (`pauseState.ts`): `finishing` /
   `waiting` / `null`, derived on every ship-task answer from the stored row,
-  status and mode; every non-manual row is driven (meta#198). It must mirror the tick, so both
+  status and mode; every non-manual row is driven (meta#198), so a leftover row of a ship no longer in the copy
+  reads `finishing`/`waiting` though no tick advances it (known limit: the read stays row-only, no copy call). It must mirror the tick, so both
   use `isIdle` and `hasPendingWait`: change one rule, change both (a drift-guard
   test compares the read with whether a paused tick takes a step once the wait has elapsed). The
   read calls no client: it is a row read plus in-memory state, status and mode
@@ -485,14 +486,18 @@ wraps an `IntervalLoop`. Semantics you can rely on:
   only falls from the units the estimate was made for, so the share never under-reserves. Only rows of ships in the
   `fleet` the caller passes count (a ship missing from it reserves nothing): the scheduler passes the tick's copy fleet (every ship
   of the `getShips` list), Evaluate the copy's ships, the Contracts
-  read its ship's copy snapshot (`getShips`, store-only). Read from our DB per decision, never cached, so the previous
+  read the whole copy fleet (`getShips`, store-only). Read from our DB per decision, never cached, so the previous
   ship's claim counts. `planner_assignment` keeps `currentCredits` as the copy balance and adds
   `committedCredits`; replay judges the floor on the difference. Mining, contract and scout floors, `assignTarget`,
   `evaluateShip` and the Contracts read's `waiting: reserve-floor` all go through it. **Known limits:** the fuel and
   refuel spends of mining and scout tasks in flight are not reserved (accepted on meta#198, `shortcut:` in
-  `committedSpend`); the snapshots are the tick's, read at its start, so a purchase earlier in the same walk is still
-  reserved (its goods are not in that snapshot) while the walk's balance is also the earlier one: the two stay
-  consistent. A record with `procurementMarket === null` is unworkable and is
+  `committedSpend`); the snapshots are the tick's, read at its start, and `owed` is read live, so the walk keeps the two in step
+  (`noteDelivered` in `scheduler.ts`): a delivery earlier in the same walk saves `units_delivered` at once and takes the
+  delivered goods out of its ship's walk snapshot, so `owed - held` stays where it was (a delivery moves no credits); a
+  purchase earlier in the walk is not mirrored, so its units stay reserved against the walk's balance, which has not
+  paid for them either (both tick-start). Across ticks the copy follows a fleet-service deliver best-effort (2 s, then
+  the 60 s reconcile): while a failed update is not reconciled, the next tick's snapshot still shows the delivered goods
+  and under-reserves those units until it is. A record with `procurementMarket === null` is unworkable and is
   skipped outright; its `expectedProfit` is `-Infinity`, which Postgres float8
   accepts and `JSON.stringify` turns into `null` inside event detail.
 - **The decision record lives in `plannerDecision.ts`.** A mining or `none`
@@ -675,9 +680,10 @@ values we chose (method, path) or that parse as a number or an identifier
 name). A scrubber was tried first and a review found ten address shapes it let
 through; don't go back to one. Since nothing is sliced, nothing can split a
 surrogate pair either (Postgres jsonb refuses a lone one, and the failed insert
-used to skip the failure count). `publicEventDetail.test.ts` drives all five
+used to skip the failure count). `publicEventDetail.test.ts` drives five
 write sites against upstreams and errors naming internal addresses in every
-form, and asserts the public route serves none.
+form, and asserts the public route serves none; the walk's two newer `mining_tick_error` sites (`stepShipIsolated`,
+`plannerWalkOf`, meta#198) store the same `logFailure` description and are not driven there.
 
 Rows written before #45 are handled in two places.
 

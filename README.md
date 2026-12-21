@@ -512,15 +512,16 @@ All triggers share one debounce clock, so a storm of knob changes coalesces into
 a single replan.
 
 **Running work is never preempted.** A replan only touches ships with no
-assigned target, and only for the ship(s) this service dispatches: a leftover
+assigned target, and only for ships of agent-service's stored copy: a leftover
 `ship_task` row for another ship is ignored with a log line, never deleted.
-Five identical `denied` failures in a row from one source (replan or tick) log
+Five identical `denied` failures in a row from one run log
 `repeated_denied_tripped`, which the anomaly checker turns into one
 `repeated_denied` anomaly (so it follows the usual dedupe cooldown and
-delivery). Only a clean outcome of the same source re-arms its run, as does a
-pause, abort or re-arm. A failure that never clears trips again at every fifth
-repeat, and the cooldown dedupes those. The tick and replan sources count
-separately, so one incident that fails both can page once from each, by design. That pages in about 25s for a failing tick (5s
+delivery). The runs (meta#198): one per ship for a ship's step (reset only by
+that ship's clean step), one for the tick's fleet read, one for the replan. Only
+a clean outcome of the same run re-arms it, as does a pause, abort or re-arm. A failure that never clears trips again at every fifth
+repeat, and the cooldown dedupes those. The runs count
+separately, so one incident that fails several can page once from each, by design. That pages in about 25s for a failing tick (5s
 interval) and about 20 minutes for a failing replan (one per
 `REPLAN_INTERVAL_MS`, 5 min). Tasks are kept short and bounded, one mining round trip or one
 delivery leg, so a stale assignment costs minutes at most. Abort is the only

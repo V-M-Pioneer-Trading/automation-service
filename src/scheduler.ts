@@ -113,11 +113,33 @@ const NO_PIN = "none";
  * once the planner's read failed this walk); whether this tick's one discovery pass has run.
  */
 interface Walk {
-  ships: readonly ShipSnapshot[];
+  /** The tick's copy fleet. A delivery during the walk takes the delivered goods out of its ship's entry (`noteDelivered`). */
+  ships: ShipSnapshot[];
   mode: AutopilotMode | null;
   charted?: Set<string>;
   planner?: PlannerWalk | null;
   discovered: boolean;
+}
+
+/**
+ * Keeps the walk's fleet consistent with `ship_task.units_delivered` after a delivery (meta#198). The committed spend
+ * reserves `owed - held`, with `owed` read from our DB at each decision and `held` from these snapshots: a delivery
+ * saves the new `units_delivered` at once while the tick-start snapshot still shows the goods aboard, which would
+ * shrink the reserve by the delivered units though a delivery moves no credits. Taking them out of the snapshot keeps
+ * `owed - held` where it was. A purchase is deliberately not mirrored: the walk's balance is the tick-start one too, so
+ * the bought units stay reserved against a balance that has not paid for them yet (both stale the same way).
+ */
+function noteDelivered(walk: Walk, before: ShipTask, after: ShipTask): void {
+  const delivered = after.unitsDelivered - before.unitsDelivered;
+  if (after.taskKind !== "contract" || delivered <= 0 || after.tradeSymbol === null) return;
+  const good = after.tradeSymbol;
+  const at = walk.ships.findIndex((s) => s.symbol === after.shipSymbol);
+  if (at < 0) return;
+  const ship = walk.ships[at];
+  const inventory = ship.cargo.inventory
+    .map((i) => (i.symbol === good ? { ...i, units: Math.max(0, i.units - delivered) } : i))
+    .filter((i) => i.units > 0);
+  walk.ships[at] = { ...ship, cargo: { ...ship.cargo, units: inventory.reduce((n, i) => n + i.units, 0), inventory } };
 }
 
 /** What shadow mode compares between ticks, per ship: the kind of work and its target. The score detail never counts. */
@@ -463,7 +485,9 @@ export class FleetScheduler {
       if (!(await this.inChartedSystem(ship, await this.chartedOf(walk)))) return;
       // Once per tick for the fleet (meta#198 W5), for the first idle ship whose pin allows contracts (meta#192) and
       // that can work one. The pin is read again right before it. Known limit: a pin committing during the accept
-      // itself still lets that accept finish. Before the walk's planner read, so that read sees what discovery accepted.
+      // itself still lets that accept finish. Usually before the walk's planner read, so that read sees what discovery
+      // accepted; an earlier idle ship that cannot take a contract may have opened the walk first (then the balance
+      // read predates the accept: it misses the onAccepted payment, the safe side).
       if (!walk.discovered) {
         const fresh = await tasks.get(shipSymbol);
         if (fresh !== null && mayDiscoverWith(fresh, ship)) {
@@ -522,6 +546,7 @@ export class FleetScheduler {
     }
     // Any successful action clears both consecutive-failure counts.
     await tasks.save({ ...result.task, failureCount: 0, unrelatedFailureCount: 0 });
+    noteDelivered(walk, task, result.task);
     // Observations and the event land after the task write, so anything
     // reading them can trust the state they describe is already visible.
     await this.recordObservations(result.observations, shipSymbol);
@@ -637,7 +662,7 @@ export class FleetScheduler {
     }
     // Only when some idle ship may take a contract (meta#192) and can work one, in a charted system (meta#198): ships
     // all pinned away from contracts, or only probes, must not cause an accept. One pass for the tick, before the walk's
-    // planner read, so that read sees what discovery accepted.
+    // planner read when the replan opens the walk, so that read sees what discovery accepted.
     const taker = plannable.find(({ task, ship }) => mayDiscoverWith(task, ship));
     if (taker !== undefined) {
       // The pin is read again right before it.

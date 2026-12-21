@@ -98,7 +98,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     return { tasks, events, s };
   };
 
-  /** The configured ship's wait has elapsed, so a tick on it reads the ship (meta#312: a wait still under way reads nothing), resolves the wait and makes no other upstream call. */
+  /** The ship's wait has elapsed, so a tick resolves it from the fleet read (meta#312: a wait still under way takes no step) and makes no other upstream call. */
   const seedWaiting = async (tasks: ShipTaskRepo): Promise<void> => {
     const base = await tasks.getOrCreate(SHIP);
     await tasks.save({

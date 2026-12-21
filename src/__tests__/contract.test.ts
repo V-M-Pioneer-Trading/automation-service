@@ -556,7 +556,6 @@ describe("automation-service contract loop (meta#11)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
-      miningShipSymbol: "MINING-1",
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 300_000,
     });

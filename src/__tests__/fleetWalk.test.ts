@@ -170,6 +170,14 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
           return { data: { nav } };
         }),
       refuel: (symbol: string) => act(`refuel ${symbol}`, () => undefined),
+      deliverContract: (contractId: string, symbol: string, tradeSymbol: string, units: number) =>
+        act(`deliver ${symbol}`, () => {
+          update(symbol, (s) => ({
+            ...s,
+            cargo: { ...s.cargo, units: s.cargo.units - units, inventory: s.cargo.inventory.map((i) => (i.symbol === tradeSymbol ? { ...i, units: i.units - units } : i)) },
+          }));
+          return { data: { contract: { id: contractId } as Contract } };
+        }),
       purchase: (symbol: string, tradeSymbol: string, units: number) =>
         act(`purchase ${symbol}`, () => {
           update(symbol, (s) => ({ ...s, cargo: { ...s.cargo, units: s.cargo.units + units, inventory: [...s.cargo.inventory, { symbol: tradeSymbol, units }] } }));
@@ -381,6 +389,33 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
       await s.forceTick();
       expect((await tasks.get("C-3"))?.contractId).toBe("C-2");
       expect((await decisionsFor("C-3"))[0].detail).toMatchObject({ contractId: "C-2", miningDetail: { committedCredits: 40_000 } }); // newest first; a contract decision nests its block
+    });
+
+    it("a delivery earlier in the same walk keeps its unbought units reserved for a later ship's decision (fix 1)", async () => {
+      await pool.query("UPDATE knob SET value = 5000 WHERE name = 'credit.reserveFloor'");
+      const contracts = new ContractRepo(pool, clock);
+      // C-W: 100 units, estimate 25,000. A-1 holds 40 of them and delivers them this tick: 60 stay to buy (15,000).
+      await contracts.record(contract("C-W", { status: "assigned", unitsRequired: 100, expectedProfit: 75_000 }));
+      // C-2: estimate 8,000. 20,000 - 15,000 - 8,000 < 5,000: it breaches the floor while 60 units stay unbought.
+      await contracts.record(contract("C-2", { expectedProfit: 92_000 }));
+      credits = 20_000;
+      put(miner("A-1", "X1-MARKET"), miner("B-2", "X1-MARKET"));
+      update("A-1", (sh) => ({ ...sh, cargo: { ...sh.cargo, capacity: 100, units: 40, inventory: [{ symbol: "IRON_ORE", units: 40 }] } }));
+      await working("A-1", {
+        taskKind: "contract",
+        phase: "CONTRACT_DELIVER",
+        asteroidWaypoint: null,
+        contractId: "C-W",
+        tradeSymbol: "IRON_ORE",
+        marketWaypoint: "X1-MARKET",
+      });
+      state.arm("live");
+      const s = build();
+      await s.forceTick();
+      expect(calls).toContain("deliver A-1");
+      expect((await tasks.get("A-1"))?.unitsDelivered).toBe(40);
+      expect((await tasks.get("B-2"))?.contractId).toBeNull();
+      expect((await decisionsFor("B-2"))[0].detail).toMatchObject({ chosenKind: "none", committedCredits: 15_000 });
     });
 
     it("two ships that both want the same contract: one claim, one purchase", async () => {

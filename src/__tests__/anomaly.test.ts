@@ -117,7 +117,6 @@ describe("automation-service anomaly detection (meta#15)", () => {
           agentServiceUrl: agentUrl,
           fleetServiceUrl: agentUrl, // unused by these tests, but required by MiningConfig
           navigationServiceUrl: agentUrl,
-          miningShipSymbol: "MINING-1",
           schedulerIntervalMs: 100_000, // effectively never ticks — these tests drive state directly
           replanIntervalMs: 100_000,
         }
