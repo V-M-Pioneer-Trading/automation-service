@@ -260,12 +260,13 @@ describe("the scheduler branches on the verdict, not the status code", () => {
     );
     await seedTask(tasks);
 
-    await tick(s, 10);
+    // One short of REPEATED_DENIED_THRESHOLD: the fifth denial takes the ship out of autopilot (meta#137).
+    await tick(s, 4);
 
     const task = await tasks.get(SHIP);
     expect(task?.asteroidWaypoint).toBe("X1-BELT");
     expect(task?.failureCount).toBe(0);
-    expect(task?.unrelatedFailureCount).toBe(10);
+    expect(task?.unrelatedFailureCount).toBe(4);
     expect(await eventTypes(events)).not.toContain("mining_task_failed");
     expect((await detailsOf(events, "mining_tick_error"))[0].failureKind).toBe("denied");
   });

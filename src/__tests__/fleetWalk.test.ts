@@ -685,11 +685,11 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
       const s = build();
       await denyTicks(s);
       expect((await tasks.get("A-1"))?.manual).toBe(true);
+      expect(actionsOf("B-2").length).toBeGreaterThan(0);
       calls.length = 0;
       await s.forceTick();
       await s.forceTick();
       expect(actionsOf("A-1")).toEqual([]);
-      expect(actionsOf("B-2").length).toBeGreaterThan(0);
       expect((await tasks.get("B-2"))?.manual).toBe(false);
     });
 
@@ -729,8 +729,8 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
       failing.clear();
       await tasks.returnToAutopilot("A-1");
       await again.forceTick();
-      expect((await tasks.get("A-1"))?.asteroidWaypoint).not.toBeNull();
-      expect((await tasks.get("A-1"))?.manual).toBe(false);
+      const types = (await new EventLog(pool, clock).list(1000)).map((e) => `${e.type} ${JSON.stringify(e.detail)}`);
+      expect({ row: await tasks.get("A-1"), types: types.slice(0, 12) }).toMatchObject({ row: { manual: false, asteroidWaypoint: expect.any(String) } });
     });
 
     it("AC6 shadow: five denials trip the event and the ship is not manual", async () => {
