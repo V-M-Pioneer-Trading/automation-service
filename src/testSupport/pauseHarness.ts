@@ -60,6 +60,8 @@ export const surveyOf = (): SurveyData => ({
 /** A game that answers from memory and records every call, by method name, in order. */
 export class FakeGame {
   readonly calls: string[] = [];
+  /** The stored-copy reads a task read makes for `unable` (meta#355), told from the tick's by their timeout argument; kept out of `calls`, which pins what the tick does. */
+  readonly taskReadCalls: string[] = [];
   ship: ShipSnapshot = {
     symbol: SHIP,
     nav: { systemSymbol: SYSTEM, waypointSymbol: MARKET, status: "IN_ORBIT", route: { arrival: T0.toISOString() } },
@@ -119,7 +121,13 @@ export class FakeGame {
         return answer();
       };
     return {
-      getShip: counted("getShip", () => structuredClone(this.ship)),
+      getShip: async (_symbol: string, timeoutMs?: number) => {
+        if (timeoutMs !== undefined) {
+          this.taskReadCalls.push("getShip");
+          return structuredClone(this.ship);
+        }
+        return await counted("getShip", () => structuredClone(this.ship))();
+      },
       getAgent: counted("getAgent", () => ({ credits: 100_000 })),
       getContracts: counted("getContracts", () => structuredClone(this.offered)),
       acceptContract: counted("acceptContract"),
@@ -146,7 +154,13 @@ export class FakeGame {
       getCopyStatus: counted("getCopyStatus"),
       reconcileCopy: counted("reconcileCopy"),
       getCopyDifferences: counted("getCopyDifferences"),
-      getShips: counted("getShips", () => [structuredClone(this.ship)]),
+      getShips: async (timeoutMs?: number) => {
+        if (timeoutMs !== undefined) {
+          this.taskReadCalls.push("getShips");
+          return [structuredClone(this.ship)];
+        }
+        return await counted("getShips", () => [structuredClone(this.ship)])();
+      },
       getKnownSystems: counted("getKnownSystems", () => [{ symbol: SYSTEM, charted: true }]), // meta#198: the planner plans only in a charted system
     };
   }
@@ -282,7 +296,7 @@ export class Rig {
       expect(single.pauseState).toEqual(t.pauseState);
       out[t.shipSymbol] = t.pauseState;
     }
-    expect(this.game.calls.length).toBe(before); // a read calls no client at all
+    expect(this.game.calls.length).toBe(before); // a read makes no call the tick would make; its only reads are the stored copy's, in `taskReadCalls`
     return out;
   }
 }
