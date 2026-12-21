@@ -99,7 +99,6 @@ describe("planner evaluation (meta#192)", () => {
       agentServiceUrl: upstream.url,
       fleetServiceUrl: upstream.url,
       navigationServiceUrl: upstream.url,
-      miningShipSymbol: "SHIP-1",
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 300_000,
     });

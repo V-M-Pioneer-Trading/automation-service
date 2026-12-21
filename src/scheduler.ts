@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import type { AutopilotState } from "./autopilotState";
+import type { AutopilotMode, AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
 import { discoverAndEvaluateContracts } from "./contractDiscovery";
 import { decideHandWork } from "./contractHandWork";
@@ -18,7 +18,7 @@ import { dropManualTask } from "./manualTaskDrop";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import { advanceMiningTask, miningCargoAtStake, startMiningTask } from "./miningTask";
 import type { ObservationRepo } from "./observations";
-import type { Planner, TargetAssignment } from "./planner";
+import type { Planner, PlannerWalk, TargetAssignment } from "./planner";
 import { taskKindOf } from "./planner";
 import { advanceScoutTask, scoutCargoAtStake, startScoutTask } from "./scoutTask";
 import { cannotDo } from "./shipCapability";
@@ -90,7 +90,6 @@ export interface FleetSchedulerDeps {
   marketIntel: MarketIntelRepo;
   observations: ObservationRepo;
   pool: Pool;
-  shipSymbol: string;
   intervalMs: number;
   replanIntervalMs: number;
 }
@@ -102,7 +101,50 @@ export interface FleetSchedulerDeps {
  */
 const mayDiscoverWith = (row: ShipTask, ship: ShipSnapshot): boolean => mayTakeContract(row) && cannotDo(ship, "contract") === null;
 
-/** What shadow mode compares between ticks: the kind of work and its target. The ship is fixed per service; the score detail never counts. */
+/** The fleet-level key of the tick source's denied streaks: a failure no ship can be named for (the fleet read). */
+const FLEET_STREAK = "";
+// The replan source's one run, in the same map as the tick source's runs; no ship symbol contains a space.
+const REPLAN_STREAK = " replan";
+
+/** `reportedNoTarget`'s spell key for an unpinned ship (meta#198 W7). */
+const NO_PIN = "none";
+
+/**
+ * What one walk of the fleet reads once (meta#198): the copy's ship list, ordered by symbol, read at the start of the
+ * tick; the charted systems and the planner's shared read, each fetched on first use (`undefined` until then, `null`
+ * once the planner's read failed this walk); whether this tick's one discovery pass has run.
+ */
+interface Walk {
+  /** The tick's copy fleet. A delivery during the walk takes the delivered goods out of its ship's entry (`noteDelivered`). */
+  ships: ShipSnapshot[];
+  mode: AutopilotMode | null;
+  charted?: Set<string>;
+  planner?: PlannerWalk | null;
+  discovered: boolean;
+}
+
+/**
+ * Keeps the walk's fleet consistent with `ship_task.units_delivered` after a delivery (meta#198). The committed spend
+ * reserves `owed - held`, with `owed` read from our DB at each decision and `held` from these snapshots: a delivery
+ * saves the new `units_delivered` at once while the tick-start snapshot still shows the goods aboard, which would
+ * shrink the reserve by the delivered units though a delivery moves no credits. Taking them out of the snapshot keeps
+ * `owed - held` where it was. A purchase is deliberately not mirrored: the walk's balance is the tick-start one too, so
+ * the bought units stay reserved against a balance that has not paid for them yet (both stale the same way).
+ */
+function noteDelivered(walk: Walk, before: ShipTask, after: ShipTask): void {
+  const delivered = after.unitsDelivered - before.unitsDelivered;
+  if (after.taskKind !== "contract" || delivered <= 0 || after.tradeSymbol === null) return;
+  const good = after.tradeSymbol;
+  const at = walk.ships.findIndex((s) => s.symbol === after.shipSymbol);
+  if (at < 0) return;
+  const ship = walk.ships[at];
+  const inventory = ship.cargo.inventory
+    .map((i) => (i.symbol === good ? { ...i, units: Math.max(0, i.units - delivered) } : i))
+    .filter((i) => i.units > 0);
+  walk.ships[at] = { ...ship, cargo: { ...ship.cargo, units: inventory.reduce((n, i) => n + i.units, 0), inventory } };
+}
+
+/** What shadow mode compares between ticks, per ship: the kind of work and its target. The score detail never counts. */
 function shadowDecisionKey(assignment: TargetAssignment): string {
   switch (assignment.kind) {
     case "mine": return `mine:${assignment.asteroidWaypoint}`;
@@ -113,18 +155,18 @@ function shadowDecisionKey(assignment: TargetAssignment): string {
 }
 
 /**
- * Drives the configured ship's task — mining, contract or scout, whichever the
- * planner assigned — on a fixed interval.
+ * Drives every ship of agent-service's stored copy (meta#198) — mining, contract or scout, whichever the planner
+ * assigned — on a fixed interval.
  *
  * Runs while armed (full progression) or paused (only finishes an
  * already-dispatched wait, never starts a new action — that's what makes pause
  * take effect between steps instead of aborting mid-cycle). Stops entirely on
  * abort, and picks up again on re-arm.
  *
- * Every tick performs at most one atomic action for the ship: get a planner
- * assignment, dispatch one command, or resolve one elapsed wait. A ship with
- * no target gets one as its own tick's action, so a task whose cycle just
- * completed is re-targeted on its very next tick with no separate sweep.
+ * Each tick reads the copy's ship list once (`getShips`, no game call) and walks the ships in symbol order. Every ship
+ * gets at most one atomic action per tick: a planner assignment, one dispatched command, or one elapsed wait resolved.
+ * A ship with no target gets one as its own action, so a task whose cycle just completed is re-targeted on its very
+ * next tick with no separate sweep. One ship's failure is that ship's: the walk goes on.
  */
 export class FleetScheduler {
   private readonly loop: IntervalLoop;
@@ -137,55 +179,81 @@ export class FleetScheduler {
   private startedAt: Date | null = null;
   private replanRequested = false;
   private replanReason: string | null = null;
-  // Cross-process guard on ship dispatch; the loop's own guard only covers
+  // Cross-process guard on fleet dispatch; the loop's own guard only covers
   // this process overlapping itself. See dispatchLock.ts.
   private readonly dispatchLock: DispatchLock;
   // So standing by logs once per spell, not once per tick.
   private standbyLogged = false;
-  // Runs of identical `denied` failures, one per source, so a stuck fleet is
-  // reported instead of looping silently. Sources are kept apart because they
-  // run at different rates: a replan fails once per replan interval with many
-  // clean ticks between, and those clean ticks say nothing about the replan.
-  // Only a clean outcome of the SAME source resets its run (a replan that
-  // completes, a tick that completes), and so does any change of lifecycle
+  // Runs of identical `denied` failures, so a stuck ship is reported instead of looping silently. The tick source keeps
+  // one run per ship (meta#198), plus FLEET_STREAK for a failure no ship can be named for; the replan source keeps one
+  // run (REPLAN_STREAK). Sources are kept apart because they run at different rates: a replan fails once per replan interval with many
+  // clean ticks between, and those clean ticks say nothing about the replan. Only a clean outcome of the SAME source
+  // resets its run (a replan that completes; that ship's step that completes), and so does any change of lifecycle
   // (pause, abort, re-arm, mode). In memory on purpose: a restart restarts it.
-  private readonly deniedStreaks: Record<FailureSource, { key: string; count: number } | null> = { tick: null, replan: null };
-  private failedThisTick = false;
+  private readonly streaks = new Map<string, { key: string; count: number }>();
+  // Ships whose step failed this tick (and FLEET_STREAK when the tick itself did): a failed step keeps its run.
+  private readonly failedThisTick = new Set<string>();
   private replanError: unknown = null;
   private lifecycle: string | null = null;
-  // The last decision shadow mode logged (meta#305), in memory only; null = nothing logged since the last arm, switch, pause or stop.
-  private lastShadowDecision: string | null = null;
+  // The last decision shadow mode logged per ship (meta#305, meta#198), in memory only; cleared on every arm, switch,
+  // pause and stop, so the first preview after one is logged.
+  private readonly lastShadowDecision = new Map<string, string>();
   // Stale rows already reported, so the replan logs each once, not every run.
   private readonly reportedStale = new Set<string>();
-  // Pinned ships already reported as having nothing viable, ship -> the pin it was reported under (meta#192). A pinned
-  // ship waiting for work gets one `planner_no_viable_target`, not two events every tick; an assignment or a changed
-  // pin clears it. In memory on purpose, like the denied streaks: a restart reports once more.
-  private readonly reportedNoTarget = new Map<string, TaskKind>();
+  // Ships already reported as having nothing viable, ship -> the pin (or NO_PIN) it was reported under (meta#192,
+  // meta#198 W7). A ship waiting for work gets one `planner_assignment` + `planner_no_viable_target` pair per spell,
+  // not two events every tick; an assignment or a changed pin ends the spell. In memory on purpose, like the denied
+  // streaks: a restart reports once more.
+  private readonly reportedNoTarget = new Map<string, string>();
   // Ships already reported as sitting in an uncharted system, ship -> that system (meta#198): one event per spell.
   private readonly reportedUncharted = new Map<string, string>();
+  /**
+   * The symbols of the last successful fleet read, so the pause-state read can tell a leftover row from a driven one
+   * without a read of its own (meta#198 T2); null until a fleet read has succeeded in this process (boot, a standby
+   * replica), when every non-manual row counts as driven.
+   */
+  private fleetRead: ReadonlySet<string> | null = null;
+  get lastFleet(): ReadonlySet<string> | null {
+    return this.fleetRead;
+  }
+  // The unit of work in flight (one ship's step, a replan), which `settled()` waits for (meta#198 W3).
+  private inFlight: Promise<unknown> | null = null;
 
   constructor(private readonly deps: FleetSchedulerDeps) {
-    this.dispatchLock = new DispatchLock(deps.pool, `dispatch:${deps.shipSymbol}`);
-    // Pre-FSM failures (getShip, the planner, a replan) land here rather than
-    // in handleTickFailure, and during an outage they are most of them. They
-    // carry the same verdict so nothing filtering on `failureKind` sees a
-    // partial picture — they just never touch a target's retry budget,
-    // because no target has been acted on yet.
+    // One lock for the whole fleet (meta#198): one process drives every ship of the copy.
+    this.dispatchLock = new DispatchLock(deps.pool, "dispatch:fleet");
+    // Failures of the tick itself (the fleet read, a replan) land here rather than in a ship's step, and during an
+    // outage they are most of them. They carry the same verdict so nothing filtering on `failureKind` sees a partial
+    // picture — they just never touch a target's retry budget, because no target has been acted on yet.
     this.loop = new IntervalLoop(deps.intervalMs, () => this.runTick(), async (err) => {
       const source: FailureSource = err === this.replanError ? "replan" : "tick";
-      if (source === "tick") this.failedThisTick = true;
-      await deps.events.append("mining_tick_error", {
-        shipSymbol: this.requestedShipOf(err),
-        request: logFailure("mining_tick_error", err),
-        failureKind: verdictOf(err),
-      });
-      await this.noteFailure(err, source);
+      if (source === "tick") this.failedThisTick.add(FLEET_STREAK);
+      await this.recordStepFailure(err, source, this.requestedShipOf(err));
     });
   }
 
-  /** The ship the failure was about when the call said so, else the configured one. */
-  private requestedShipOf(err: unknown): string {
-    return (err instanceof UpstreamCallError ? err.requestedShip : undefined) ?? this.deps.shipSymbol;
+  /**
+   * The pair every caught failure records: one `mining_tick_error` (naming the ship when one is known, plus any of the
+   * row's counters in `extra`) and its count towards the source's denied run.
+   */
+  private async recordStepFailure(
+    err: unknown,
+    source: FailureSource,
+    shipSymbol: string | undefined,
+    extra: Record<string, unknown> = {}
+  ): Promise<void> {
+    await this.deps.events.append("mining_tick_error", {
+      ...(shipSymbol !== undefined ? { shipSymbol } : {}),
+      request: logFailure("mining_tick_error", err),
+      failureKind: verdictOf(err),
+      ...extra,
+    });
+    await this.noteFailure(err, source, shipSymbol);
+  }
+
+  /** The ship the failing call asked about, when it said so; a fleet-level failure names none (meta#198 W4). */
+  private requestedShipOf(err: unknown): string | undefined {
+    return err instanceof UpstreamCallError ? err.requestedShip : undefined;
   }
 
   private async runTick(): Promise<void> {
@@ -195,54 +263,44 @@ export class FleetScheduler {
     const lifecycle = `${state.getStatus()}/${state.getMode() ?? "none"}`;
     if (lifecycle !== this.lifecycle) {
       this.lifecycle = lifecycle;
-      this.lastShadowDecision = null;
+      this.lastShadowDecision.clear();
       this.clearStreaks();
     }
-    this.failedThisTick = false;
+    this.failedThisTick.clear();
     await this.tick();
-    // Reached only when the tick completed (a replan or getShip failure
+    // Reached only when the tick completed (a fleet read or replan failure
     // throws past here). Shadow counts: its failures are real ones.
-    if (!this.tickFailed() && state.getStatus() === "armed") this.deniedStreaks.tick = null;
+    if (!this.failedThisTick.has(FLEET_STREAK) && state.getStatus() === "armed") this.streaks.delete(FLEET_STREAK);
   }
 
   private clearStreaks(): void {
-    this.deniedStreaks.tick = null;
-    this.deniedStreaks.replan = null;
-  }
-
-  /** A call, not a field read: the flag is set during awaits, which narrowing cannot see. */
-  private tickFailed(): boolean {
-    return this.failedThisTick;
+    this.streaks.clear();
   }
 
   /**
-   * Counts a run of identical `denied` failures from one source and, at the
-   * threshold (and at each further multiple of it, for a failure that never
-   * clears), logs `repeated_denied_tripped`. The anomaly checker turns that
-   * event into an anomaly, so dedupe cooldown, delivery and the stop guards are
-   * the anomaly scheduler's own. Any other failure from the source breaks the
-   * run. The tick source and the replan source count separately, so one
-   * incident that fails both can page once from each: by design, they are two
-   * different broken paths.
+   * Counts a run of identical `denied` failures from one source (per ship for the tick source) and, at the threshold
+   * (and at each further multiple of it, for a failure that never clears), logs `repeated_denied_tripped`. The anomaly
+   * checker turns that event into an anomaly, so dedupe cooldown, delivery and the stop guards are the anomaly
+   * scheduler's own. Any other failure from the source breaks the run. The tick source and the replan source count
+   * separately, so one incident that fails both can page once from each: by design, they are two different broken paths.
    */
-  private async noteFailure(err: unknown, source: FailureSource): Promise<void> {
+  private async noteFailure(err: unknown, source: FailureSource, shipSymbol: string | undefined): Promise<void> {
     // Nothing is recorded for a loop that was stopped or an aborted fleet.
     if (this.loop.stopped || this.deps.state.getStatus() === "aborted") return;
+    const run = source === "replan" ? REPLAN_STREAK : (shipSymbol ?? FLEET_STREAK);
     if (verdictOf(err) !== "denied") {
-      this.deniedStreaks[source] = null;
+      this.streaks.delete(run);
       return;
     }
-    const symbol = this.requestedShipOf(err);
-    const key = `${symbol}|${String(err)}`;
-    const streak = this.deniedStreaks[source];
+    const key = `${shipSymbol ?? FLEET_STREAK}|${String(err)}`;
+    const streak = this.streaks.get(run);
     const count = streak?.key === key ? streak.count + 1 : 1;
-    this.deniedStreaks[source] = { key, count };
+    this.streaks.set(run, { key, count });
     // Every multiple, not just the first: a failure that outlasts the anomaly
     // cooldown must page again, and the cooldown dedupes the ones inside it.
     if (count % REPEATED_DENIED_THRESHOLD !== 0) return;
     await this.deps.events.append(REPEATED_DENIED_EVENT, {
-      shipSymbol: symbol,
-      configuredShipSymbol: this.deps.shipSymbol,
+      ...(shipSymbol !== undefined ? { shipSymbol } : {}),
       source,
       request: describeFailure(err), // already logged in full by the mining_tick_error before it
       consecutiveFailures: count,
@@ -254,7 +312,7 @@ export class FleetScheduler {
     // fleet as aborted, and re-arming an armed fleet changes no lifecycle.
     this.clearStreaks();
     this.lifecycle = null;
-    this.lastShadowDecision = null;
+    this.lastShadowDecision.clear();
     this.startedAt = this.deps.clock.now();
     this.loop.start();
   }
@@ -262,14 +320,15 @@ export class FleetScheduler {
   /** Resolves only once any in-flight tick has finished, so an abort's response means nothing is still running. */
   async stop(): Promise<void> {
     // Drain first, then hand the lock over: releasing while a tick is still
-    // dispatching would let another instance start driving the same ship
-    // alongside it, which is the thing the lock exists to prevent.
+    // dispatching would let another instance start driving the same fleet
+    // alongside it, which is the thing the lock exists to prevent. The walk
+    // ends at the next ship once the loop is stopped, so this waits for one unit.
     await this.loop.stop();
     await this.dispatchLock.release();
     this.standbyLogged = false;
     this.clearStreaks();
     this.lifecycle = null;
-    this.lastShadowDecision = null;
+    this.lastShadowDecision.clear();
   }
 
   /**
@@ -284,15 +343,26 @@ export class FleetScheduler {
   }
 
   /**
-   * Resolves once no tick is in flight, without starting one. The take route
-   * awaits it after writing the flag (meta#191): the tick that read the ship
-   * before the flag landed finishes its one action, as with pause, and every
-   * later tick sees the flag, so once take answers nothing more is dispatched. Take and back
-   * both drop the task only after it (meta#289), so the drop sees that tick's result rather
-   * than being overwritten by it.
+   * Resolves once the unit of work in flight (one ship's step, a replan) has ended, without starting one (meta#198 W3).
+   * The take route awaits it after writing the flag (meta#191): the step that read the ship before the flag landed
+   * finishes its one action, as with pause, and every later step re-reads the row and the lifecycle, so once take
+   * answers nothing more is dispatched for that ship. Take and back both drop the task only after it (meta#289), so the
+   * drop sees that step's result rather than being overwritten by it. Pause waits for it the same way.
    */
   settled(): Promise<void> {
-    return this.loop.settled();
+    const inFlight = this.inFlight;
+    return inFlight === null ? Promise.resolve() : inFlight.then(() => undefined, () => undefined);
+  }
+
+  /** Runs one unit of work, the thing `settled()` waits for. */
+  private async unit<T>(work: () => Promise<T>): Promise<T> {
+    const running = work();
+    this.inFlight = running;
+    try {
+      return await running;
+    } finally {
+      if (this.inFlight === running) this.inFlight = null;
+    }
   }
 
   /**
@@ -303,11 +373,6 @@ export class FleetScheduler {
   requestReplan(reason: string): void {
     this.replanRequested = true;
     this.replanReason = reason;
-  }
-
-  /** The one ship this scheduler dispatches; the pause-state read compares a row's ship against it. */
-  get shipSymbol(): string {
-    return this.deps.shipSymbol;
   }
 
   /**
@@ -327,32 +392,97 @@ export class FleetScheduler {
     return state.getStatus() === "armed" && state.getMode() === "live";
   }
 
+  /**
+   * Whether the walk may touch the next ship (meta#198 W2): the loop still runs, the fleet is still armed or paused, and
+   * still in the mode the walk began in (a live walk ends on a switch to shadow, as `isStillLive` would discard it).
+   */
+  private mayGoOn(walk: Walk): boolean {
+    const status = this.deps.state.getStatus();
+    return !this.loop.stopped && (status === "armed" || status === "paused") && this.deps.state.getMode() === walk.mode;
+  }
+
   async tick(): Promise<void> {
-    const { state, tasks, clients, events, shipSymbol } = this.deps;
+    const { state, clients, events } = this.deps;
     const status = state.getStatus();
     if (status !== "armed" && status !== "paused") return;
 
-    // Only one process may drive a ship. Another replica holding the lock
+    // Only one process may drive the fleet. Another replica holding the lock
     // means this one stands by rather than double-dispatching alongside it.
     if (!(await this.dispatchLock.acquire())) {
       if (!this.standbyLogged) {
         this.standbyLogged = true;
-        await events.append("dispatch_standby", { shipSymbol, reason: "another instance holds the dispatch lock" });
+        await events.append("dispatch_standby", { reason: "another instance holds the dispatch lock" });
       }
       return;
     }
     this.standbyLogged = false;
 
+    // The fleet is the copy's ship list (meta#198 W1): one store read per tick, no game call, ordered by symbol. A ship
+    // new in the copy is walked from the next tick on; each step uses this list's snapshot (no per-ship getShip).
+    const ships = [...(await clients.getShips())].sort((a, b) => (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0));
+    this.fleetRead = new Set(ships.map((ship) => ship.symbol));
+    const walk: Walk = { ships, mode: state.getMode(), discovered: false };
+
+    // A replan that considered a ship already spent its one action for this
+    // tick (even a "no viable target" outcome); running its step as well would
+    // double-fire the planner. A ship the replan didn't touch must not be blocked, hence the set.
+    let replanned = new Set<string>();
+    if (status === "armed" && walk.mode === "live") {
+      try {
+        const result = await this.unit(() => this.maybeReplan(walk));
+        if (result !== null) {
+          if (!this.failedThisTick.has(REPLAN_STREAK)) this.streaks.delete(REPLAN_STREAK); // a replan ran clean
+          replanned = result;
+        }
+      } catch (err) {
+        this.replanError = err; // so the loop's error handler files it under the replan source
+        throw err;
+      }
+    }
+
+    for (const ship of ships) {
+      if (!this.mayGoOn(walk)) return; // abort, stop or a mode switch: no later ship is touched
+      if (replanned.has(ship.symbol)) continue;
+      await this.unit(() => this.stepShipIsolated(ship, walk));
+    }
+  }
+
+  /** One ship's step, its failure caught for that ship (meta#198 W4): same events, that ship's symbol, the walk goes on. */
+  private async stepShipIsolated(ship: ShipSnapshot, walk: Walk): Promise<void> {
+    const { state } = this.deps;
+    try {
+      await this.stepShip(ship, walk);
+    } catch (err) {
+      this.failedThisTick.add(ship.symbol);
+      try {
+        await this.recordStepFailure(err, "tick", ship.symbol);
+      } catch (logErr) {
+        console.error(`automation-service: could not record the failure of ${ship.symbol}'s step`, logErr);
+      }
+      return;
+    }
+    // Only that ship's clean step ends its run (meta#198 W4). Shadow counts: its failures are real ones.
+    if (!this.failedThisTick.has(ship.symbol) && state.getStatus() === "armed") this.streaks.delete(ship.symbol);
+  }
+
+  /**
+   * One ship's step (meta#198 W2): the lifecycle and the row are read again right here, so a pause, abort, take or pin
+   * that landed during an earlier ship's step holds for this one.
+   */
+  private async stepShip(ship: ShipSnapshot, walk: Walk): Promise<void> {
+    const { state, tasks, events } = this.deps;
+    const shipSymbol = ship.symbol;
+    const status = state.getStatus();
+    const mode = state.getMode();
+
     // A manual ship (meta#191) is the operator's: read-only lookup (never
-    // getOrCreate), then no getShip, no planner, no shadow log, no dispatch.
+    // getOrCreate), then no planner, no shadow log, no dispatch.
     // Take already dropped the task (meta#289); in live mode a task still held, say after a take whose
     // drop failed, is dropped here as the backstop and its contract released;
-    // shadow leaves the row alone (it never writes ship_task). While the only
-    // ship this service dispatches is manual, replans and contract discovery
-    // do not run either: both exist to put that ship to work.
+    // shadow leaves the row alone (it never writes ship_task).
     const current = await tasks.get(shipSymbol);
     if (current?.manual === true) {
-      if (state.getMode() === "live" && !isIdle(current)) {
+      if (mode === "live" && !isIdle(current)) {
         await withTransaction(this.deps.pool, (client) => dropManualTask(client, this.deps.clock, shipSymbol));
       }
       return;
@@ -363,48 +493,39 @@ export class FleetScheduler {
     // ever "assigned", so the same cycle replays every tick — a continuous
     // preview of what live mode would do. Paused shadow does nothing, same as
     // paused live starts nothing new.
-    if (state.getMode() === "shadow") {
-      if (status === "armed") await this.runShadowCycle(current?.pinnedKind ?? null);
+    if (mode === "shadow") {
+      if (status === "armed") await this.runShadowCycle(ship, current?.pinnedKind ?? null, walk);
       return;
     }
 
-    // A replan that considered this ship already spent its one action for
-    // this tick (even a "no viable target" outcome); running the normal
-    // dispatch as well would double-fire contract discovery's upstream calls.
-    // A replan that didn't touch this ship must not block it, hence the set.
-    if (status === "armed") {
-      let replanned: Set<string> | null;
-      try {
-        replanned = await this.maybeReplan();
-      } catch (err) {
-        this.replanError = err; // so the loop's error handler files it under the replan source
-        throw err;
-      }
-      if (replanned !== null) this.deniedStreaks.replan = null; // a replan ran to completion
-      if (replanned?.has(shipSymbol)) return;
-    }
-
-    const task = await tasks.getOrCreate(shipSymbol);
+    const task = current ?? (await tasks.getOrCreate(shipSymbol));
     if (isIdle(task)) {
-      if (status === "paused") return; // never start a new assignment while paused
-      const idleShip = await clients.getShip(shipSymbol);
+      if (status !== "armed") return; // never start a new assignment while paused
       // No planning, and so no discovery, outside a charted system (meta#198): the planner's waypoint read would walk it.
-      if (!(await this.inChartedSystem(idleShip, await this.chartedSystems()))) return;
-      // Not for a ship pinned away from contracts (meta#192), nor one that cannot work one (meta#198). The pin is read
-      // again here: the row read above is older than the getShip await. Known limit: a pin committing during the accept
-      // itself still lets that accept finish.
-      const fresh = await tasks.get(shipSymbol);
-      if (fresh !== null && mayDiscoverWith(fresh, idleShip)) await this.discoverContracts(idleShip);
-      await this.assignTarget(task, idleShip, [idleShip]);
+      if (!(await this.inChartedSystem(ship, await this.chartedOf(walk)))) return;
+      // Once per tick for the fleet (meta#198 W5), for the first idle ship whose pin allows contracts (meta#192) and
+      // that can work one. The pin is read again right before it. Known limit: a pin committing during the accept
+      // itself still lets that accept finish. Usually before the walk's planner read, so that read sees what discovery
+      // accepted; an earlier idle ship that cannot take a contract may have opened the walk first (then the balance
+      // read predates the accept: it misses the onAccepted payment, the safe side).
+      if (!walk.discovered) {
+        const fresh = await tasks.get(shipSymbol);
+        if (fresh !== null && mayDiscoverWith(fresh, ship)) {
+          walk.discovered = true;
+          await this.discoverContracts(ship);
+        }
+      }
+      const plannerWalk = await this.plannerWalkOf(walk);
+      if (plannerWalk === null) return;
+      await this.assignTarget(task, ship, walk, plannerWalk);
       return;
     }
     if (status === "paused" && !hasPendingWait(task)) return; // idle between steps
-    // A wait that has not elapsed needs no ship read (meta#312). Same operator as resolveWaitIfElapsed; the clock only moves forward.
+    // A wait that has not elapsed needs no step (meta#312). Same operator as resolveWaitIfElapsed; the clock only moves forward.
     if (task.waitingUntil !== null && this.deps.clock.now() < task.waitingUntil) return;
 
-    const ship = await clients.getShip(shipSymbol);
     // A Pause landing during the awaits above must not start a new step (meta#197): the status read at the top of the
-    // tick is stale by now. Only a recorded wait may still be resolved. An abort is not handled here: its dispatch
+    // step is stale by now. Only a recorded wait may still be resolved. An abort is not handled here: its dispatch
     // happens and the result is discarded below. The FSM's own awaits before its game call (a market read before a
     // sale) remain "the step in flight".
     if (this.deps.state.getStatus() === "paused" && !hasPendingWait(task)) return;
@@ -445,9 +566,10 @@ export class FleetScheduler {
     }
     // Any successful action clears both consecutive-failure counts.
     await tasks.save({ ...result.task, failureCount: 0, unrelatedFailureCount: 0 });
+    noteDelivered(walk, task, result.task);
     // Observations and the event land after the task write, so anything
     // reading them can trust the state they describe is already visible.
-    await this.recordObservations(result.observations);
+    await this.recordObservations(result.observations, shipSymbol);
     await events.append(result.event, result.detail);
   }
 
@@ -496,9 +618,9 @@ export class FleetScheduler {
    * failure here costs one data point for future calibration, and must never
    * turn a successful ship action into a failed tick.
    */
-  private async recordObservations(observations: TickObservations | undefined): Promise<void> {
+  private async recordObservations(observations: TickObservations | undefined, shipSymbol: string): Promise<void> {
     if (observations === undefined) return;
-    const { observations: repo, marketIntel, events, shipSymbol } = this.deps;
+    const { observations: repo, marketIntel, events } = this.deps;
     try {
       if (observations.travel !== undefined) await repo.recordTravel(observations.travel);
       if (observations.refuel !== undefined) await repo.recordTravel(observations.refuel);
@@ -515,7 +637,7 @@ export class FleetScheduler {
    * last replan of any kind; the periodic fallback runs on replanIntervalMs
    * regardless, so a replan still happens even if nobody asks for one.
    */
-  private async maybeReplan(): Promise<Set<string> | null> {
+  private async maybeReplan(walk: Walk): Promise<Set<string> | null> {
     const { clock, knobs, replanIntervalMs } = this.deps;
     const now = clock.now();
     const debounceMs = (await knobs.get("replan.debounceSeconds")) * 1000;
@@ -538,62 +660,106 @@ export class FleetScheduler {
     this.replanReason = null;
     this.lastReplanAt = now;
 
-    // Re-scores every ship with no assigned target. A ship mid-task never
-    // matches that predicate, so running work is never preempted.
-    // Only ships this service dispatches. Rows for any other ship (left over
+    // Re-scores every ship of the tick's fleet with no assigned target, in symbol order (`listIdle`). A ship mid-task
+    // never matches that predicate, so running work is never preempted. Rows for a ship not in the copy (left over
     // from a universe reset) are ignored, with a log line, never deleted.
-    const dispatched = [this.deps.shipSymbol];
-    const stale = (await this.deps.tasks.listOtherShipSymbols(dispatched)).filter((s) => !this.reportedStale.has(s));
+    const fleetSymbols = walk.ships.map((s) => s.symbol);
+    const stale = (await this.deps.tasks.listOtherShipSymbols(fleetSymbols)).filter((s) => !this.reportedStale.has(s));
     for (const symbol of stale) {
       this.reportedStale.add(symbol);
-      console.warn(`automation-service: replan ignoring ship_task row for ${symbol}: not a ship this service dispatches`);
+      console.warn(`automation-service: replan ignoring ship_task row for ${symbol}: not a ship of the stored copy`);
     }
-    const idle = await this.deps.tasks.listIdle(dispatched);
-    // One ship read per idle ship, reused by the discovery taker and the assignment; then one systems read per replan
-    // (after the ship reads, so a replan whose ship read fails spends none).
-    const read: { task: ShipTask; ship: ShipSnapshot }[] = [];
-    for (const task of idle) read.push({ task, ship: await this.deps.clients.getShip(task.shipSymbol) });
+    const idle = await this.deps.tasks.listIdle(fleetSymbols);
+    // Each idle ship's snapshot comes from the tick's list (no ship read); one systems read per walk.
+    const bySymbol = new Map(walk.ships.map((s) => [s.symbol, s]));
     const plannable: { task: ShipTask; ship: ShipSnapshot }[] = [];
-    if (read.length > 0) {
-      const charted = await this.chartedSystems();
-      for (const r of read) if (await this.inChartedSystem(r.ship, charted)) plannable.push(r);
+    if (idle.length > 0) {
+      const charted = await this.chartedOf(walk);
+      for (const task of idle) {
+        const ship = bySymbol.get(task.shipSymbol);
+        if (ship !== undefined && (await this.inChartedSystem(ship, charted))) plannable.push({ task, ship });
+      }
     }
     // Only when some idle ship may take a contract (meta#192) and can work one, in a charted system (meta#198): ships
-    // all pinned away from contracts, or only probes, must not cause an accept.
+    // all pinned away from contracts, or only probes, must not cause an accept. One pass for the tick, before the walk's
+    // planner read when the replan opens the walk, so that read sees what discovery accepted.
     const taker = plannable.find(({ task, ship }) => mayDiscoverWith(task, ship));
     if (taker !== undefined) {
-      // One discovery pass for the whole replan, not one per ship. The pin is read again after the getShip await.
+      // The pin is read again right before it.
       const fresh = await this.deps.tasks.get(taker.task.shipSymbol);
-      if (fresh !== null && mayDiscoverWith(fresh, taker.ship)) await this.discoverContracts(taker.ship);
+      if (fresh !== null && mayDiscoverWith(fresh, taker.ship)) {
+        walk.discovered = true;
+        await this.discoverContracts(taker.ship);
+      }
     }
-    // The ships read here are the fleet whose committed contract spend the floor holds back (meta#198).
-    const fleet = plannable.map((p) => p.ship);
-    for (const { task, ship } of plannable) await this.assignTarget(task, ship, fleet);
+    const plannerWalk = plannable.length > 0 ? await this.plannerWalkOf(walk) : null;
+    // Greedy in walk order (meta#198 W5): each decision reads the spend the earlier ones committed. Each assignment's
+    // failure is caught for that ship, like a walk step (meta#198 T1): the replan goes on to the remaining idle ships.
+    if (plannerWalk !== null) for (const { task, ship } of plannable) await this.assignIsolated(task, ship, walk, plannerWalk);
     await this.deps.events.append("replan_executed", { reason, shipsConsidered: idle.length });
     return new Set(idle.map((t) => t.shipSymbol));
   }
 
-  /** `pin` is the stored row's, so the preview matches what live mode would decide (meta#192). */
-  private async runShadowCycle(pin: TaskKind | null): Promise<void> {
-    const { clients, planner, clock, state, events, shipSymbol } = this.deps;
-    const ship = await clients.getShip(shipSymbol);
-    if (!(await this.inChartedSystem(ship, await this.chartedSystems()))) return; // meta#198: no preview walks a system either
-    const assignment = await planner.assignTarget({ ship, now: clock.now(), pin, fleet: [ship] });
+  /** One idle ship's assignment inside a replan, its failure caught for that ship and counted in the replan's run. */
+  private async assignIsolated(task: ShipTask, ship: ShipSnapshot, walk: Walk, plannerWalk: PlannerWalk): Promise<void> {
+    try {
+      await this.assignTarget(task, ship, walk, plannerWalk);
+    } catch (err) {
+      this.failedThisTick.add(REPLAN_STREAK); // a replan with a failed assignment keeps the replan's run
+      try {
+        await this.recordStepFailure(err, "replan", ship.symbol);
+      } catch (logErr) {
+        console.error(`automation-service: could not record the failure of ${ship.symbol}'s assignment`, logErr);
+      }
+    }
+  }
+
+  /**
+   * One ship's preview. `pin` is the stored row's, so the preview matches what live mode would decide (meta#192). Each
+   * ship is previewed alone (nothing is claimed in shadow), so several may preview the same contract (meta#198 W8).
+   */
+  private async runShadowCycle(ship: ShipSnapshot, pin: TaskKind | null, walk: Walk): Promise<void> {
+    const { planner, clock, state, events } = this.deps;
+    if (!(await this.inChartedSystem(ship, await this.chartedOf(walk)))) return; // meta#198: no preview walks a system either
+    const plannerWalk = await this.plannerWalkOf(walk);
+    if (plannerWalk === null) return;
+    const assignment = await planner.assignTarget({ ship, now: clock.now(), pin, fleet: walk.ships, walk: plannerWalk });
     // A switch back to live, a pause, or an abort mid-flight all mean this
     // decision is stale — fine to have computed (it's read-only), just not
     // worth logging as "what shadow just decided".
     if (state.getStatus() !== "armed" || state.getMode() !== "shadow") return;
-    // Log only a change of decision (kind or target); the baseline moves once the row is written, so a failed append retries.
+    // Log only a change of decision (kind or target) per ship; the baseline moves once the row is written, so a failed append retries.
     const decision = shadowDecisionKey(assignment);
-    if (decision === this.lastShadowDecision) return;
+    if (decision === this.lastShadowDecision.get(ship.symbol)) return;
     await events.append("planner_shadow_assignment", assignment.detail);
-    this.lastShadowDecision = decision;
+    this.lastShadowDecision.set(ship.symbol, decision);
   }
 
-  /** The systems navigation-service lists as charted: a store-only read (meta#198), once per tick, replan or preview. */
-  private async chartedSystems(): Promise<Set<string>> {
-    const systems = await this.deps.clients.getKnownSystems();
-    return new Set(systems.filter((s) => s.charted).map((s) => s.symbol));
+  /** The systems navigation-service lists as charted: a store-only read (meta#198), once per walk, on first use. */
+  private async chartedOf(walk: Walk): Promise<Set<string>> {
+    if (walk.charted === undefined) {
+      const systems = await this.deps.clients.getKnownSystems();
+      walk.charted = new Set(systems.filter((s) => s.charted).map((s) => s.symbol));
+    }
+    return walk.charted;
+  }
+
+  /**
+   * The planner's shared read for this walk (meta#198 W6): balance, knobs and calibration once per walk, on first use.
+   * A failure there is one `mining_tick_error` (no ship named) and no planning for the rest of the walk; working ships
+   * still advance.
+   */
+  private async plannerWalkOf(walk: Walk): Promise<PlannerWalk | null> {
+    if (walk.planner === undefined) {
+      try {
+        walk.planner = await this.deps.planner.openWalk(walk.ships);
+      } catch (err) {
+        walk.planner = null;
+        this.failedThisTick.add(FLEET_STREAK);
+        await this.recordStepFailure(err, "tick", undefined);
+      }
+    }
+    return walk.planner;
   }
 
   /**
@@ -642,12 +808,15 @@ export class FleetScheduler {
     }
   }
 
-  /** `ship` is the caller's read, so one assignment costs one ship read; the caller checked its system is charted (meta#198). */
-  private async assignTarget(task: ShipTask, ship: ShipSnapshot, fleet: readonly ShipSnapshot[]): Promise<void> {
+  /**
+   * `ship` is the tick's snapshot; the caller checked its system is charted (meta#198). The reserve floor holds back the
+   * spend committed by the whole copy fleet, read per decision, so an earlier claim of this walk counts.
+   */
+  private async assignTarget(task: ShipTask, ship: ShipSnapshot, walk: Walk, plannerWalk: PlannerWalk): Promise<void> {
     const { planner, clock, state, events, pool } = this.deps;
 
     const pin = task.pinnedKind;
-    const assignment = await planner.assignTarget({ ship, now: clock.now(), pin, fleet });
+    const assignment = await planner.assignTarget({ ship, now: clock.now(), pin, fleet: walk.ships, walk: plannerWalk });
 
     // "Don't start anything new while paused" applies here too: a pause,
     // abort, or switch to shadow landing during these awaits must stop the
@@ -677,7 +846,7 @@ export class FleetScheduler {
       }
 
       if (assignment.kind === "none") {
-        if (pin !== null && this.reportedNoTarget.get(task.shipSymbol) === pin) return "repeat" as const;
+        if (this.reportedNoTarget.get(task.shipSymbol) === (pin ?? NO_PIN)) return "repeat" as const;
         await log.append("planner_assignment", assignment.detail);
         await log.append("planner_no_viable_target", { shipSymbol: task.shipSymbol, ...(pin !== null ? { pinnedKind: pin } : {}) });
         return "none" as const;
@@ -723,8 +892,8 @@ export class FleetScheduler {
         decidedKind: assignment.kind === "none" ? null : taskKindOf(assignment.kind),
         pinnedKind: outcome.pinChanged,
       });
-    } else if (outcome === "none" && pin !== null) {
-      this.reportedNoTarget.set(task.shipSymbol, pin);
+    } else if (outcome === "none") {
+      this.reportedNoTarget.set(task.shipSymbol, pin ?? NO_PIN);
     } else if (outcome !== "repeat") {
       this.reportedNoTarget.delete(task.shipSymbol);
     }
@@ -795,7 +964,8 @@ export class FleetScheduler {
    * never coming back.
    */
   private async handleTickFailure(task: ShipTask, err: unknown): Promise<void> {
-    const { events, knobs, tasks, pool, clock, shipSymbol } = this.deps;
+    const { events, knobs, tasks, pool, clock } = this.deps;
+    const shipSymbol = task.shipSymbol;
     const kind = verdictOf(err);
     // Which budget this failure is spent against. Both counters keep moving —
     // their sum is what lets the `consecutive_failures` alarm name a stuck
@@ -809,16 +979,11 @@ export class FleetScheduler {
       failureCount: task.failureCount + (blamesTarget ? 1 : 0),
       unrelatedFailureCount: task.unrelatedFailureCount + (blamesTarget ? 0 : 1),
     };
-    this.failedThisTick = true;
-    await events.append("mining_tick_error", {
-      shipSymbol: this.requestedShipOf(err),
-      request: logFailure("mining_tick_error", err),
-      failureKind: kind,
+    this.failedThisTick.add(shipSymbol);
+    await this.recordStepFailure(err, "tick", shipSymbol, {
       failureCount: counted.failureCount,
       unrelatedFailureCount: counted.unrelatedFailureCount,
     });
-
-    await this.noteFailure(err, "tick");
 
     // Same discard invariant as the success path: an abort or a switch to
     // shadow mode mid-flight must stop this failure from mutating ship_task.

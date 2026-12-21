@@ -230,7 +230,8 @@ export class ShipTaskRepo {
   async listIdle(shipSymbols: string[]): Promise<ShipTask[]> {
     const { rows } = await this.pool.query<TaskRow>(
       `SELECT ${TASK_COLUMNS} FROM ship_task
-       WHERE asteroid_waypoint IS NULL AND contract_id IS NULL AND NOT manual AND ship_symbol = ANY($1::text[])`,
+       WHERE asteroid_waypoint IS NULL AND contract_id IS NULL AND NOT manual AND ship_symbol = ANY($1::text[])
+       ORDER BY ship_symbol`,
       [shipSymbols]
     );
     return rows.map(rowToTask);
@@ -282,8 +283,8 @@ export class ShipTaskRepo {
 
   /**
    * Sets the manual flag (meta#191), creating an idle row for a ship that has
-   * none: in live mode every ship is locked to hand actions, not only the
-   * one this service dispatches. `changed` is false when the ship was already
+   * none: in live mode every ship is locked to hand actions, whether or not the
+   * stored copy lists it. `changed` is false when the ship was already
    * manual. The task itself is left as it is here; the take route drops it after the flag (meta#289).
    */
   async takeManualControl(shipSymbol: string): Promise<{ task: ShipTask; changed: boolean }> {

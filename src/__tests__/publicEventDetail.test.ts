@@ -13,6 +13,7 @@ import { FakeClock } from "../testSupport/fakeClock";
 import { makeFlakyPool } from "../testSupport/flakyPool";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { startStub, type Recorded, type Stub } from "../testSupport/stubServers";
+import { copyShipBody, isCopyShipRead } from "../testSupport/copyShips";
 
 /**
  * automation-service#45: `GET /autopilot/events` is public, and failure events
@@ -110,7 +111,7 @@ describe("public event detail never names an internal address (#45)", () => {
     // Agent- and navigation-service: everything is a 500 carrying every leak,
     // except what a test lets answer.
     upstream = await startStub((req: Recorded) => {
-      if (shipAnswers && req.method === "GET" && req.url === `/copy/ships/${SHIP}`) return { status: 200, body: ship() };
+      if (shipAnswers && isCopyShipRead(req.method, req.url, SHIP)) return { status: 200, body: copyShipBody(req.url, ship()) };
       if (req.method === "GET" && req.url === `/waypoints/${MARKET}/market`) return marketReply;
       // meta#198: the idle tick reads the charted systems first (navigation-service's store).
       if (req.method === "GET" && req.url === "/systems") return { status: 200, body: { data: [{ symbol: ship().nav.systemSymbol, charted: true }] } };
@@ -136,7 +137,6 @@ describe("public event detail never names an internal address (#45)", () => {
         agentServiceUrl: upstream.url,
         navigationServiceUrl: upstream.url,
         fleetServiceUrl: dead,
-        miningShipSymbol: SHIP,
         schedulerIntervalMs: 100_000, // never fires on its own
         replanIntervalMs: 300_000,
       },
@@ -176,18 +176,18 @@ describe("public event detail never names an internal address (#45)", () => {
 
   it("a pre-FSM failure (the fleet loop's own error handler)", async () => {
     const g = await arm();
-    await forceFleetTick(g); // idle ship → getShip → 500 carrying every leak
+    await forceFleetTick(g); // the fleet read (`getShips`, meta#198) → 500 carrying every leak
 
     const events = await publicEvents(g);
     const errors = events.filter((e) => e.type === "mining_tick_error");
     expect(errors).toHaveLength(1);
-    expect(errors[0].detail.request).toBe(`GET /copy/ships/${SHIP}: 500 (code 4000)`);
+    expect(errors[0].detail.request).toBe("GET /copy/ships: 500 (code 4000)");
     expect(errors[0].detail).not.toHaveProperty("message");
     expect(loggedFailures(LEAKS[0])).toHaveLength(1);
   });
 
   it("contract discovery failing", async () => {
-    shipAnswers = true; // getShip answers; /contracts and the planner's reads 500
+    shipAnswers = true; // the fleet read answers; /contracts and the planner's reads 500
     const g = await arm();
     await forceFleetTick(g);
 

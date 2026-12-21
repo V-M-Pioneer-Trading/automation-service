@@ -10,6 +10,7 @@ import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { startStub, type Stub } from "../testSupport/stubServers";
 import { FleetScheduler } from "../scheduler";
+import { copyShipBody, isCopyShipRead } from "../testSupport/copyShips";
 
 // meta#191: per-ship manual control. Take and back set the flag; the hand-control
 // read is what fleet-service and agent-service ask before an operator's hand action.
@@ -47,7 +48,6 @@ describe("manual control routes", () => {
       agentServiceUrl: upstream.url,
       fleetServiceUrl: upstream.url,
       navigationServiceUrl: upstream.url,
-      miningShipSymbol: "MINING-1",
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 300_000,
     });
@@ -254,14 +254,14 @@ describe("manual control routes", () => {
           res.end(JSON.stringify(body));
         };
         req.resume();
-        if (req.method === "GET" && req.url === "/copy/ships/MINING-1") {
-          json(200, {
+        if (isCopyShipRead(req.method, req.url, "MINING-1")) {
+          json(200, copyShipBody(req.url, {
             symbol: "MINING-1",
             nav: { systemSymbol: "X1", waypointSymbol: "X1-DEST", status: "DOCKED", route: { arrival: new Date(0).toISOString() } },
             cooldown: { expiration: null },
             fuel: { current: 100, capacity: 100 },
             cargo: { units: 10, capacity: 40, inventory: [{ symbol: "IRON_ORE", units: 10 }] },
-          });
+          }));
         } else if (req.method === "POST" && req.url === "/contracts/C-1/deliver") {
           deliverReached();
           void held.then(() => { json(200, { data: { contract: {} } }); });
@@ -276,7 +276,6 @@ describe("manual control routes", () => {
           agentServiceUrl: url,
           fleetServiceUrl: url,
           navigationServiceUrl: url,
-          miningShipSymbol: "MINING-1",
           schedulerIntervalMs: 100_000,
           replanIntervalMs: 300_000,
         });
@@ -425,7 +424,7 @@ describe("manual control routes", () => {
       await (a.locals.forceFleetTick as () => Promise<void>)();
       expect(await contractRow()).toEqual({ status: "accepted", units_required: 20 });
       expect(await droppedCount(a)).toBe(1);
-      expect(upstream.calls).toHaveLength(0);
+      expect(upstream.calls.map((c) => c.url)).toEqual(["/copy/ships"]); // the tick's fleet read only (meta#198), nothing for the manual ship
     });
 
     it("take waits for a tick held mid-deliver: its units are subtracted once, the row is idle, one drop", async () => {
@@ -441,14 +440,14 @@ describe("manual control routes", () => {
           res.end(JSON.stringify(body));
         };
         req.resume();
-        if (req.method === "GET" && req.url === "/copy/ships/MINING-1") {
-          json(200, {
+        if (isCopyShipRead(req.method, req.url, "MINING-1")) {
+          json(200, copyShipBody(req.url, {
             symbol: "MINING-1",
             nav: { systemSymbol: "X1", waypointSymbol: "X1-DEST", status: "DOCKED", route: { arrival: new Date(0).toISOString() } },
             cooldown: { expiration: null },
             fuel: { current: 100, capacity: 100 },
             cargo: { units: 10, capacity: 40, inventory: [{ symbol: "IRON_ORE", units: 10 }] },
-          });
+          }));
         } else if (req.method === "POST" && req.url === "/contracts/C-1/deliver") {
           deliverReached();
           void held.then(() => { json(200, { data: { contract: {} } }); });
@@ -463,7 +462,6 @@ describe("manual control routes", () => {
           agentServiceUrl: url,
           fleetServiceUrl: url,
           navigationServiceUrl: url,
-          miningShipSymbol: "MINING-1",
           schedulerIntervalMs: 100_000,
           replanIntervalMs: 300_000,
         });

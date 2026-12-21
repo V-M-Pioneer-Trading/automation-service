@@ -9,6 +9,7 @@ import { databaseUrl } from "../testSupport/databaseUrl";
 import { FakeClock } from "../testSupport/fakeClock";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { startStub, type Stub } from "../testSupport/stubServers";
+import { copyShipBody, isCopyShipRead } from "../testSupport/copyShips";
 
 /**
  * meta#193 over HTTP: auth, the omitted routes, the wire shape, and the whole path from a press to an assignment.
@@ -44,10 +45,10 @@ describe("Contracts routes (meta#193)", () => {
       }
       if (req.method === "GET" && path === "/copy/agent") return { status: 200, body: { credits } };
       if (req.method === "GET" && path === "/copy") return { status: 200, body: { lastReconciledAt: null, reconciling: false, startedAt: "2026-01-01T00:00:00Z", latestDifferenceId: 0 } };
-      if (req.method === "GET" && path === `/copy/ships/${SHIP}`) {
+      if (isCopyShipRead(req.method, path, SHIP)) {
         return {
           status: 200,
-          body: { symbol: SHIP, nav: { systemSymbol: "X1", waypointSymbol: "X1-HOME", status: "DOCKED", route: { arrival: "2026-01-01T00:00:00Z" } }, cooldown: { expiration: null }, fuel: { current: 100, capacity: 100 }, cargo: { units: 0, capacity: 10, inventory: [] } },
+          body: copyShipBody(path, { symbol: SHIP, nav: { systemSymbol: "X1", waypointSymbol: "X1-HOME", status: "DOCKED", route: { arrival: "2026-01-01T00:00:00Z" } }, cooldown: { expiration: null }, fuel: { current: 100, capacity: 100 }, cargo: { units: 0, capacity: 10, inventory: [] } }),
         };
       }
       if (req.method === "GET" && path === "/systems") return { status: 200, body: { data: [{ symbol: "X1", charted: true }], total: 1 } }; // meta#198
@@ -83,7 +84,7 @@ describe("Contracts routes (meta#193)", () => {
       pool,
       clock,
       withMining
-        ? { agentServiceUrl: upstream.url, fleetServiceUrl: upstream.url, navigationServiceUrl: upstream.url, miningShipSymbol: SHIP, schedulerIntervalMs: 100_000, replanIntervalMs: 300_000 }
+        ? { agentServiceUrl: upstream.url, fleetServiceUrl: upstream.url, navigationServiceUrl: upstream.url, schedulerIntervalMs: 100_000, replanIntervalMs: 300_000 }
         : undefined
     );
     apps.push(a);
@@ -134,7 +135,7 @@ describe("Contracts routes (meta#193)", () => {
       expect(operator.status).toBe(200);
       const seen = () => upstream.calls.map((c) => `${c.method} ${c.url}`).sort();
       const operatorCalls = seen();
-      expect(operatorCalls).toEqual(["GET /copy/agent", "GET /copy/contracts"]);
+      expect(operatorCalls).toEqual(["GET /copy/agent", "GET /copy/contracts", "GET /copy/ships"]);
 
       for (const header of [undefined, "Bearer test-token-inactive", machineBearer(), bearerWithoutScope()]) {
         upstream.calls.length = 0;
@@ -170,7 +171,7 @@ describe("Contracts routes (meta#193)", () => {
       expect((res.body as { contracts: unknown[] }).contracts).toEqual([
         expect.objectContaining({ contractId: "C-1", status: "declined", payment: 10_000, expectedCost: 10_200, expectedProfit: -200, reason: "below-threshold", acceptable: true }),
       ]);
-      expect(upstream.calls.map((c) => `${c.method} ${c.url}`).sort()).toEqual(["GET /copy/agent", "GET /copy/contracts"]);
+      expect(upstream.calls.map((c) => `${c.method} ${c.url}`).sort()).toEqual(["GET /copy/agent", "GET /copy/contracts", "GET /copy/ships"]);
     });
 
     it("answers 503 while the stored copy does not exist, and never calls the game", async () => {

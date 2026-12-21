@@ -9,6 +9,7 @@ import { bearer } from "../testSupport/authTokens";
 import { createPool, migrate } from "../db";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { databaseUrl } from "../testSupport/databaseUrl";
+import { copyShipBody, isCopyShipRead } from "../testSupport/copyShips";
 
 interface ShadowEvent {
   type: string;
@@ -85,8 +86,8 @@ describe("automation-service shadow mode (meta#21)", () => {
         respondJson(res, 200, { credits });
         return;
       }
-      if (req.url === "/copy/ships/MINING-1" && req.method === "GET") {
-        const reply = () => { respondJson(res, 200, makeShip()); };
+      if (isCopyShipRead(req.method, req.url, "MINING-1")) {
+        const reply = () => { respondJson(res, 200, copyShipBody(req.url, makeShip())); };
         if (shipGate !== null) void shipGate.then(reply);
         else reply();
         return;
@@ -141,7 +142,6 @@ describe("automation-service shadow mode (meta#21)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
-      miningShipSymbol: "MINING-1",
       schedulerIntervalMs: 100_000, // never fires on its own; forceFleetTick drives every tick
       replanIntervalMs: 300_000,
     });

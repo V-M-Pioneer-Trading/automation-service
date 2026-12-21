@@ -43,9 +43,9 @@ describe("pause finishes the step (meta#197)", () => {
     expect(resolved.waitingUntil).toBeNull();
     expect(await rig.pauseStates()).toEqual({ [SHIP]: "waiting" });
 
-    const before = rig.game.calls.length;
+    const before = rig.game.calls.filter((c) => c !== "getShips").length;
     await rig.tick(5);
-    expect(rig.game.calls.length).toBe(before); // not even a getShip
+    expect(rig.game.calls.filter((c) => c !== "getShips").length).toBe(before); // nothing but the tick's fleet read (meta#198)
     expect(rig.game.count("survey")).toBe(0);
   });
 
@@ -163,12 +163,12 @@ describe("pause finishes the step (meta#197)", () => {
       expect([(await pause).status, (await abort).status]).toEqual([200, 200]);
     });
 
-    it("a pause landing while the tick reads the ship starts no new step", async () => {
+    it("a pause landing while the tick reads the fleet starts no new step", async () => {
       await rig.seed(mining({ phase: "SURVEY" })); // no wait recorded: the next step would be a survey
       await rig.arm();
-      const release = rig.game.hold("getShip");
+      const release = rig.game.hold("getShips");
       const tick = rig.tick();
-      await rig.game.entering("getShip");
+      await rig.game.entering("getShips");
       const pause = rig.pause().then((r) => r);
       await rig.untilEvent("paused");
       release();
@@ -208,7 +208,7 @@ describe("pause finishes the step (meta#197)", () => {
     expect(after.pauseState).toBeNull();
   });
 
-  it("T7: the read says finishing exactly when a paused tick reaches getShip, before or after the wait elapses", async () => {
+  it("T7: the read says finishing exactly when a paused tick takes a step, before or after the wait elapses", async () => {
     const rows: [string, () => Promise<void>, "shadow" | "live"][] = [
       ["idle", () => Promise.resolve(), "live"],
       ["future wait", () => rig.seed(mining({ waitingUntil: past(600_000) })), "live"],
@@ -233,34 +233,41 @@ describe("pause finishes the step (meta#197)", () => {
       await rig.pause();
       const states = await rig.pauseStates();
       const state: ShipTaskBody["pauseState"] = states[SHIP] ?? null;
+      // meta#198: no per-ship read is left to count, so "took a step" is "changed the phase or wait of a seeded row" (a
+      // resolved wait is saved; a row the tick creates for a ship with none is not a step).
+      // A manual row is left out: its task is dropped by the live backstop, which is no step.
+      const stepped = async () => new Map((await rig.list()).filter((r) => !r.manual).map((r) => [r.shipSymbol, `${r.phase} ${String(r.waitingUntil)}`]));
+      const seeded = await stepped();
       await rig.tick();
-      const firstTick = rig.game.count("getShip");
+      const firstTickDispatched = rig.game.dispatches().length;
       rig.clock.advance(700_000); // past every seeded wait
       await rig.tick();
-      const reachedGetShip = rig.game.count("getShip") > 0;
-      expect({ name, reachedGetShip }).toEqual({ name, reachedGetShip: state === "finishing" });
-      if (name === "future wait") expect(firstTick).toBe(0); // the wait had not elapsed: no read
+      const after = await stepped();
+      const tookStep = [...seeded].some(([ship, was]) => after.get(ship) !== was);
+      expect({ name, tookStep }).toEqual({ name, tookStep: state === "finishing" });
+      if (name === "future wait") expect(firstTickDispatched).toBe(0); // the wait had not elapsed: no step
     }
   });
 
-  describe("a wait that has not elapsed costs no getShip (meta#312)", () => {
+  describe("a wait that has not elapsed costs no step (meta#312; meta#198: no per-ship read at all)", () => {
     it.each<["armed" | "paused"]>([["armed"], ["paused"]])("%s: ticks before the wait elapses read nothing and leave the row alone", async (mode) => {
       await rig.seed(mining({ waitingUntil: past(600_000) }));
       await rig.arm();
       if (mode === "paused") await rig.pause();
       const before = await rig.one();
       await rig.tick(3);
-      expect(rig.game.calls).toEqual([]);
+      expect(rig.game.calls).toEqual(["getShips", "getShips", "getShips"]); // the fleet read, one per tick, nothing else
       expect(await rig.one()).toEqual(before);
     });
 
-    it.each<["armed" | "paused"]>([["armed"], ["paused"]])("%s: once the wait has elapsed one getShip reads the ship and the wait resolves", async (mode) => {
+    it.each<["armed" | "paused"]>([["armed"], ["paused"]])("%s: once the wait has elapsed the tick's one fleet read serves the step and the wait resolves", async (mode) => {
       await rig.seed(mining({ waitingUntil: past(600_000) }));
       await rig.arm();
       if (mode === "paused") await rig.pause();
       rig.clock.advance(600_000); // exactly the deadline: elapsed, same operator as the FSM
       await rig.tick();
-      expect(rig.game.count("getShip")).toBe(1);
+      expect(rig.game.count("getShips")).toBe(1);
+      expect(rig.game.count("getShip")).toBe(0);
       const resolved = await rig.one();
       expect(resolved.waitingUntil).toBeNull();
       expect(resolved.phase).toBe("SURVEY");

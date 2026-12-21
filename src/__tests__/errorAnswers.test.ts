@@ -31,7 +31,6 @@ describe("controller error answers", () => {
       agentServiceUrl: "http://127.0.0.1:1",
       fleetServiceUrl: "http://127.0.0.1:1",
       navigationServiceUrl: "http://127.0.0.1:1",
-      miningShipSymbol: "MINING-1",
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 300_000,
     });
@@ -70,7 +69,7 @@ describe("controller error answers", () => {
         : { status: 404, body: { error: { message: "no ship" } } }
     );
     try {
-      const a = createTestApp(pool, undefined, { agentServiceUrl: copy.url, fleetServiceUrl: copy.url, navigationServiceUrl: copy.url, miningShipSymbol: "MINING-1", schedulerIntervalMs: 100_000, replanIntervalMs: 300_000 });
+      const a = createTestApp(pool, undefined, { agentServiceUrl: copy.url, fleetServiceUrl: copy.url, navigationServiceUrl: copy.url, schedulerIntervalMs: 100_000, replanIntervalMs: 300_000 });
       return await request(a).post(`${base}/autopilot/ships/${shipSymbol}/pin`).set("Authorization", bearer()).send({ kind: "mining" });
     } finally {
       await copy.close();

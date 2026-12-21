@@ -9,6 +9,7 @@ import { bearer } from "../testSupport/authTokens";
 import { createPool, migrate } from "../db";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { databaseUrl } from "../testSupport/databaseUrl";
+import { copyShipBody, isCopyShipRead } from "../testSupport/copyShips";
 
 interface AutopilotEvent {
   type: string;
@@ -94,8 +95,8 @@ describe("automation-service market scouting loop (meta#12)", () => {
     agent = startStubServer((req, _body, res) => {
       if (req.url === "/copy/agent" && req.method === "GET") {
         respondJson(res, 200, { credits: 100_000 });
-      } else if (req.url === "/copy/ships/MINING-1" && req.method === "GET") {
-        respondJson(res, 200, ship);
+      } else if (isCopyShipRead(req.method, req.url, "MINING-1")) {
+        respondJson(res, 200, copyShipBody(req.url, ship));
       } else if (req.url === "/copy/contracts" && req.method === "GET") {
         respondJson(res, 200, []);
       } else {
@@ -167,7 +168,6 @@ describe("automation-service market scouting loop (meta#12)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
-      miningShipSymbol: "MINING-1",
       schedulerIntervalMs: 100_000, // never fires on its own; forceFleetTick drives every tick
       replanIntervalMs: 300_000,
     });

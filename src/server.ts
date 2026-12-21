@@ -114,7 +114,6 @@ export interface MiningConfig {
   navigationServiceUrl: string;
   agentServiceUrl: string;
   fleetServiceUrl: string;
-  miningShipSymbol: string;
   schedulerIntervalMs: number;
   replanIntervalMs: number;
 }
@@ -246,7 +245,6 @@ export function createApp(options: AppOptions) {
           marketIntel,
           observations,
           pool,
-          shipSymbol: mining.miningShipSymbol,
           intervalMs: mining.schedulerIntervalMs,
           replanIntervalMs: mining.replanIntervalMs,
         })
@@ -312,7 +310,7 @@ export function createApp(options: AppOptions) {
   // The ship and replan routes exist only with a fleet scheduler, metrics
   // context only with metrics, the digest only with anomaly detection; without
   // its collaborator the request falls through to notFound().
-  const decisionDeps = gameClients !== null && mining !== undefined ? { pool, clock, clients: gameClients, knobs, state, tasks, shipSymbol: mining.miningShipSymbol } : null;
+  const decisionDeps = gameClients !== null && mining !== undefined ? { pool, clock, clients: gameClients, knobs, state, tasks } : null;
   app.locals[AUTOPILOT_LOCAL] = {
     state,
     lifecycle,

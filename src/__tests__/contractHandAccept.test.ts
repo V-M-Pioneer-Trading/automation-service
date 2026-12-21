@@ -35,6 +35,7 @@ describe("Contracts read and hand accept (meta#193)", () => {
   let acceptOutcome: "ok" | "unavailable" | "rejected";
   let beforeAccept: (() => void) | null;
   let hold: Promise<void> | null;
+  let fleet: string[];
 
   beforeAll(async () => {
     pool = createPool(databaseUrl());
@@ -54,6 +55,7 @@ describe("Contracts read and hand accept (meta#193)", () => {
     acceptOutcome = "ok";
     beforeAccept = null;
     hold = null;
+    fleet = [SHIP];
   });
 
   const count = (name: string): void => {
@@ -68,6 +70,19 @@ describe("Contracts read and hand accept (meta#193)", () => {
       getAgent: () => {
         count("getAgent");
         return Promise.resolve({ credits });
+      },
+      // meta#198: the Contracts read's fleet is the copy's ship list; one ship here.
+      getShips: () => {
+        count("getShips");
+        return Promise.resolve(
+          fleet.map((symbol) => ({
+            symbol,
+            nav: { systemSymbol: "X1", waypointSymbol: "X1-DEST", status: "DOCKED" as const, route: { arrival: FUTURE } },
+            cooldown: { expiration: null },
+            fuel: { current: 100, capacity: 100 },
+            cargo: { units: 0, capacity: 40, inventory: [] },
+          }))
+        );
       },
       getCopyStatus: () => {
         count("getCopyStatus");
@@ -95,7 +110,6 @@ describe("Contracts read and hand accept (meta#193)", () => {
     knobs: new KnobRepo(pool),
     state,
     tasks: new ShipTaskRepo(pool, clock),
-    shipSymbol: SHIP,
   });
   const press = (id = "C-1") => acceptByHand(deps(), id, ACTOR);
   const list = (state?: AutopilotState) => listContractDecisions(deps(state));
@@ -169,7 +183,7 @@ describe("Contracts read and hand accept (meta#193)", () => {
           waiting: null,
         },
       ]);
-      expect(counts).toEqual({ getContracts: 1, getAgent: 1 });
+      expect(counts).toEqual({ getContracts: 1, getAgent: 1, getShips: 1 });
     });
 
     it("leaves out an expired offer, one the copy no longer has and one the copy shows accepted", async () => {
@@ -234,6 +248,23 @@ describe("Contracts read and hand accept (meta#193)", () => {
         await tasks.setPin(SHIP, "mining");
         expect(await waiting(live())).toBe("pinned-away");
         await tasks.setPin(SHIP, "contract");
+        expect(await waiting(live())).toBeNull();
+      });
+      it("manual and pinned away speak for the whole copy fleet (meta#198): one other ship free to fly it is no wait", async () => {
+        const tasks = new ShipTaskRepo(pool, clock);
+        fleet = [SHIP, "OTHER-2"];
+        await tasks.takeManualControl(SHIP);
+        expect(await waiting(live())).toBeNull(); // OTHER-2 is out of manual control
+        await tasks.getOrCreate("OTHER-2");
+        await tasks.setPin("OTHER-2", "scout");
+        expect(await waiting(live())).toBe("pinned-away"); // every ship out of manual control is pinned away
+        await tasks.takeManualControl("OTHER-2");
+        expect(await waiting(live())).toBe("manual"); // no ship of the copy is out of manual control
+        fleet = [SHIP, "OTHER-2", "NEW-3"]; // a ship new in the copy, no row yet: it may fly it
+        expect(await waiting(live())).toBeNull();
+      });
+      it("a copy with no ships is neither manual nor pinned away (meta#198 T4)", async () => {
+        fleet = [];
         expect(await waiting(live())).toBeNull();
       });
       it("reserve floor, by the planner's own rule", async () => {

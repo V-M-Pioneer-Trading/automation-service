@@ -75,6 +75,14 @@ describe("replayDecision", () => {
     expect(committed.replayedCandidates.find((c) => c.waypoint === "X1-NEAR")?.excluded).toBe("reserve-floor");
   });
 
+  it("judges a fuel-free ship's floor on the fuel cost the planner recorded, not one re-derived from the distance (meta#198)", () => {
+    // A probe flies without fuel: the planner recorded estimatedFuelCost 0, so a floor at the whole balance still
+    // lets the near field through, as it did live. Re-deriving 10 * 2 * 5 = 100 would exclude it.
+    const fuelFree = { ...decision, candidates: decision.candidates.map((c) => (c.reachable ? { ...c, estimatedFuelCost: 0 } : c)) };
+    expect(replayDecision(fuelFree, { "credit.reserveFloor": 100_000 }).replayedChoice).toBe("X1-NEAR");
+    expect(replayDecision(decision, { "credit.reserveFloor": 100_000 }).replayedChoice).toBeNull(); // no recorded cost: the distance, as before
+  });
+
   it("excludes what the planner would have called unviable, not just what the floor rules out", () => {
     // `mine.taskWeight = 0` is an off switch in the planner: a zero score loses
     // to idling and the decision is logged as `planner_no_viable_target`.

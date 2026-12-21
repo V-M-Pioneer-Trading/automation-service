@@ -92,9 +92,9 @@ describe("scheduler guards for a many-ship fleet (meta#198)", () => {
 
   const recordingClients = (): GameClients =>
     fakeGameClients({
-      getShip: () => {
-        calls.push("getShip");
-        return Promise.resolve(structuredClone(ship));
+      getShips: () => {
+        calls.push("getShips");
+        return Promise.resolve([structuredClone(ship)]);
       },
       getKnownSystems: () => {
         calls.push("getKnownSystems");
@@ -157,7 +157,6 @@ describe("scheduler guards for a many-ship fleet (meta#198)", () => {
       marketIntel,
       observations,
       pool,
-      shipSymbol: ship.symbol,
       intervalMs: 100_000,
       replanIntervalMs,
     });

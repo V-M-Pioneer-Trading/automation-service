@@ -10,6 +10,7 @@ import { bearer } from "../testSupport/authTokens";
 import { createPool, migrate } from "../db";
 import { makeFlakyPool } from "../testSupport/flakyPool";
 import { resetDatabase } from "../testSupport/resetDatabase";
+import { copyShipBody, isCopyShipRead } from "../testSupport/copyShips";
 
 function makeShip(overrides: Record<string, unknown> = {}) {
   return {
@@ -115,11 +116,11 @@ describe("automation-service contract loop (meta#11)", () => {
       const parsed = (body.length > 0 ? JSON.parse(body) : undefined) as StubBody;
       if (req.url === "/copy/agent" && req.method === "GET") {
         respondJson(res, 200, { credits: 100_000 });
-      } else if (req.url === "/copy/ships/MINING-1" && req.method === "GET") {
+      } else if (isCopyShipRead(req.method, req.url, "MINING-1")) {
         if (ship.nav.status === "IN_TRANSIT" && clock.now() >= new Date(ship.nav.route.arrival)) {
           ship.nav.status = "IN_ORBIT";
         }
-        respondJson(res, 200, ship);
+        respondJson(res, 200, copyShipBody(req.url, ship));
       } else if (req.url === "/copy/contracts" && req.method === "GET") {
         respondJson(res, 200, contracts);
       } else if (req.url?.match(/^\/contracts\/[\w-]+\/accept$/) && req.method === "POST") {
@@ -227,7 +228,6 @@ describe("automation-service contract loop (meta#11)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
-      miningShipSymbol: "MINING-1",
       schedulerIntervalMs: 100_000, // never fires on its own; forceFleetTick drives every tick
       replanIntervalMs: 300_000,
     });
@@ -458,7 +458,6 @@ describe("automation-service contract loop (meta#11)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
-      miningShipSymbol: "MINING-1",
       schedulerIntervalMs: 100_000, // never fires on its own; forceFleetTick drives every tick
       replanIntervalMs: 300_000,
     });
@@ -517,7 +516,6 @@ describe("automation-service contract loop (meta#11)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
-      miningShipSymbol: "MINING-1",
       schedulerIntervalMs: 100_000, // never fires on its own; forceFleetTick drives every tick
       replanIntervalMs: 300_000,
     });
@@ -558,7 +556,6 @@ describe("automation-service contract loop (meta#11)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
-      miningShipSymbol: "MINING-1",
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 300_000,
     });
@@ -945,4 +942,4 @@ describe("automation-service contract loop (meta#11)", () => {
 });
 
 /** What one idle tick with nothing new to discover requests, pinned on main before meta#279: the refresh adds none. */
-const EXPECTED_IDLE_TICK_REQUESTS = ["agent GET /copy/agent", "agent GET /copy/contracts", "agent GET /copy/ships/MINING-1", "nav GET /systems", "nav GET /systems/X1-TEST/waypoints"]; // meta#198: the store-only known-systems read
+const EXPECTED_IDLE_TICK_REQUESTS = ["agent GET /copy/agent", "agent GET /copy/contracts", "agent GET /copy/ships", "nav GET /systems", "nav GET /systems/X1-TEST/waypoints"]; // meta#198: the store-only known-systems read
