@@ -516,29 +516,6 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
       expect(actionsOf("B-2")).toEqual([]);
     });
 
-    it("T1: idle ship A's planner throws during a replan: ship B is still assigned, the event names A, the replan is logged", async () => {
-      const original = Object.getOwnPropertyDescriptor(Planner.prototype, "assignTarget")?.value as Planner["assignTarget"]; // the real method, called on the spied instance
-      const assign = jest.spyOn(Planner.prototype, "assignTarget").mockImplementation(function (this: Planner, input) {
-        if (input.ship.symbol === "A-1") return Promise.reject(new Error("boom"));
-        return original.call(this, input);
-      });
-      try {
-        put(miner("A-1"), miner("B-2"));
-        await tasks.getOrCreate("A-1");
-        await tasks.getOrCreate("B-2");
-        state.arm("live");
-        const s = build();
-        s.requestReplan("test");
-        await s.forceTick();
-        expect((await decisionsFor("B-2")).length).toBe(1);
-        expect(await decisionsFor("A-1")).toEqual([]);
-        expect((await eventsOf("mining_tick_error")).map((e) => e.detail.shipSymbol)).toEqual(["A-1"]);
-        expect(await eventsOf("replan_executed")).toHaveLength(1);
-      } finally {
-        assign.mockRestore();
-      }
-    });
-
     it("ship A's step throws: ship B still advances, and the event names A", async () => {
       failing.set("orbit A-1", () => new Error("boom"));
       state.arm("live");
@@ -548,6 +525,29 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
       const errors = await eventsOf("mining_tick_error");
       expect(errors.map((e) => e.detail.shipSymbol)).toEqual(["A-1"]);
     });
+  });
+
+  it("T1: idle ship A's planner throws during a replan: ship B is still assigned, the event names A, the replan is logged", async () => {
+    const original = Object.getOwnPropertyDescriptor(Planner.prototype, "assignTarget")?.value as Planner["assignTarget"]; // the real method, called on the spied instance
+    const assign = jest.spyOn(Planner.prototype, "assignTarget").mockImplementation(function (this: Planner, input) {
+      if (input.ship.symbol === "A-1") return Promise.reject(new Error("boom"));
+      return original.call(this, input);
+    });
+    try {
+      put(miner("A-1"), miner("B-2"));
+      await tasks.getOrCreate("A-1");
+      await tasks.getOrCreate("B-2");
+      state.arm("live");
+      const s = build();
+      s.requestReplan("test");
+      await s.forceTick();
+      expect((await decisionsFor("B-2")).length).toBe(1);
+      expect(await decisionsFor("A-1")).toEqual([]);
+      expect((await eventsOf("mining_tick_error")).map((e) => e.detail.shipSymbol)).toEqual(["A-1"]);
+      expect(await eventsOf("replan_executed")).toHaveLength(1);
+    } finally {
+      assign.mockRestore();
+    }
   });
 
   it("N ships failing denied each trip repeated_denied at the threshold, each under its own symbol", async () => {
