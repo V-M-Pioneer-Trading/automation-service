@@ -4,9 +4,9 @@ import type { GameClients } from "./gameClients";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import type { EvaluationCurrent, EvaluationOption, Planner } from "./planner";
 import { contextOf } from "./planner";
-import { cannotDo } from "./shipCapability";
+import { unableOf } from "./shipCapability";
 import type { ShipTask, ShipTaskRepo, TaskKind } from "./shipTaskRepo";
-import type { ShipSnapshot } from "./gameClients";
+import type { UnableKind } from "./shipCapability";
 
 /**
  * Evaluate (meta#192): for the ships an operator names, what each kind of work
@@ -27,20 +27,6 @@ import type { ShipSnapshot } from "./gameClients";
 export const MAX_EVALUATED_SHIPS = 100;
 
 export type EvaluationStatus = "evaluated" | "manual" | "unknown-ship" | "system-not-charted";
-
-/** A kind of work the stored ship cannot do (meta#320), and why, in the words the pin refusal uses. */
-export interface UnableKind {
-  kind: TaskKind;
-  reason: string;
-}
-
-const KINDS: TaskKind[] = ["mining", "contract", "scout"];
-
-const unableOf = (ship: ShipSnapshot): UnableKind[] =>
-  KINDS.flatMap((kind) => {
-    const reason = cannotDo(ship, kind);
-    return reason === null ? [] : [{ kind, reason }];
-  });
 
 export interface ShipEvaluation {
   shipSymbol: string;

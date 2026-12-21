@@ -1,6 +1,14 @@
 import type { ShipSnapshot } from "./gameClients";
 import type { TaskKind } from "./shipTaskRepo";
 
+/** A kind of work the stored ship cannot do (meta#320), and why, in the words the pin refusal uses. */
+export interface UnableKind {
+  kind: TaskKind;
+  reason: string;
+}
+
+const KINDS: TaskKind[] = ["mining", "contract", "scout"];
+
 /**
  * Whether a stored ship can do a kind of work (meta#320). Pure: it reads the ship copy it is given, never the game.
  * Only positive evidence refuses: a ship whose `mounts` are absent or null is unknown and counts as capable, `[]`
@@ -26,3 +34,9 @@ export function cannotDo(ship: ShipSnapshot, kind: TaskKind): string | null {
       return null;
   }
 }
+
+export const unableOf = (ship: ShipSnapshot): UnableKind[] =>
+  KINDS.flatMap((kind) => {
+    const reason = cannotDo(ship, kind);
+    return reason === null ? [] : [{ kind, reason }];
+  });

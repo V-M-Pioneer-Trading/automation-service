@@ -808,6 +808,172 @@
               }
             ],
             "nullable": true
+          },
+          "unable": {
+            "items": {
+              "$ref": "#/components/schemas/UnableKind"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "shipSymbol",
+          "taskKind",
+          "phase",
+          "waitingUntil",
+          "survey",
+          "tradeSymbol",
+          "marketWaypoint",
+          "asteroidWaypoint",
+          "failureCount",
+          "unrelatedFailureCount",
+          "contractId",
+          "destinationWaypoint",
+          "unitsDelivered",
+          "cycleStartedAt",
+          "cycleRevenue",
+          "cycleTravelDistance",
+          "cycleUnitsExtracted",
+          "updatedAt",
+          "manual",
+          "pinnedKind",
+          "unable"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ShipTasksAnswer": {
+        "properties": {
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/ShipTask"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tasks"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ShipTaskAnswer": {
+        "properties": {
+          "task": {
+            "$ref": "#/components/schemas/ShipTask"
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ShipTaskChange": {
+        "properties": {
+          "shipSymbol": {
+            "type": "string"
+          },
+          "taskKind": {
+            "$ref": "#/components/schemas/TaskKind"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/TaskPhase"
+          },
+          "waitingUntil": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "survey": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SurveyData"
+              }
+            ],
+            "nullable": true
+          },
+          "tradeSymbol": {
+            "type": "string",
+            "nullable": true,
+            "description": "Mining: the extracted good. Contract: the deliverable good."
+          },
+          "marketWaypoint": {
+            "type": "string",
+            "nullable": true,
+            "description": "Mining: the sell market. Contract: the procurement market."
+          },
+          "asteroidWaypoint": {
+            "type": "string",
+            "nullable": true,
+            "description": "Where the planner sent the ship: an asteroid field to mine, or a market to\nscout. Null whenever the ship needs a fresh assignment — a brand new task,\nor the moment its last one completed. See `isIdle`."
+          },
+          "failureCount": {
+            "type": "number",
+            "format": "double",
+            "description": "Consecutive failures that are evidence about the current target — the game\nrefusing the action, a request it would not accept, our own code throwing.\nResets on any successful tick."
+          },
+          "unrelatedFailureCount": {
+            "type": "number",
+            "format": "double",
+            "description": "Consecutive failures that are evidence about the fleet's plumbing instead:\nan unreachable upstream, a rejected credential. Kept apart from\n`failureCount` because it is spent against a budget a hundred times longer\n(see `UNRELATED_FAILURE_RETRY_MULTIPLIER`), and one number cannot be spent\nagainst two budgets. Resets on any successful tick."
+          },
+          "contractId": {
+            "type": "string",
+            "nullable": true,
+            "description": "Contract loop: the contract this task is working, and its delivery destination/progress."
+          },
+          "destinationWaypoint": {
+            "type": "string",
+            "nullable": true
+          },
+          "unitsDelivered": {
+            "type": "number",
+            "format": "double"
+          },
+          "cycleStartedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "Running tallies for the cycle in progress. A cycle spans many ticks and can\nsurvive a restart, so what it earned and how long it took can only be known\nby accumulating here and reading it back when the cycle completes — at\nwhich point it becomes one row in `mining_observation` and the planner\nlearns something. See observations.ts."
+          },
+          "cycleRevenue": {
+            "type": "number",
+            "format": "double"
+          },
+          "cycleTravelDistance": {
+            "type": "number",
+            "format": "double"
+          },
+          "cycleUnitsExtracted": {
+            "type": "number",
+            "format": "double"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Last time this task's row changed — drives the ship-idle anomaly check."
+          },
+          "manual": {
+            "type": "boolean",
+            "description": "The operator has taken manual control of this ship (meta#191). Written\nonly by `takeManualControl`/`returnToAutopilot`: `save()` and\n`recordFailure()` never list the column, so no tick can clear it."
+          },
+          "pinnedKind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TaskKind"
+              }
+            ],
+            "nullable": true,
+            "description": "The operator pinned this ship to one kind of work (meta#192): the planner\nassigns it that kind or nothing. Written only by the pin/unpin routes\n(`setPin`): `save()` and `recordFailure()` never list the column, and\n`idleTask` spreads the row, so it survives every assignment and completion."
+          },
+          "pauseState": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PauseState"
+              }
+            ],
+            "nullable": true
           }
         },
         "required": [
@@ -835,25 +1001,10 @@
         "type": "object",
         "additionalProperties": true
       },
-      "ShipTasksAnswer": {
-        "properties": {
-          "tasks": {
-            "items": {
-              "$ref": "#/components/schemas/ShipTask"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "tasks"
-        ],
-        "type": "object",
-        "additionalProperties": true
-      },
-      "ShipTaskAnswer": {
+      "ShipTaskChangeAnswer": {
         "properties": {
           "task": {
-            "$ref": "#/components/schemas/ShipTask"
+            "$ref": "#/components/schemas/ShipTaskChange"
           }
         },
         "required": [
@@ -1605,7 +1756,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ShipTaskAnswer"
+                  "$ref": "#/components/schemas/ShipTaskChangeAnswer"
                 }
               }
             }
@@ -1664,7 +1815,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ShipTaskAnswer"
+                  "$ref": "#/components/schemas/ShipTaskChangeAnswer"
                 }
               }
             }
@@ -1733,7 +1884,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ShipTaskAnswer"
+                  "$ref": "#/components/schemas/ShipTaskChangeAnswer"
                 }
               }
             }
@@ -2038,7 +2189,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ShipTaskAnswer"
+                  "$ref": "#/components/schemas/ShipTaskChangeAnswer"
                 }
               }
             }

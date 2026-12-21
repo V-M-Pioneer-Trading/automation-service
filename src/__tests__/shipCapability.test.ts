@@ -1,5 +1,5 @@
 import type { ShipSnapshot } from "../gameClients";
-import { cannotDo } from "../shipCapability";
+import { cannotDo, unableOf } from "../shipCapability";
 
 // meta#320: the rule, alone. The routes' answers are pinned in pinCapability.test.ts and evaluation.test.ts.
 const ship = (extra: Partial<ShipSnapshot> = {}): ShipSnapshot => ({
@@ -32,5 +32,18 @@ describe("cannotDo", () => {
   });
   it("scout: never refused", () => {
     expect(cannotDo(ship({ mounts: [], cargo: { units: 0, capacity: 0, inventory: [] } }), "scout")).toBeNull();
+  });
+});
+
+describe("unableOf", () => {
+  it("lists every kind the ship cannot do, in kind order, with the pin refusal's phrase", () => {
+    expect(unableOf(ship({ mounts: [], cargo: { units: 0, capacity: 0, inventory: [] } }))).toEqual([
+      { kind: "mining", reason: "cannot mine: no mining mount" },
+      { kind: "contract", reason: "cannot do contracts: no cargo hold" },
+    ]);
+  });
+  it("is empty for a ship that can do all", () => {
+    expect(unableOf(ship(mounts("MOUNT_MINING_LASER_I", "MOUNT_SURVEYOR_I")))).toEqual([]);
+    expect(unableOf(ship())).toEqual([]);
   });
 });

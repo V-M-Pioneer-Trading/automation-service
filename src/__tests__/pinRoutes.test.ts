@@ -198,7 +198,7 @@ describe("pin and unpin routes", () => {
     expect(await storedPin("MINING-1")).toBeUndefined();
   });
 
-  it("makes one stored-copy read per pin that gets past validation, and no other call, whatever it does", async () => {
+  it("makes one stored-copy read per pin that gets past validation, one per task list read, and no other call, whatever it does", async () => {
     const a = app();
     await pin(a, "MINING-1", { kind: "mining" });
     await pin(a, "MINING-1", { kind: "scout" });
@@ -208,7 +208,7 @@ describe("pin and unpin routes", () => {
     await request(a).get(`${base}/ships`);
     await pin(a, "MINING-1", { kind: "trade" });
     await pin(a, "bad_symbol", { kind: "mining" });
-    expect(upstream.calls.map((c) => `${c.method} ${c.url}`)).toEqual(["GET /copy/ships/MINING-1", "GET /copy/ships/MINING-1", "GET /copy/ships/OTHER-7"]);
+    expect(upstream.calls.map((c) => `${c.method} ${c.url}`)).toEqual(["GET /copy/ships/MINING-1", "GET /copy/ships/MINING-1", "GET /copy/ships/OTHER-7", "GET /copy/ships"]);
   });
 
   it("writes only fixed fields into the event detail, never the caller's text", async () => {

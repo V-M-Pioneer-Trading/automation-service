@@ -385,8 +385,8 @@ describe("manual control routes", () => {
       expect(all.tasks).toEqual([expect.objectContaining({ shipSymbol: "MINING-1", manual: true, contractId: null, unitsDelivered: 0 })]);
       expect(await contractRow()).toEqual({ status: "accepted", units_required: 20 });
       expect(await droppedCount(a)).toBe(1);
-      // The drop is database-only: no upstream call.
-      expect(upstream.calls).toHaveLength(0);
+      // The take and its drop are database-only; the only calls are the two task reads' stored-copy reads for `unable` (meta#355), which fail open here.
+      expect(upstream.calls.map((c) => c.url)).toEqual(["/copy/ships/MINING-1", "/copy/ships"]);
     });
 
     it("a second take is a no-op: no second drop, no second taken event, units owed unchanged", async () => {

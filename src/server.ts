@@ -319,7 +319,8 @@ export function createApp(options: AppOptions) {
     pool,
     clock,
     scheduler,
-    readShip: gameClients !== null ? (shipSymbol: string) => gameClients.getShip(shipSymbol) : null,
+    readShip: gameClients !== null ? (shipSymbol: string, timeoutMs?: number) => gameClients.getShip(shipSymbol, timeoutMs) : null,
+    readShips: gameClients !== null ? (timeoutMs?: number) => gameClients.getShips(timeoutMs) : null,
     contractDecisions:
       decisionDeps !== null
         ? { list: () => listContractDecisions(decisionDeps), accept: (id: string, actor: string | null) => acceptByHand(decisionDeps, id, actor) }
