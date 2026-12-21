@@ -7,6 +7,14 @@ decisions were later reversed.
 
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+## Metrics rollups take an advisory lock (meta#127)
+
+Two replicas would each read the same `latestWindowEnd()` and write the same rollup window, double-counting it. `MetricsScheduler` now takes the `DispatchLock` under a second fixed key, `metrics:rollup`, at the start of each tick; a replica that cannot take it reads and writes nothing and logs one `console.warn` per standby spell (no event type).
+
+- **The cached window start lives only while the lock is held without a break:** cleared on a skipped tick and in `stop()`, so a takeover resumes from the last persisted `window_end` and never overlaps.
+- **`stop()` drains the loop, then releases the lock**, the same order as `FleetScheduler.stop()`.
+- **No knob, no route or schema change.** `DispatchLock` and the dispatch loop are untouched. One more pooled connection is held for the process lifetime while the lock is held.
+
 ## The autopilot takes a ship after sustained denied (meta#137)
 
 A ship whose own action kept failing with the game's `403` (`denied`: a stale `MINING_SHIP_SYMBOL`, a universe reset) looped every tick with only a `repeated_denied` anomaly. In live mode the fifth identical denial of a ship's own step now also takes it: same flag, task drop and skip as the operator's take (`ship_manual_control_taken`, actor `system:autopilot`, reason `repeated_denied`), and the operator hands it back with the existing route.
