@@ -116,6 +116,11 @@ for callers who look there first.
   *before* releasing, or a standby would start dispatching alongside an
   in-flight tick. The lock holds a pooled connection for as long as it is
   held, so a `pool.end()` without a preceding `stop()` will wait forever.
+  The metrics rollup loop takes the same lock class under its own key
+  (`metrics:rollup`, meta#127) on the same terms: the lock comes before any
+  read, a standby writes nothing and logs one `console.warn` per spell, and
+  `stop()` drains, then releases. Its cached window start lives only while it
+  holds the lock.
 - **Discovery refreshes owed units from the list it already read** (meta#279):
   `refreshFromGame` lowers an `accepted` row to the game's remaining units (never
   raises it, never touches `assigned` rows) and marks a hand-fulfilled one `fulfilled`. It also promotes a `declined` row the copy shows accepted to `accepted` (`fulfilled` if fulfilled), `operator_accepted` true, and returns those ids so discovery logs one `contract_reconciled` each, with no game call (meta#193): the heal of a crash after the game accepted, an accept by the old Accept button (agent-service direct) and a standby replica. **Known limits:** it runs only when discovery runs (skipped for a ship pinned away from contracts, manual, or not live); its `UPDATE` waits on a press's row lock (up to 35 s), so a tick that runs discovery then waits behind a slow press; the promotion and its `contract_reconciled` event are two statements (a crash between loses the event).
@@ -420,7 +425,7 @@ for callers who look there first.
   before `listen`, and exits 1 if it failed (the orchestrator retries).
 - **Shutdown is not an abort.** `shutdownStepsFor` runs: close the lifecycle
   (later changes answer 503; accepted ones finish persisting) → stop all four
-  schedulers (each drains its tick; the fleet loop releases its dispatch lock)
+  schedulers (each drains its tick; the fleet and metrics loops release their locks)
   → `server.close()` → `pool.end()`. The lifecycle closes first so nothing can
   `start()` a loop after it has been stopped, and the pool closes last because
   `DispatchLock` holds a pooled connection (see above). A step that throws
