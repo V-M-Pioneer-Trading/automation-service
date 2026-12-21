@@ -7,6 +7,13 @@ decisions were later reversed.
 
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+## The ship-task reads say what a ship cannot do (meta#355)
+
+`GET /autopilot/ships` and `GET /autopilot/ships/{s}` answer a required `unable: [{kind, reason}]` per task, the rule and phrases Evaluate shows (meta#320), so the dashboard can say "Pinned to mining, cannot mine: no mining mount" on the Fleet row and the ship's pin mark.
+
+- **Stored copy only.** The list read reads its rows, then one `GET /copy/ships` (none for an empty list, never one read per ship); the single read one `GET /copy/ships/{s}` after its row. No game call. `unableOf` and `UnableKind` moved verbatim from `evaluation.ts` to `shipCapability.ts`.
+- **Fails open.** Any failed copy read, a ship missing from the copy or a malformed one gives `unable: []`; the read still answers 200 (a visitor's read must not turn 503 for this field). Fixed 2 s cap on these reads, no log line per failure.
+- **The writes stay read-free.** Take, back, pin and unpin answer the new `ShipTaskChange` (the old shape, no `unable`) rather than paying a copy read on the manual and pin paths no consumer reads; the read type keeps the name `ShipTask`. The openapi diff is therefore not add-only: the four write operations changed their 200 schema.
 ## The autopilot drives every ship of the stored copy (meta#198)
 
 The fleet scheduler drove one configured ship (`MINING_SHIP_SYMBOL`). Each tick now reads agent-service's stored ship list once (`getShips`, no game call) and walks every ship in it, ordered by symbol, one action per ship, each step on that list's snapshot (no per-ship `getShip`). A ship new in the copy is driven from the next tick, no restart.
