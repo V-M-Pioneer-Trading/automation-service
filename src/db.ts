@@ -262,6 +262,15 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
     )
   `);
 
+  // The game reset date the universe-reset watcher last saw (universeReset.ts,
+  // meta#352): one row, no default, so "nothing stored" is a missing row.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS universe_reset (
+      id SMALLINT PRIMARY KEY CHECK (id = 1),
+      reset_date TIMESTAMPTZ NOT NULL
+    )
+  `);
+
   // Returned rather than logged here: db.ts has no event log and the caller
   // does. See `KnobClamp` for why a silent clamp is worth an audit entry.
   return knobClamps;

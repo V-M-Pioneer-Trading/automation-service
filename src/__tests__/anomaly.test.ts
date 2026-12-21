@@ -227,6 +227,7 @@ describe("automation-service anomaly detection (meta#15)", () => {
       ["dispatch_standby", { shipSymbol: "MINING-1" }],
       ["knob_changed", { name: "mine.taskWeight", from: 1, to: 0, actor: "user_test" }],
       ["knob_clamped", { name: "mine.taskWeight", requested: 5, clampedTo: 1 }],
+      ["universe_reset_dropped", { from: null, to: "2026-01-01T00:00:00.000Z", deleted: { market_intel: 1 } }],
     ] as const;
     for (const [type, detail] of written) {
       await pool.query(`INSERT INTO event_log (occurred_at, type, detail) VALUES ($1, $2, $3)`, [

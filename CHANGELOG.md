@@ -7,6 +7,14 @@ decisions were later reversed.
 
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+## A game reset empties the stored market and observation data (meta#352)
+
+After a reset, `market_intel`, `mining_observation` and `travel_observation` described a universe that was gone, so prices and markets were wrong until they aged out. `UniverseResetWatcher` (`src/universeReset.ts`) polls auth-service's public `GET /auth/v1/status` (derived from `AUTH_INTROSPECTION_URL`) at start and every 60 s and, on a later `resetDate` than the stored one, deletes the three tables, stores the date (new `universe_reset` table) and appends `universe_reset_dropped`, in one transaction. Same signal and rules as navigation-service#58.
+
+- **Zero added game requests.** One request to our own auth-service, no credential. The tables refill by the normal path.
+- **First run** stores the date and drops only if a row is older than it (product's ruling, meta#352), so a restart neither repeats a drop nor misses one.
+- **Not done here:** agent-service's copy (its reconcile replaces it, but nothing triggers one on a reset, and every changed row becomes a copy difference), `ship_task` and the other tables; see the ticket.
+
 ## The ship-task reads say what a ship cannot do (meta#355)
 
 `GET /autopilot/ships` and `GET /autopilot/ships/{s}` answer a required `unable: [{kind, reason}]` per task, the rule and phrases Evaluate shows (meta#320), so the dashboard can say "Pinned to mining, cannot mine: no mining mount" on the Fleet row and the ship's pin mark.

@@ -36,6 +36,7 @@ import { MarketIntelRepo } from "./marketIntelRepo";
 import { MetricsRepo } from "./metrics";
 import { MetricsScheduler } from "./metricsScheduler";
 import { RetentionScheduler } from "./retentionScheduler";
+import { UniverseResetWatcher } from "./universeReset";
 import { ObservationRepo } from "./observations";
 import { Planner } from "./planner";
 import { RegisterRoutes } from "./generated/routes";
@@ -149,6 +150,11 @@ export interface AppOptions {
    * builds game clients would otherwise leave a live loop behind it. `forceTick` works without it.
    */
   copyReconcile?: boolean;
+  /**
+   * Starts the universe-reset watcher (universeReset.ts, meta#352) against auth-service's status URL.
+   * Only the real server asks, like `copyReconcile`: it polls once at start and every minute after.
+   */
+  universeReset?: { statusUrl: string };
   corsAllowedOrigin?: string;
   /**
    * What gameClients presents as `Authorization` on every outbound call to
@@ -174,6 +180,7 @@ export function createApp(options: AppOptions) {
     retention,
     anomaly,
     copyReconcile = false,
+    universeReset,
     corsAllowedOrigin = "http://localhost:3000",
     authTokenSource,
     policy = routePolicy,
@@ -269,6 +276,12 @@ export function createApp(options: AppOptions) {
   // only the game clients, not an armed autopilot.
   const copyReconciler = gameClients !== null ? new CopyReconciler({ clients: gameClients, knobs, events, clock }) : null;
   if (copyReconcile) copyReconciler?.start();
+
+  // Empties the market and observation stores when the game resets (meta#352).
+  // Needs no game client and no armed autopilot; the first poll runs at once.
+  const universeResetWatcher =
+    universeReset !== undefined ? new UniverseResetWatcher({ pool, clock, statusUrl: universeReset.statusUrl }) : null;
+  universeResetWatcher?.start();
 
   const anomalyScheduler =
     anomaly !== undefined
@@ -422,7 +435,7 @@ export function createApp(options: AppOptions) {
   // Deliberately does NOT stop the fleet scheduler — that IS tied to
   // arm/abort, so a test that configures mining should POST /autopilot/abort.
   app.locals.stopBackgroundSchedulers = async () => {
-    await Promise.all([metricsScheduler?.stop(), anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop()]);
+    await Promise.all([metricsScheduler?.stop(), anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop(), universeResetWatcher?.stop()]);
   };
 
   // Test-only escape hatches from the real intervals — a test forces exactly
@@ -465,12 +478,43 @@ export function createApp(options: AppOptions) {
     // The scrub's stop() returns at once rather than waiting out a batch, so
     // it never spends the shutdown deadline.
     stopSchedulers: async () => {
-      await Promise.all([scheduler?.stop(), metricsScheduler?.stop(), anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop(), legacyScrub.stop()]);
+      await Promise.all([scheduler?.stop(), metricsScheduler?.stop(), anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop(), universeResetWatcher?.stop(), legacyScrub.stop()]);
     },
   });
 
   return app;
 }
+
+/**
+ * The options the real server hands `createApp`, as a pure function of its config: the one place
+ * that decides which background work production runs, so a test can prove the universe-reset
+ * watcher and the copy reconcile are wired (a test app builds neither).
+ */
+export const productionAppOptions = (
+  config: ServiceConfig,
+  deps: { pool: Pool; authTokenSource: M2MTokenSource }
+): AppOptions => ({
+  pool: deps.pool,
+  auth: createExpressAuth(config.introspection),
+  mining: config,
+  metrics: { rollupIntervalMs: config.metricsRollupIntervalMs },
+  retention: { intervalMs: config.retentionIntervalMs },
+  // Always on, like the metrics rollups above it. Detection used to be
+  // gated on ANOMALY_WEBHOOK_URL being set, which meant a deployment
+  // with no webhook consumer ran no checks and served no digest — the
+  // state production was actually in. The URL now only decides whether
+  // anomalies are *also* posted somewhere.
+  anomaly: {
+    webhookUrl: config.anomalyWebhookUrl,
+    webhookFormat: config.anomalyWebhookFormat,
+    telegramChatId: config.anomalyTelegramChatId,
+    intervalMs: config.anomalyIntervalMs,
+  },
+  copyReconcile: true,
+  universeReset: { statusUrl: config.universeResetStatusUrl },
+  corsAllowedOrigin: config.corsAllowedOrigin,
+  authTokenSource: deps.authTokenSource,
+});
 
 if (require.main === module) {
   Promise.resolve()
@@ -492,27 +536,7 @@ if (require.main === module) {
           );
           process.exit(1);
         }
-        const app = createApp({
-          pool,
-          auth: createExpressAuth(config.introspection),
-          mining: config,
-          metrics: { rollupIntervalMs: config.metricsRollupIntervalMs },
-          retention: { intervalMs: config.retentionIntervalMs },
-          // Always on, like the metrics rollups above it. Detection used to be
-          // gated on ANOMALY_WEBHOOK_URL being set, which meant a deployment
-          // with no webhook consumer ran no checks and served no digest — the
-          // state production was actually in. The URL now only decides whether
-          // anomalies are *also* posted somewhere.
-          anomaly: {
-            webhookUrl: config.anomalyWebhookUrl,
-            webhookFormat: config.anomalyWebhookFormat,
-            telegramChatId: config.anomalyTelegramChatId,
-            intervalMs: config.anomalyIntervalMs,
-          },
-          copyReconcile: true,
-          corsAllowedOrigin: config.corsAllowedOrigin,
-          authTokenSource,
-        });
+        const app = createApp(productionAppOptions(config, { pool, authTokenSource }));
         // Before listening, so the first request already sees the restored
         // state; a restore that fails exits 1 below and the orchestrator
         // retries, rather than serving a disarmed autopilot that should not be.
