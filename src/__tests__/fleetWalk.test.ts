@@ -717,8 +717,10 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
       await working("A-1");
       failing.set("orbit A-1", () => denied("A-1"));
       state.arm("live");
-      await denyTicks(build());
+      const first = build();
+      await denyTicks(first);
       expect((await tasks.get("A-1"))?.manual).toBe(true);
+      await first.stop(); // releases the dispatch lock, as a restart does
       state = new AutopilotState();
       state.arm("live");
       const again = build();
