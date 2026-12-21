@@ -325,6 +325,7 @@ for callers who look there first.
 - **Errors from the fleet read, the replan and other pre-FSM calls are infra errors**: the tick's own (fleet read,
   replan) are caught by the loop's `onError`, a ship step's by `stepShipIsolated`, each → `mining_tick_error` without
   a failure count. Only throws inside `advance()` count against the target.
+- **The autopilot is a second setter of the manual flag** (meta#137): in live mode, `handleTickFailure` takes the ship (`takeAfterDenied`) once its denied run, from its own `advance` only, reaches `REPEATED_DENIED_THRESHOLD` (`>=`, so a failed take retries on the next denial; no knob). It runs after the failure's own write (never inside `noteFailure`, or an abandon's stale write would follow the drop and release a contract twice), in one transaction: `takeManualControl`, `ship_manual_control_taken` `{ actor: AUTOPILOT_ACTOR ("system:autopilot"), reason: "repeated_denied" }` only when the flag changed, then `dropManualTask` always. It never calls `settled()` (it runs inside the unit in flight) and a throw is logged, never ends the walk. Shadow never takes; a denial from the fleet read, planner, discovery or a replan only alerts. Only the operator clears the flag (back route). A fleet-wide denial takes every ship.
 - **A manual ship is never driven** (meta#191). Its step looks the flag up
   first and returns, so no planner, shadow log, discovery
   or dispatch happens for it; `listIdle` and `listOtherShipSymbols` leave

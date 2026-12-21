@@ -7,6 +7,14 @@ decisions were later reversed.
 
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+## The autopilot takes a ship after sustained denied (meta#137)
+
+A ship whose own action kept failing with the game's `403` (`denied`: a stale `MINING_SHIP_SYMBOL`, a universe reset) looped every tick with only a `repeated_denied` anomaly. In live mode the fifth identical denial of a ship's own step now also takes it: same flag, task drop and skip as the operator's take (`ship_manual_control_taken`, actor `system:autopilot`, reason `repeated_denied`), and the operator hands it back with the existing route.
+
+- **Taken in `FleetScheduler.handleTickFailure`**, after the failure's own write, so no tick can race the take (a take inside `noteFailure` would let an abandon's stale write release a contract twice). It does not depend on anomaly detection being on.
+- **Shadow never takes** (it never writes `ship_task`); denials outside a ship's own step alert only. No knob, no route or schema change.
+- **Known limit:** a fleet-wide denial takes every ship; each comes back by hand.
+
 ## A game reset empties the stored market and observation data (meta#352)
 
 After a reset, `market_intel`, `mining_observation` and `travel_observation` described a universe that was gone, so prices and markets were wrong until they aged out. `UniverseResetWatcher` (`src/universeReset.ts`) polls auth-service's public `GET /auth/v1/status` (derived from `AUTH_INTROSPECTION_URL`) at start and every 60 s and, on a later `resetDate` than the stored one, deletes the three tables, stores the date (new `universe_reset` table) and appends `universe_reset_dropped`, in one transaction. Same signal and rules as navigation-service#58.

@@ -61,9 +61,9 @@ export interface ShipTask {
   /** Last time this task's row changed — drives the ship-idle anomaly check. */
   updatedAt: Date;
   /**
-   * The operator has taken manual control of this ship (meta#191). Written
-   * only by `takeManualControl`/`returnToAutopilot`: `save()` and
-   * `recordFailure()` never list the column, so no tick can clear it.
+   * The ship is under hand control (meta#191): the operator took it, or the autopilot did after sustained `denied`
+   * (meta#137, `takeAfterDenied`). Written only by `takeManualControl`/`returnToAutopilot`: `save()` and
+   * `recordFailure()` never list the column, so no tick can clear it; only the operator clears it.
    */
   manual: boolean;
   /**
