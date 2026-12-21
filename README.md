@@ -658,6 +658,37 @@ the query plans.
 
 `npm run replay -- --since` can only reach back as far as the event log does.
 
+### After a game reset (meta#352)
+
+SpaceTraders resets the universe now and then, and everything this service
+measured in the old one is then wrong: market prices and visit times, mining
+yields, flight times. Once a minute (`RESET_CHECK_INTERVAL_MS`, fixed, plus one
+poll at start) a loop reads auth-service's public `GET /auth/v1/status` for the
+game's `resetDate`. A date **later** than the stored one empties
+`market_intel`, `mining_observation` and `travel_observation` in one
+transaction, stores the new date and appends a `universe_reset_dropped` event
+(old and new date, rows deleted per table; it is in the digest). The tables
+refill by the normal path (scouting, mining, flying) and the planner scores on
+its cold-start priors until they have. The check makes **no SpaceTraders
+request**, asks for no replan and no reconcile; it sends no credential.
+
+- The status URL is `AUTH_INTROSPECTION_URL` with its trailing `/introspect`
+  replaced by `/status`; a URL not ending in `/introspect` refuses to start.
+- An answer that is not a readable date (any non-200, a slow or oversized body,
+  `resetDate` missing, null or blank) changes nothing. An **older** date than the
+  stored one keeps the store. The date is compared as an instant, so the same
+  moment written in another RFC 3339 form never drops anything.
+- **First run** (nothing stored yet, the first poll after this shipped): the
+  date is stored, and the three tables are dropped only if one of them holds a
+  row **older than that date** (`market_intel.last_refreshed_at`,
+  `mining_observation.observed_at`, `travel_observation.observed_at`). First-run
+  detection keys on those row timestamps: it cannot see a reset that left no
+  older row behind, and a reset before the first poll is caught only through
+  such a row.
+- Not touched: `ship_task`, `contract`, `event_log`, `anomaly`, `knob`,
+  `metrics_rollup`, `copy_difference_cursor`. Those are other stores' business
+  (the copy of ships and contracts is agent-service's).
+
 ---
 
 ## Replaying decisions
@@ -766,7 +797,7 @@ Invalid lifecycle transitions return `409` naming the current status.
 | `METRICS_ROLLUP_INTERVAL_MS` | Rollup cadence (default `60000`) |
 | `RETENTION_INTERVAL_MS` | Retention prune cadence, one batch per table per tick (default `60000`) |
 | `CORS_ALLOWED_ORIGIN` | Browser origin allowed to call this API (default `http://localhost:3000`) |
-| `AUTH_INTROSPECTION_URL` | auth-service's **full** introspection endpoint, `/auth/v1/introspect` included, used verbatim; e.g. `http://localhost:3005/auth/v1/introspect` (**required**) |
+| `AUTH_INTROSPECTION_URL` | auth-service's **full** introspection endpoint, `/auth/v1/introspect` included, used verbatim; e.g. `http://localhost:3005/auth/v1/introspect` (**required**). Must end in `/introspect`: the reset check reads `/status` beside it (meta#352) |
 | `AUTH_INTROSPECTION_SECRET` | The caller secret sent to it as `X-Introspection-Secret`. Never the vault's `AUTH_SERVICE_SHARED_SECRET` (**required**) |
 | `AUTH_M2M_TOKEN_URL` | auth-service's **full** machine-token endpoint, `/auth/v1/m2m-token` included, used verbatim; e.g. `http://localhost:3005/auth/v1/m2m-token` (**required**) |
 | `AUTH_M2M_CALLER_SECRET` | This service's own caller secret, sent to it as `X-M2M-Caller-Secret`. It alone identifies the caller, so it is never the introspection secret (**required**) |
@@ -908,6 +939,14 @@ Everything the implementation deliberately doesn't do yet, in one place.
 
 **Scope**
 
+- **A reset drop is not perfectly clean** (meta#352). `market_stale` can fire for
+  every market in recent use at once right after a drop (`event_log` is kept, so
+  "in active use" still sees them, and `market_intel` is empty): the alerts would
+  have come after `marketStalenessMinutes` anyway, the drop only brings them
+  forward. Writes in flight across the drop, and the cycle tallies of a
+  `ship_task` whose ship symbol is reused in the new universe, can leave a few
+  old-universe observation rows behind. The drop never asks agent-service to
+  reconcile, so its copy of ships and contracts follows at its own next reconcile.
 - **Every ship of the stored copy, one after another** (meta#198). Each tick reads agent-service's ship list once and
   walks the ships in symbol order, one action per ship; `MINING_SHIP_SYMBOL` is no longer read (a value still set is
   ignored). Which ship takes a contract when several could is the first in that order whose best target it is, and

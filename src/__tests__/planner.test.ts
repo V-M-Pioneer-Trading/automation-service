@@ -10,6 +10,8 @@ import { createPool, migrate } from "../db";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { copyShipBody, isCopyShipRead } from "../testSupport/copyShips";
+import { startStub } from "../testSupport/stubServers";
+import { UniverseResetWatcher } from "../universeReset";
 
 interface Candidate {
   waypoint: string;
@@ -258,6 +260,31 @@ describe("automation-service planner (meta#10)", () => {
 
       const task = await waitForAssignment(await armed());
       expect(task.asteroidWaypoint).toBe("X1-TEST-BELT-FAR");
+    });
+
+    it("scores on the priors again once a universe reset emptied the observation tables (meta#352)", async () => {
+      for (let i = 0; i < 8; i++) await recordCycle("X1-TEST-BELT-FAR", 60_000, clock.now());
+      await pool.query("INSERT INTO travel_observation (observed_at, distance, hours) VALUES ($1, 100, 1)", [clock.now()]);
+      let resetDate = "2025-12-01T00:00:00Z"; // before every row: the first poll only stores it
+      const status = await startStub(() => ({ status: 200, body: { resetDate } }));
+      const watcher = new UniverseResetWatcher({ pool, clock, statusUrl: `${status.url}/auth/v1/status`, log: () => undefined });
+      try {
+        await watcher.forceTick();
+        expect((await pool.query("SELECT 1 FROM mining_observation")).rowCount).toBe(8);
+        resetDate = "2026-02-01T00:00:00Z"; // the game reset
+        await watcher.forceTick();
+      } finally {
+        await watcher.stop();
+        await status.close();
+      }
+      expect((await pool.query("SELECT 1 FROM mining_observation UNION ALL SELECT 1 FROM travel_observation")).rowCount).toBe(0);
+
+      const gateway = await armed();
+      const task = await waitForAssignment(gateway);
+      const modelRes = await request(gateway).get("/api/automation/v1/planner/model");
+
+      expect(task.asteroidWaypoint).toBe("X1-TEST-BELT-NEAR"); // the measured FAR value is gone
+      expect((modelRes.body as ModelBody).model.provenance).toMatchObject({ creditsPerCycle: "prior", speed: "prior" });
     });
 
     it("records where each field's revenue estimate came from, so a decision can be explained", async () => {

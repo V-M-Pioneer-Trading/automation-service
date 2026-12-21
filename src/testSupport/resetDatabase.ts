@@ -25,6 +25,7 @@ const STATE_TABLES = [
   "autopilot_state",
   "maintenance_progress",
   "copy_difference_cursor",
+  "universe_reset",
 ];
 
 export interface ResetOptions {

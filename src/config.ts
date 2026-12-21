@@ -41,7 +41,26 @@ export interface ServiceConfig {
   // verifies nothing itself, so a service that started without the center
   // would answer 503 to every guarded request and look like an auth outage.
   introspection: IntrospectionConfig;
+  // auth-service's public `GET /auth/v1/status`, derived from the introspection
+  // URL (meta#352): the universe-reset watcher reads the game's resetDate there.
+  universeResetStatusUrl: string;
 }
+
+const INTROSPECT_SUFFIX = "/introspect";
+
+/**
+ * `AUTH_INTROSPECTION_URL` with its trailing `/introspect` replaced by `/status`.
+ * Refuses anything else: a guessed path would switch reset detection off with no
+ * sign of it. Names the variable, never its value.
+ */
+export const statusUrlFrom = (introspectionUrl: string): string => {
+  const url = new URL(introspectionUrl);
+  if (!url.pathname.endsWith(INTROSPECT_SUFFIX)) {
+    throw new Error(`AUTH_INTROSPECTION_URL must end in ${INTROSPECT_SUFFIX} (the reset check derives auth-service's status URL from it)`);
+  }
+  url.pathname = `${url.pathname.slice(0, -INTROSPECT_SUFFIX.length)}/status`;
+  return url.toString();
+};
 
 /** Variables the pre-decision-22 sources read. Rollout step 3 removes them from the deploy. */
 const RETIRED_M2M_VARIABLES = ["CLERK_M2M_SECRET_KEY", "DEV_M2M_SIGNING_KEY_FILE"] as const;
@@ -174,6 +193,7 @@ export const configFromEnv = (): ServiceConfig => {
   // Checked here so the failure precedes migrate().
   requireM2MEnv(process.env);
   const webhook = anomalyWebhookEnv();
+  const introspection = loadIntrospectionConfig();
   return {
     port: positiveNumberEnv("PORT", 3003),
     databaseUrl: requireEnv("DATABASE_URL"),
@@ -193,6 +213,7 @@ export const configFromEnv = (): ServiceConfig => {
     // AUTH_INTROSPECTION_URL (the full endpoint, POSTed to verbatim) and
     // AUTH_INTROSPECTION_SECRET. Throws, naming the missing variable and never
     // the secret, before a port is bound.
-    introspection: loadIntrospectionConfig(),
+    introspection,
+    universeResetStatusUrl: statusUrlFrom(introspection.url),
   };
 };

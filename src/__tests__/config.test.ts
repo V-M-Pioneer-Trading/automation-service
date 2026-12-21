@@ -45,6 +45,21 @@ describe("configFromEnv: auth-service introspection", () => {
     });
   });
 
+  it("derives auth-service's status URL by replacing the trailing /introspect (meta#352)", () => {
+    expect(configFromEnv().universeResetStatusUrl).toBe("http://localhost:3005/auth/v1/status");
+  });
+
+  it.each(["http://localhost:3005/auth/v1/introspect/", "http://localhost:3005/auth/v1/check", "http://localhost:3005"])(
+    "refuses a URL that does not end in /introspect (%s), naming the variable and not the secret",
+    (url) => {
+      process.env.AUTH_INTROSPECTION_URL = url;
+
+      const err = refusal();
+      expect(err.message).toContain("AUTH_INTROSPECTION_URL");
+      expect(err.message).not.toContain(SECRET);
+    }
+  );
+
   it("refuses to start without AUTH_INTROSPECTION_URL, without echoing the secret", () => {
     delete process.env.AUTH_INTROSPECTION_URL;
 

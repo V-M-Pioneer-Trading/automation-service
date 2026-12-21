@@ -85,6 +85,11 @@ const NOTABLE_EVENT_TYPES = [
   "knob_changed",
   "knob_clamped",
 
+  // universe_reset_dropped (meta#352): the game reset and the stored market and
+  // observation data was emptied. Dates and row counts only. The planner then
+  // scores on priors and market_stale can fire, so the digest must say why.
+  "universe_reset_dropped",
+
   // meta#19's ai-service supervisor logs these via POST /events, included
   // here so both the digest (an operator's hourly review) and the
   // supervisor's own next run (which reads this same digest for context)
