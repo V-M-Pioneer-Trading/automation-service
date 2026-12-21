@@ -49,7 +49,8 @@ export async function discoverAndEvaluateContracts(deps: {
   if (orphanedAccepted.length === 0 && unseen.length === 0) return;
 
   // One context and one read of every market serve every evaluation below.
-  const context = await planner.loadContext(ship.nav.systemSymbol);
+  // No fleet: `evaluateContract` judges no reserve floor, so nothing committed needs reading (meta#198).
+  const context = await planner.loadContext(ship.nav.systemSymbol, []);
   const markets = await Promise.all(context.marketplaces.map((w) => clients.getMarket(w.symbol)));
   const evaluate = (contract: Contract) => planner.evaluateContract({ contract, ship, context, markets });
 

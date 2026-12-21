@@ -235,6 +235,7 @@ describe("automation-service mining loop", () => {
     });
 
     nav = startStubServer((req, _body, res) => {
+      if (req.url === "/systems") { respondJson(res, 200, { data: [{ symbol: "X1-TEST", charted: true }], total: 1 }); return; } // meta#198: the planner plans only in a charted system
       if (req.url === "/systems/X1-TEST/waypoints") {
         const waypoints = [
           { symbol: "X1-TEST-MARKET", type: "PLANET", ...coordsOf("X1-TEST-MARKET"), traits: [{ symbol: "MARKETPLACE" }] },

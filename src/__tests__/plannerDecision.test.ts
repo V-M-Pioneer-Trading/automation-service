@@ -13,6 +13,7 @@ const mining: MiningDecisionRecord = {
   systemSymbol: "X1-TEST",
   shipWaypoint: "X1-TEST-MARKET",
   currentCredits: 50_000,
+  committedCredits: 0,
   candidates: [{ waypoint: "X1-TEST-BELT", reachable: true, distance: 12, creditsPerCycle: 5000, score: 900 }],
   chosen: "X1-TEST-BELT",
   knobsUsed: { "mine.taskWeight": 1 },

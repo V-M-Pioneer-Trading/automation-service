@@ -6,7 +6,7 @@ import { EventLog } from "./eventLog";
 import { logFailure } from "./failureDetail";
 import { CopyNotFilledError, HAND_ACCEPT_TIMEOUT_MS, UpstreamCallError, type Contract, type GameClients } from "./gameClients";
 import type { KnobRepo } from "./knobs";
-import { contractBreachesReserveFloor } from "./scoring";
+import { contractBreachesReserveFloor, floorCredits } from "./scoring";
 import type { ShipTaskRepo } from "./shipTaskRepo";
 import { withTransaction } from "./transaction";
 
@@ -116,13 +116,21 @@ const offerIsOpen = (offer: Contract | undefined, now: number): offer is Contrac
 
 export async function listContractDecisions(deps: ContractDecisionDeps): Promise<ContractDecision[]> {
   const { pool, clock, clients, knobs, state, tasks, shipSymbol } = deps;
+  const repo = new ContractRepo(pool, clock);
   const [rows, copy, agent, knobValues, task] = await Promise.all([
-    new ContractRepo(pool, clock).listDecisions(),
+    repo.listDecisions(),
     storeRead(() => clients.getContracts()),
     storeRead(() => clients.getAgent()),
     knobs.getValues(),
     tasks.get(shipSymbol),
   ]);
+  // The same committed spend the planner holds back (meta#198), for the ship it drives, from that ship's copy snapshot
+  // (its cargo says what is already bought); a ship missing from the copy reserves nothing, as in the planner. Only a
+  // ship working a contract before its fulfilment can reserve anything, so only then is the copy's ship list read.
+  const reserving = task !== null && task.taskKind === "contract" && task.phase !== "CONTRACT_FULFILL";
+  const ships = reserving ? (await storeRead(() => clients.getShips())).filter((s) => s.symbol === shipSymbol) : [];
+  const committedCredits = await repo.committedSpend(ships);
+  const credits = floorCredits({ credits: agent.credits, committedCredits });
   const offers = new Map(copy.map((c) => [c.id, c]));
   const now = clock.now().getTime();
   const shown = rows.filter((r) => r.status === "accepted" || offerIsOpen(offers.get(r.contractId), now));
@@ -150,7 +158,7 @@ export async function listContractDecisions(deps: ContractDecisionDeps): Promise
       else if (!live) waiting = "not-live";
       else if (task?.manual === true) waiting = "manual";
       else if (task?.pinnedKind != null && task.pinnedKind !== "contract") waiting = "pinned-away";
-      else if (contractBreachesReserveFloor({ contract: row, currentCredits: agent.credits, reserveFloor: knobValues["credit.reserveFloor"] })) {
+      else if (contractBreachesReserveFloor({ contract: row, currentCredits: credits, reserveFloor: knobValues["credit.reserveFloor"] })) {
         waiting = "reserve-floor";
       }
       return { ...base, status: "accepted", reason: null, acceptBy: null, acceptable: false, notAcceptableReason: null, waiting };

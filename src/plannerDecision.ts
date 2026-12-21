@@ -44,6 +44,8 @@ export interface MiningDecisionRecord {
   systemSymbol: string;
   shipWaypoint: string;
   currentCredits: number;
+  /** What the reserve floor held back for assigned contracts (meta#198); 0 on rows written before it existed. The floor is judged on `currentCredits - committedCredits`. */
+  committedCredits: number;
   candidates: PlannerCandidate[];
   chosen: string | null;
   knobsUsed: Record<string, number>;
@@ -97,6 +99,7 @@ export function readMiningRecord(detail: Record<string, unknown>): MiningDecisio
     systemSymbol: (block.systemSymbol as string | undefined) ?? "",
     shipWaypoint: (block.shipWaypoint as string | undefined) ?? "",
     currentCredits: Number(block.currentCredits ?? 0),
+    committedCredits: Number(block.committedCredits ?? 0),
     candidates: (block.candidates as PlannerCandidate[] | undefined) ?? [],
     chosen: (block.chosen as string | null | undefined) ?? null,
     knobsUsed: (block.knobsUsed as Record<string, number> | undefined) ?? {},

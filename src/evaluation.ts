@@ -92,7 +92,8 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[]): Pr
   }
 
   const [shared, accepted, intel, ...walks] = await Promise.all([
-    planner.loadShared(),
+    // The fleet whose committed contract spend the floor holds back: every ship of the copy (meta#198).
+    planner.loadShared(copy),
     contracts.listAccepted(),
     marketIntel.getAll(),
     ...systemsNeeded.map((system) => clients.getSystemWaypoints(system)),
@@ -119,9 +120,9 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[]): Pr
     }
     // The contract the task works, by id and whatever its status: a working contract is `assigned`, which `listAccepted` leaves out.
     const taskContract = task?.taskKind === "contract" && task.contractId !== null ? await contracts.get(task.contractId) : null;
-    const unable = unableOf(ship);
-    const { current, options } = planner.evaluateShip({ ship, task, taskContract, context, accepted, marketIntel: intel, now, unable: unable.map((u) => u.kind) });
-    out.push({ shipSymbol: symbol, status: "evaluated", pinnedKind: task?.pinnedKind ?? null, current, options, unable });
+    // `evaluateShip` drops the kinds `cannotDo` refuses itself, by the rule `assignTarget` masks them with (meta#198).
+    const { current, options } = planner.evaluateShip({ ship, task, taskContract, context, accepted, marketIntel: intel, now });
+    out.push({ shipSymbol: symbol, status: "evaluated", pinnedKind: task?.pinnedKind ?? null, current, options, unable: unableOf(ship) });
   }
   return out;
 }

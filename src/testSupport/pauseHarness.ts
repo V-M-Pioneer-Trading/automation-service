@@ -32,7 +32,7 @@ export const T0 = new Date("2026-01-01T00:00:00Z");
 export const BASE = "/api/automation/v1/autopilot";
 
 /** Every GameClients method that reads and nothing else; the rest of a call log is a dispatch. */
-const READS = new Set(["getShip", "getContracts", "getMarket", "getSystemWaypoints", "getAgent", "getCopyStatus", "getCopyDifferences"]);
+const READS = new Set(["getShip", "getKnownSystems", "getContracts", "getMarket", "getSystemWaypoints", "getAgent", "getCopyStatus", "getCopyDifferences"]);
 
 export const contractOf = (id: string): Contract => ({
   id,
@@ -147,7 +147,7 @@ export class FakeGame {
       reconcileCopy: counted("reconcileCopy"),
       getCopyDifferences: counted("getCopyDifferences"),
       getShips: counted("getShips", () => []),
-      getKnownSystems: counted("getKnownSystems", () => []),
+      getKnownSystems: counted("getKnownSystems", () => [{ symbol: SYSTEM, charted: true }]), // meta#198: the planner plans only in a charted system
     };
   }
 }

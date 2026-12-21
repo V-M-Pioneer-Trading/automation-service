@@ -6,10 +6,11 @@ import type { CalibratedModel, ObservationRepo } from "./observations";
 import { priorsFromKnobs } from "./observations";
 import type { RouteWaypoint } from "./routeCost";
 import { fuelAwareRoute } from "./routeCost";
-import { breachesReserveFloor, contractBreachesReserveFloor, cycleHours, contractScore, isViableCandidate, miningScore, scoutScore } from "./scoring";
+import { breachesReserveFloor, contractBreachesReserveFloor, cycleHours, floorCredits, contractScore, isViableCandidate, miningScore, scoutScore } from "./scoring";
 import type { MiningDecisionRecord, PlannerCandidate } from "./plannerDecision";
 import { decisionDetail } from "./plannerDecision";
 import { lookup } from "./lookup";
+import { cannotDo } from "./shipCapability";
 import type { ShipTask, TaskKind } from "./shipTaskRepo";
 import { isIdle } from "./shipTaskRepo";
 
@@ -116,6 +117,8 @@ export interface DecisionContext {
   marketplaces: WaypointSummary[];
   routeWaypoints: RouteWaypoint[];
   credits: number;
+  /** Money already committed to assigned contracts that have not bought yet (meta#198); the floor is judged on `credits` minus this. */
+  committedCredits: number;
   knobs: KnobValues;
   model: CalibratedModel;
 }
@@ -123,6 +126,7 @@ export interface DecisionContext {
 /** The part of a {@link DecisionContext} that is the same in every system. */
 export interface SharedContext {
   credits: number;
+  committedCredits: number;
   knobs: KnobValues;
   model: CalibratedModel;
 }
@@ -163,20 +167,28 @@ export class Planner {
     private marketIntel: MarketIntelRepo
   ) {}
 
-  /** One fetch of everything a decision depends on: one waypoint lookup, one credit balance, one calibration. */
-  async loadContext(systemSymbol: string): Promise<DecisionContext> {
-    const [waypoints, shared] = await Promise.all([this.clients.getSystemWaypoints(systemSymbol), this.loadShared()]);
+  /**
+   * One fetch of everything a decision depends on: one waypoint lookup, one credit balance, one calibration, one read
+   * of the spend committed by the contract tasks of `fleet` (see `loadShared`).
+   */
+  async loadContext(systemSymbol: string, fleet: readonly ShipSnapshot[]): Promise<DecisionContext> {
+    const [waypoints, shared] = await Promise.all([this.clients.getSystemWaypoints(systemSymbol), this.loadShared(fleet)]);
     return contextOf(systemSymbol, waypoints, shared);
   }
 
   /**
    * What a decision needs that does not depend on the system: the balance, the knobs and the calibration. Split out
    * of `loadContext` so an evaluation of ships in several systems reads it once (meta#192); `contextOf` adds a system.
+   *
+   * `committedCredits` (meta#198) is what the contract tasks of the ships in `fleet` have yet to buy
+   * (`ContractRepo.committedSpend`), read from our DB on every call and never cached: a claim the previous ship's
+   * decision committed must count for the next one. Only ships in `fleet` count, so the row of a ship no longer in the
+   * fleet reserves nothing; each snapshot's cargo says what its ship already bought and holds.
    */
-  async loadShared(): Promise<SharedContext> {
-    const [agent, knobs] = await Promise.all([this.clients.getAgent(), this.knobs.getValues()]);
+  async loadShared(fleet: readonly ShipSnapshot[]): Promise<SharedContext> {
+    const [agent, knobs, committedCredits] = await Promise.all([this.clients.getAgent(), this.knobs.getValues(), this.contracts.committedSpend(fleet)]);
     const model = await this.observations.calibrate(priorsFromKnobs(knobs));
-    return { credits: agent.credits, knobs, model };
+    return { credits: agent.credits, committedCredits, knobs, model };
   }
 
   /**
@@ -184,10 +196,16 @@ export class Planner {
    * best accepted-but-unassigned contract, and the most worthwhile market to
    * re-price, compared in the same credits-per-hour units.
    */
-  async assignTarget(params: { ship: ShipSnapshot; now: Date; pin?: TaskKind | null }): Promise<TargetAssignment> {
-    const { ship, now, pin = null } = params;
+  async assignTarget(params: {
+    ship: ShipSnapshot;
+    now: Date;
+    pin?: TaskKind | null;
+    /** The ships whose committed contract spend the reserve floor holds back (meta#198); see `loadShared`. */
+    fleet: readonly ShipSnapshot[];
+  }): Promise<TargetAssignment> {
+    const { ship, now, pin = null, fleet } = params;
     const [context, acceptedContracts, marketIntel] = await Promise.all([
-      this.loadContext(ship.nav.systemSymbol),
+      this.loadContext(ship.nav.systemSymbol, fleet),
       this.contracts.listAccepted(),
       this.marketIntel.getAll(),
     ]);
@@ -196,8 +214,10 @@ export class Planner {
     const { mining } = scored;
     // A pin (meta#192) masks the other kinds before anything is compared, so
     // the tie rules below are the ones every unpinned decision uses. Pinned
-    // with nothing viable of that kind is "none", never another kind.
-    const allowed = (kind: TaskKind): boolean => pin === null || pin === kind;
+    // with nothing viable of that kind is "none", never another kind. A kind
+    // the stored ship cannot do (meta#198, `cannotDo`) is masked the same way,
+    // pinned or not: a probe pinned to mining gets "none".
+    const allowed = (kind: TaskKind): boolean => (pin === null || pin === kind) && cannotDo(ship, kind) === null;
     const chosenField = allowed("mining") ? mining.chosen : null;
     const bestContract = allowed("contract") ? scored.contract : null;
     const bestScout = allowed("scout") ? scored.scout : null;
@@ -266,8 +286,9 @@ export class Planner {
    * What a ship could do now and what it is doing, from the same scoring `assignTarget` decides by (meta#192): one
    * option per kind that has viable work, best first (at most three), none for a kind with nothing worthwhile. Pure
    * over what the caller already read: it calls no client and writes nothing. A pin does not filter the options: the
-   * operator sees what each kind is worth, and what the pin gives up. A kind in `unable` (the ship cannot do it) is
-   * dropped before the best is picked.
+   * operator sees what each kind is worth, and what the pin gives up. A kind the ship cannot do (`cannotDo`, meta#320)
+   * is dropped before the best is picked, by the same rule `assignTarget` masks it with (meta#198), so the percentages
+   * measure what is left.
    */
   evaluateShip(params: {
     ship: ShipSnapshot;
@@ -278,10 +299,8 @@ export class Planner {
     accepted: ContractRecord[];
     marketIntel: MarketIntel[];
     now: Date;
-    /** Kinds the ship cannot do (meta#320): left out of the options before the best is picked, so the percentages measure what is left. */
-    unable?: TaskKind[];
   }): { current: EvaluationCurrent | null; options: EvaluationOption[] } {
-    const { ship, task, taskContract, context, accepted, marketIntel, now, unable = [] } = params;
+    const { ship, task, taskContract, context, accepted, marketIntel, now } = params;
     const scored = this.scoreKinds(ship, now, context, accepted, marketIntel);
 
     const all: { kind: TaskKind; target: string; score: number; forced: boolean }[] = [];
@@ -293,7 +312,7 @@ export class Planner {
     // A hand-accepted contract (meta#193) is what `assignTarget` takes whatever its score, so it comes first, at 0%, with
     // its real (possibly non-positive) credits per hour. The others are measured against the best positive score, so
     // no percentage is negative and none divides by zero.
-    const found = all.filter((o) => !unable.includes(o.kind));
+    const found = all.filter((o) => cannotDo(ship, o.kind) === null);
     found.sort((a, b) => Number(b.forced) - Number(a.forced) || b.score - a.score);
     const best = Math.max(0, ...found.map((o) => o.score));
     const options = found.map((o) => ({
@@ -352,6 +371,7 @@ export class Planner {
    */
   private scoreMining(ship: ShipSnapshot, context: DecisionContext): MiningScoring {
     const { model, knobs, routeWaypoints, credits } = context;
+    const available = floorCredits(context);
     const taskWeight = knobs["mine.taskWeight"];
     const reserveFloor = knobs["credit.reserveFloor"];
 
@@ -377,7 +397,8 @@ export class Planner {
           speedUnitsPerHour: model.speedUnitsPerHour,
           overheadHours: model.overheadHours,
         });
-        const estimatedFuelCost = roundTripDistance * model.fuelCreditsPerUnitDistance;
+        // Fuel actually burnt, not distance: a fuel-free ship (meta#198) flies the round trip for nothing.
+        const estimatedFuelCost = route.fuelUsed * 2 * model.fuelCreditsPerUnitDistance;
         return {
           waypoint: asteroid.symbol,
           reachable: true,
@@ -387,7 +408,7 @@ export class Planner {
           creditsPerCycle,
           creditsPerCycleSource,
           score,
-          breachesReserveFloor: breachesReserveFloor({ currentCredits: credits, estimatedCost: estimatedFuelCost, reserveFloor }),
+          breachesReserveFloor: breachesReserveFloor({ currentCredits: available, estimatedCost: estimatedFuelCost, reserveFloor }),
         };
       });
 
@@ -404,6 +425,8 @@ export class Planner {
         systemSymbol: context.systemSymbol,
         shipWaypoint: ship.nav.waypointSymbol,
         currentCredits: credits,
+        // What the floor held back for contracts already assigned (meta#198): replay judges the floor on the same number.
+        committedCredits: context.committedCredits,
         candidates,
         chosen: chosen?.waypoint ?? null,
         knobsUsed: knobs,
@@ -425,7 +448,8 @@ export class Planner {
    * contracts read agree (meta#321). Scored from `ship`'s own position.
    */
   private scoreContracts(accepted: ContractRecord[], ship: ShipSnapshot, context: DecisionContext): ScoredContract | null {
-    const { knobs, credits } = context;
+    const { knobs } = context;
+    const credits = floorCredits(context);
     // The operator's ruling (meta#193) bypasses the profit threshold only: with the contract weight at 0 contracts are off.
     const handAcceptedCounts = knobs["contract.taskWeight"] > 0;
     let best: ScoredContract | null = null;
@@ -458,6 +482,10 @@ export class Planner {
    *
    * Both legs fly on a full tank, as `evaluateContract` does: `fuelAwareRoute` flies the first leg on its initial
    * fuel even at a fuel station, so a low-tank ship would otherwise lose every contract.
+   *
+   * Fuel is priced by distance here, as the frozen baseline is, even for a fuel-free ship (meta#198): pricing only
+   * this ship's legs by `fuelUsed` against a distance-priced baseline would credit it the discoverer's fuel. That
+   * overstates a fuel-free ship's cost, the safe side; such a ship (a probe) has no hold and is masked off contracts.
    */
   private contractScoreOf(
     record: ContractRecord,
@@ -520,7 +548,8 @@ export class Planner {
     now: Date,
     context: DecisionContext
   ): { score: number; elapsedHours: number } | null {
-    const { knobs, model, routeWaypoints, credits } = context;
+    const { knobs, model, routeWaypoints } = context;
+    const credits = floorCredits(context);
     const creditsPerRefresh = knobs["scout.creditsPerRefresh"];
     const stalenessThresholdHours = knobs["scout.stalenessThresholdHours"];
     if (creditsPerRefresh <= 0 || stalenessThresholdHours <= 0) return null;
@@ -535,7 +564,7 @@ export class Planner {
 
     const route = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, marketplaceSymbol, ship.fuel.current, ship.fuel.capacity);
     if (route === null) return null;
-    const estimatedCost = route.distance * model.fuelCreditsPerUnitDistance;
+    const estimatedCost = route.fuelUsed * model.fuelCreditsPerUnitDistance;
     if (breachesReserveFloor({ currentCredits: credits, estimatedCost, reserveFloor: knobs["credit.reserveFloor"] })) return null;
 
     const { score } = scoutScore({

@@ -141,6 +141,33 @@ export function contractBreachesReserveFloor(params: {
 }
 
 /**
+ * The credits every reserve-floor check is judged on (meta#198): the copy's balance minus what assigned contracts have
+ * yet to buy. With several ships, a contract is chosen against the balance ticks before its purchase lands; without
+ * this a second ship could be given a second contract the balance covers only alone. The one subtraction, so the
+ * planner (mining, contract and scout floors, `assignTarget` and `evaluateShip` alike) and the Contracts read agree.
+ */
+export function floorCredits(context: { credits: number; committedCredits: number }): number {
+  return context.credits - context.committedCredits;
+}
+
+/**
+ * What the given assigned contracts still have to spend (meta#198): per row the not-yet-bought share of the
+ * reserve-floor estimate `totalPayment - expectedProfit`, that is the estimate times `unitsToBuy / unitsRequired`.
+ * `unitsRequired` is the row's current value, which only ever falls from the units the estimate was made for (a hand
+ * delivery, a release), so the share is never smaller than the true one: it may over-reserve, never under-reserve.
+ * A row owing nothing, or with no finite estimate (an unworkable row, never assigned), reserves nothing.
+ */
+export function committedContractSpend(rows: readonly { totalPayment: number; expectedProfit: number; unitsRequired: number; unitsToBuy: number }[]): number {
+  let total = 0;
+  for (const row of rows) {
+    const estimate = row.totalPayment - row.expectedProfit;
+    if (!Number.isFinite(estimate) || estimate <= 0 || row.unitsRequired <= 0 || row.unitsToBuy <= 0) continue;
+    total += estimate * Math.min(1, row.unitsToBuy / row.unitsRequired);
+  }
+  return total;
+}
+
+/**
  * Is this candidate assignable at all? Reachable, affordable, and worth
  * something — the last clause is why `mine.taskWeight = 0` disables mining
  * instead of merely demoting it.

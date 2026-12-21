@@ -10,7 +10,7 @@ import {
   readMiningRecord,
   REPLAYABLE_DECISION_PREDICATE,
 } from "./plannerDecision";
-import { breachesReserveFloor, isViableCandidate, miningScore } from "./scoring";
+import { breachesReserveFloor, floorCredits, isViableCandidate, miningScore } from "./scoring";
 
 /**
  * "What would the fleet have done if this knob had been different?"
@@ -139,7 +139,8 @@ export function replayDecision(decision: ReplayDecision, overrides: Record<strin
     // *why* a candidate was dropped and the two reasons read very differently
     // to an operator. `isViableCandidate` is still the one that decides.
     const breaches = breachesReserveFloor({
-      currentCredits: decision.currentCredits,
+      // The planner's own floor credits (meta#198): the balance minus what assigned contracts had yet to buy.
+      currentCredits: floorCredits({ credits: decision.currentCredits, committedCredits: decision.committedCredits }),
       estimatedCost: estimatedFuelCost,
       reserveFloor,
     });

@@ -79,7 +79,7 @@ describe("planner with a hand-accepted contract (meta#193)", () => {
     operatorAccepted: true,
     ...overrides,
   });
-  const decide = (pin?: TaskKind | null): Promise<TargetAssignment> => planner.assignTarget({ ship: SHIP, now: NOW, pin });
+  const decide = (pin?: TaskKind | null): Promise<TargetAssignment> => planner.assignTarget({ ship: SHIP, now: NOW, pin, fleet: [SHIP] });
   const knob = (name: string, value: number) => pool.query("UPDATE knob SET value = $2 WHERE name = $1", [name, value]);
 
   it("assigns it whatever its score, over mining and scouting, and records that it was hand-accepted", async () => {
@@ -158,7 +158,7 @@ describe("planner with a hand-accepted contract (meta#193)", () => {
 
   describe("evaluateShip stays consistent with assignTarget", () => {
     const evaluate = async () => {
-      const context = await planner.loadContext("X1");
+      const context = await planner.loadContext("X1", []);
       return planner.evaluateShip({ ship: SHIP, task: null, taskContract: null, context, accepted: await contracts.listAccepted(), marketIntel: [], now: NOW });
     };
 

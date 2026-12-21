@@ -85,7 +85,7 @@ describe("contracts scored per ship (meta#321)", () => {
   });
   const knob = (name: string, value: number) => pool.query("UPDATE knob SET value = $2 WHERE name = $1", [name, value]);
   const evaluate = async (ship: ShipSnapshot) => {
-    const context = await planner.loadContext("X1");
+    const context = await planner.loadContext("X1", []);
     return planner.evaluateShip({ ship, task: null, taskContract: null, context, accepted: await contracts.listAccepted(), marketIntel: [], now: NOW });
   };
   const contractOption = async (ship: ShipSnapshot) => (await evaluate(ship)).options.find((o) => o.kind === "contract");
@@ -94,16 +94,16 @@ describe("contracts scored per ship (meta#321)", () => {
     await contracts.record(contract());
     await knob("mine.taskWeight", 0); // with mining off, "below mining" is "not positive"
     await knob("scout.creditsPerRefresh", 0);
-    const near = await planner.assignTarget({ ship: NEAR, now: NOW });
+    const near = await planner.assignTarget({ ship: NEAR, now: NOW, fleet: [NEAR] });
     expect(near).toMatchObject({ kind: "contract", contract: { contractId: "C-1" } });
     expect(near.detail).toMatchObject({ contractTravelDistance: 10, contractExpectedProfit: 100 });
     // 50 units to the market instead of 10: 40 * 5 = 200 credits of fuel more than the frozen 100 of profit allows.
-    expect((await planner.assignTarget({ ship: FAR, now: NOW })).kind).not.toBe("contract");
+    expect((await planner.assignTarget({ ship: FAR, now: NOW, fleet: [FAR] })).kind).not.toBe("contract");
   });
 
   it("the assignment detail carries the ship's own distance and profit, not the discoverer's, for a far ship that still wins", async () => {
     await contracts.record(contract({ expectedProfit: 90_000 }));
-    const far = await planner.assignTarget({ ship: FAR, now: NOW });
+    const far = await planner.assignTarget({ ship: FAR, now: NOW, fleet: [FAR] });
     expect(far).toMatchObject({ kind: "contract" });
     // 50 to the market instead of the frozen 10: 40 * 5 = 200 credits of fuel less.
     expect(far.detail).toMatchObject({ contractTravelDistance: 50, contractExpectedProfit: 89_800 });
@@ -121,7 +121,7 @@ describe("contracts scored per ship (meta#321)", () => {
     const repo = new ShipTaskRepo(pool, new FakeClock(NOW));
     const current = async (ship: ShipSnapshot) => {
       const row = await repo.getOrCreate(ship.symbol);
-      const context = await planner.loadContext("X1");
+      const context = await planner.loadContext("X1", []);
       const task = { ...row, taskKind: "contract" as const, contractId: "C-1" };
       return (planner.evaluateShip({ ship, task, taskContract: record, context, accepted: [], marketIntel: [], now: NOW })).current;
     };
@@ -144,7 +144,7 @@ describe("contracts scored per ship (meta#321)", () => {
     const lost = shipAt("LOST", "X1-NOWHERE");
     expect((await evaluate(lost)).options.find((o) => o.kind === "contract")).toBeUndefined();
     const row = await new ShipTaskRepo(pool, new FakeClock(NOW)).getOrCreate("LOST");
-    const context = await planner.loadContext("X1");
+    const context = await planner.loadContext("X1", []);
     const { current } = planner.evaluateShip({
       ship: lost, task: { ...row, taskKind: "contract", contractId: "C-1" }, taskContract: record, context, accepted: [], marketIntel: [], now: NOW,
     });
@@ -174,14 +174,14 @@ describe("contracts scored per ship (meta#321)", () => {
       new MarketIntelRepo(pool, new FakeClock(NOW))
     );
     await contracts.record(contract({ operatorAccepted: true }));
-    expect(await planner.assignTarget({ ship: FAR, now: NOW })).toMatchObject({ kind: "contract", contract: { contractId: "C-1" } });
+    expect(await planner.assignTarget({ ship: FAR, now: NOW, fleet: [FAR] })).toMatchObject({ kind: "contract", contract: { contractId: "C-1" } });
   });
 
   it("scoring two ships calls the game exactly as often with an accepted contract as without", async () => {
     const callsFor = async () => {
       calls.length = 0;
-      await planner.assignTarget({ ship: NEAR, now: NOW });
-      await planner.assignTarget({ ship: FAR, now: NOW });
+      await planner.assignTarget({ ship: NEAR, now: NOW, fleet: [NEAR] });
+      await planner.assignTarget({ ship: FAR, now: NOW, fleet: [FAR] });
       return [...calls];
     };
     const without = await callsFor();

@@ -41,6 +41,7 @@ describe("replayDecision", () => {
     systemSymbol: "X1-TEST",
     shipWaypoint: "X1-MARKET",
     currentCredits: 100_000,
+    committedCredits: 0,
     knobsUsed: { "mine.taskWeight": 1, "credit.reserveFloor": 0 },
     model: { speedUnitsPerHour: 30, overheadHours: 0.3, fuelCreditsPerUnitDistance: 5, fleetCreditsPerCycle: 5000 },
     candidates: [
@@ -63,6 +64,15 @@ describe("replayDecision", () => {
     expect(outcome.replayedChoice).toBeNull();
     expect(outcome.changed).toBe(true);
     expect(outcome.replayedCandidates.find((c) => c.waypoint === "X1-NEAR")?.excluded).toBe("reserve-floor");
+  });
+
+  it("judges the floor on the balance minus what assigned contracts had yet to buy, as the planner did (meta#198)", () => {
+    // The floor alone leaves 100 credits for the near field's 100-credit round trip; the committed spend takes them.
+    const atFloor = { "credit.reserveFloor": 99_900 };
+    expect(replayDecision(decision, atFloor).replayedChoice).toBe("X1-NEAR");
+    const committed = replayDecision({ ...decision, committedCredits: 1 }, atFloor);
+    expect(committed.replayedChoice).toBeNull();
+    expect(committed.replayedCandidates.find((c) => c.waypoint === "X1-NEAR")?.excluded).toBe("reserve-floor");
   });
 
   it("excludes what the planner would have called unviable, not just what the floor rules out", () => {

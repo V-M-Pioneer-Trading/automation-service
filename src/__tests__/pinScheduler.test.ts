@@ -76,6 +76,8 @@ describe("pinned ships and the scheduler (meta#192)", () => {
         calls.push("getContracts");
         return Promise.resolve(offered);
       },
+      // The store-only systems read every planning tick makes (meta#198); not recorded, the cases here are about the pin.
+      getKnownSystems: () => Promise.resolve([{ symbol: "X1", charted: true }]),
       acceptContract: (id: string) => {
         calls.push(`acceptContract ${id}`);
         return Promise.reject(new Error("an accept must never be reached in these cases"));
@@ -207,13 +209,13 @@ describe("pinned ships and the scheduler (meta#192)", () => {
       expect(calls).toEqual([`getShip ${SHIP}`, "planner"]);
     });
 
-    it("replan, a pin committed during its getShip: no getContracts, no acceptContract (the second getShip is the assignment's own)", async () => {
+    it("replan, a pin committed during its getShip: no getContracts, no acceptContract (one ship read serves discovery and the assignment, meta#198)", async () => {
       state.arm("live");
       await tasks().getOrCreate(SHIP);
       const s = build(fakePlanner, clientsPinningDuringGetShip());
       s.requestReplan("manual");
       await s.forceTick();
-      expect(calls).toEqual([`getShip ${SHIP}`, `getShip ${SHIP}`, "planner"]);
+      expect(calls).toEqual([`getShip ${SHIP}`, "planner"]);
     });
 
     it("tick, unpinned: discovery runs as before", async () => {
@@ -498,6 +500,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
       const clients = fakeGameClients({
         getShip: () => Promise.resolve({ ...ship(), nav: { ...ship().nav, waypointSymbol: "X1-HOME" } }),
         getContracts: () => Promise.resolve([]),
+        getKnownSystems: () => Promise.resolve([{ symbol: "X1", charted: true }]),
         getAgent: () => Promise.resolve({ credits: 1_000_000 }),
         getSystemWaypoints: () =>
           Promise.resolve([waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]), waypoint("X1-BELT", "ASTEROID_FIELD", 20), waypoint("X1-MARKET", "PLANET", 10, ["MARKETPLACE"])]),
