@@ -10,7 +10,8 @@ import { logFailure } from "../failureDetail";
 import { handControlVerdict } from "../handControl";
 import { dropManualTask } from "../manualTaskDrop";
 import { pauseStateOf, type PauseState } from "../pauseState";
-import { cannotDo } from "../shipCapability";
+import { cannotDo, unableOf, type UnableKind } from "../shipCapability";
+import type { ShipSnapshot } from "../gameClients";
 import { ShipTaskRepo, type ShipTask as ShipTaskRow, type TaskKind } from "../shipTaskRepo";
 import { withTransaction } from "../transaction";
 import { autopilotOf, clampLimit, HttpError, type AutopilotDeps, type ErrorBody } from "./support";
@@ -27,8 +28,14 @@ export interface EventsAnswer {
 // The stored task row plus what a pause makes of it (meta#197). Named `ShipTask` on purpose: the OpenAPI schema keeps
 // the name consumers generate types for. Optional in the schema so generated consumer types do not break, but always
 // sent; null means not applicable. (A line comment, so the schema gains no description.)
-export interface ShipTask extends ShipTaskRow {
+export interface ShipTaskChange extends ShipTaskRow {
   pauseState?: PauseState | null;
+}
+
+// What the two task reads answer (meta#355): the change shape plus the kinds the stored ship cannot do. Always sent, `[]`
+// when the ship can do all, when the copy has no answer for it or when the copy could not be read.
+export interface ShipTask extends ShipTaskChange {
+  unable: UnableKind[];
 }
 
 export interface ShipTasksAnswer {
@@ -37,6 +44,11 @@ export interface ShipTasksAnswer {
 
 export interface ShipTaskAnswer {
   task: ShipTask;
+}
+
+// What the four write routes answer: the row as it is after the write, without `unable` (no copy read on a write).
+export interface ShipTaskChangeAnswer {
+  task: ShipTaskChange;
 }
 
 /** Whether an operator may act on a ship by hand now (meta#191), and the state that decided it. */
@@ -58,11 +70,44 @@ export interface ContractDecisionsAnswer {
 const MAX_EVENTS_LIMIT = MAX_EVENT_PAGE;
 
 /** Adds `pauseState` to rows the caller has already read: status and mode are read here, after them, once; nothing is written and no client called. */
-function withPauseState({ state, scheduler }: AutopilotDeps, rows: ShipTaskRow[]): ShipTask[] {
+function withPauseState({ state, scheduler }: AutopilotDeps, rows: ShipTaskRow[]): ShipTaskChange[] {
   const status = state.getStatus();
   const mode = state.getMode();
   // The ship routes exist only with a scheduler; without one nothing is driven, so nothing is pausing.
   return rows.map((row) => ({ ...row, pauseState: scheduler === null ? null : pauseStateOf(row, status, mode, scheduler.lastFleet) }));
+}
+
+/** How long a task read waits for the stored copy: a hung agent-service must not hold a public read for the default 15 s. A fixed bound, not a knob. */
+const UNABLE_READ_TIMEOUT_MS = 2_000;
+
+/** One ship's `unable`, or `[]` when the ship is not in the copy or its entry is malformed: the read never fails for this field. */
+function unableOfCopy(ship: ShipSnapshot | null | undefined): UnableKind[] {
+  if (ship === undefined || ship === null) return [];
+  try {
+    return unableOf(ship);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Adds `unable` to rows already read, from the stored copy and never the game. One `GET /copy/ships` for the whole list,
+ * none for an empty one; any failure of that read (not filled, 5xx, refused, timeout) leaves every `unable` empty.
+ * shortcut: one copy read per list read, so agent-service's load grows with open dashboards; memoize it if that shows.
+ * An outage of the copy is not logged here (copy reads are public, and the tick reports it while armed).
+ */
+async function withUnable(deps: AutopilotDeps, rows: ShipTaskRow[]): Promise<ShipTask[]> {
+  const changes = withPauseState(deps, rows);
+  if (changes.length === 0) return [];
+  let copy = new Map<string, ShipSnapshot | null>();
+  try {
+    const ships = await deps.readShips?.(UNABLE_READ_TIMEOUT_MS);
+    // The copy's body is unvalidated JSON: an entry may be null or lack a symbol.
+    if (Array.isArray(ships)) copy = new Map((ships as (ShipSnapshot | null)[]).map((ship) => [ship?.symbol, ship] as const).filter((e): e is [string, ShipSnapshot | null] => typeof e[0] === "string"));
+  } catch {
+    // Fail open: `unable: []`.
+  }
+  return changes.map((change) => ({ ...change, unable: unableOfCopy(copy.get(change.shipSymbol)) }));
 }
 
 /** Runs a contracts call and answers a refusal of the domain module as the `HttpError` of the same status and message. */
@@ -148,7 +193,7 @@ export class AutopilotController extends Controller {
     await deps.lifecycle.restored.catch(() => undefined);
     const rows = await deps.tasks.listAll();
     // One state read for the whole list, after the rows: a status change landing meanwhile is shown as what it is now.
-    return { tasks: withPauseState(deps, rows) };
+    return { tasks: await withUnable(deps, rows) };
   }
 
   /** The task a ship is on. Served only when the service has a fleet scheduler (mining configured). */
@@ -162,7 +207,9 @@ export class AutopilotController extends Controller {
     if (row === null) {
       throw new HttpError(404, "no task for this ship yet");
     }
-    return { task: withPauseState(deps, [row])[0] };
+    // One ship: one stored-copy read of it, after the row (a 404 costs no call); failing open like the list.
+    const copyShip = await deps.readShip?.(shipSymbol, UNABLE_READ_TIMEOUT_MS).catch(() => undefined);
+    return { task: { ...withPauseState(deps, [row])[0], unable: unableOfCopy(copyShip) } };
   }
 
   /**
@@ -176,7 +223,7 @@ export class AutopilotController extends Controller {
   @Post("ships/{shipSymbol}/manual")
   @Response<ErrorBody>(400, "shipSymbol is not a ship symbol")
   @Response<ErrorBody>(403, "only an operator may take or return a ship")
-  public async takeManualControl(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskAnswer> {
+  public async takeManualControl(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskChangeAnswer> {
     return await this.changeManual(req, shipSymbol, "taken");
   }
 
@@ -186,7 +233,7 @@ export class AutopilotController extends Controller {
   @Response<ErrorBody>(400, "shipSymbol is not a ship symbol")
   @Response<ErrorBody>(403, "only an operator may take or return a ship")
   @Response<ErrorBody>(404, "no task for this ship yet")
-  public async returnToAutopilot(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskAnswer> {
+  public async returnToAutopilot(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskChangeAnswer> {
     return await this.changeManual(req, shipSymbol, "returned");
   }
 
@@ -209,7 +256,7 @@ export class AutopilotController extends Controller {
   @Response<ErrorBody>(409, "the ship cannot do that kind of work; the message says why")
   @Response<ErrorBody>(502, "the stored copy did not answer")
   @Response<ErrorBody>(503, "the stored copy does not exist yet")
-  public async pinShip(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskAnswer> {
+  public async pinShip(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskChangeAnswer> {
     this.requireOperator(req, shipSymbol);
     const kind: unknown = (req.body as { kind?: unknown } | undefined)?.kind;
     if (!isPinnableKind(kind)) {
@@ -238,7 +285,7 @@ export class AutopilotController extends Controller {
   @Response<ErrorBody>(400, "shipSymbol is not a ship symbol")
   @Response<ErrorBody>(403, "only an operator may pin or release a ship")
   @Response<ErrorBody>(404, "no task for this ship yet")
-  public async unpinShip(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskAnswer> {
+  public async unpinShip(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskChangeAnswer> {
     this.requireOperator(req, shipSymbol);
     return await this.changePin(req, shipSymbol, null);
   }
@@ -324,7 +371,7 @@ export class AutopilotController extends Controller {
    * serialize), the pin and its event land together, and no event is written when nothing changed. No `settled()`:
    * nothing is dropped, so there is no tick to wait for.
    */
-  private async changePin(req: ExpressRequest, shipSymbol: string, kind: TaskKind | null): Promise<ShipTaskAnswer> {
+  private async changePin(req: ExpressRequest, shipSymbol: string, kind: TaskKind | null): Promise<ShipTaskChangeAnswer> {
     const { pool, clock } = autopilotOf(req);
     const actor = actorOf(req.res as ExpressResponse);
     const task = await withTransaction(pool, async (client) => {
@@ -349,7 +396,7 @@ export class AutopilotController extends Controller {
     return { task: withPauseState(autopilotOf(req), [task])[0] };
   }
 
-  private async changeManual(req: ExpressRequest, shipSymbol: string, change: "taken" | "returned"): Promise<ShipTaskAnswer> {
+  private async changeManual(req: ExpressRequest, shipSymbol: string, change: "taken" | "returned"): Promise<ShipTaskChangeAnswer> {
     const res = req.res as ExpressResponse;
     if (kindOf(res) !== "operator") {
       throw new HttpError(403, "only an operator may take or return a ship");

@@ -52,7 +52,9 @@ export interface AutopilotDeps {
   /** Take awaits `settled()` (meta#191). Null without mining config; the ship routes are then not registered. */
   scheduler: FleetScheduler | null;
   /** One ship of the stored copy (meta#320): what a pin checks the kind against. Null without mining config, like `scheduler`. */
-  readShip: ((shipSymbol: string) => Promise<ShipSnapshot>) | null;
+  readShip: ((shipSymbol: string, timeoutMs?: number) => Promise<ShipSnapshot>) | null;
+  /** Every ship of the stored copy, one read (meta#355): what the task reads take `unable` from. Null without mining config. */
+  readShips: ((timeoutMs?: number) => Promise<ShipSnapshot[]>) | null;
   /** The Contracts read and the hand accept (meta#193). Null without mining config; the two routes are then not registered. */
   contractDecisions: { list: () => Promise<ContractDecision[]>; accept: (contractId: string, actor: string | null) => Promise<HandAcceptAnswer> } | null;
 }

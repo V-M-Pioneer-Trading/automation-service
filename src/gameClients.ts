@@ -424,9 +424,9 @@ export function createGameClients(config: {
     });
 
   return {
-    getShip: async (shipSymbol: string) => {
+    getShip: async (shipSymbol: string, timeoutMs?: number) => {
       try {
-        return await copyRead(callJson<ShipSnapshot>(`${config.agentServiceUrl}/copy/ships/${shipSymbol}`));
+        return await copyRead(callJson<ShipSnapshot>(`${config.agentServiceUrl}/copy/ships/${shipSymbol}`, undefined, timeoutMs));
       } catch (err) {
         // So an event can name the ship that was actually asked about, not
         // whichever ship the scheduler is configured for.
@@ -443,7 +443,7 @@ export function createGameClients(config: {
     getContracts: () => copyRead(callJson<Contract[]>(`${config.agentServiceUrl}/copy/contracts`)),
 
     /** Every ship of the stored copy, in one read (meta#192): what an evaluation reads instead of one `getShip` per ship. */
-    getShips: () => copyRead(callJson<ShipSnapshot[]>(`${config.agentServiceUrl}/copy/ships`)),
+    getShips: (timeoutMs?: number) => copyRead(callJson<ShipSnapshot[]>(`${config.agentServiceUrl}/copy/ships`, undefined, timeoutMs)),
 
     /** Every system navigation-service knows, answered from its store alone: it never calls SpaceTraders. */
     getKnownSystems: () => callJson<{ data: KnownSystem[] }>(`${config.navigationServiceUrl}/systems`).then((r) => r.data),
