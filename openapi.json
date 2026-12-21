@@ -790,7 +790,7 @@
           },
           "manual": {
             "type": "boolean",
-            "description": "The operator has taken manual control of this ship (meta#191). Written\nonly by `takeManualControl`/`returnToAutopilot`: `save()` and\n`recordFailure()` never list the column, so no tick can clear it."
+            "description": "The ship is under hand control (meta#191): the operator took it, or the autopilot did after sustained `denied`\n(meta#137, `takeAfterDenied`). Written only by `takeManualControl`/`returnToAutopilot`: `save()` and\n`recordFailure()` never list the column, so no tick can clear it; only the operator clears it."
           },
           "pinnedKind": {
             "allOf": [
@@ -956,7 +956,7 @@
           },
           "manual": {
             "type": "boolean",
-            "description": "The operator has taken manual control of this ship (meta#191). Written\nonly by `takeManualControl`/`returnToAutopilot`: `save()` and\n`recordFailure()` never list the column, so no tick can clear it."
+            "description": "The ship is under hand control (meta#191): the operator took it, or the autopilot did after sustained `denied`\n(meta#137, `takeAfterDenied`). Written only by `takeManualControl`/`returnToAutopilot`: `save()` and\n`recordFailure()` never list the column, so no tick can clear it; only the operator clears it."
           },
           "pinnedKind": {
             "allOf": [
