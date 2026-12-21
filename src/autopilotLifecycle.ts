@@ -13,6 +13,12 @@ import { withTransaction } from "./transaction";
  */
 export const RESTART_ACTOR = "system:restart";
 
+/**
+ * The `actor` on a ship the autopilot takes itself after sustained `denied` (meta#137): no operator made the call,
+ * and like `RESTART_ACTOR` the `system:` prefix cannot collide with a Clerk subject.
+ */
+export const AUTOPILOT_ACTOR = "system:autopilot";
+
 /** Anomaly type (and dedupe key) raised when a restart refused to resume live. */
 export const RESUMED_IN_SHADOW = "autopilot_resumed_in_shadow";
 

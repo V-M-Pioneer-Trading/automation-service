@@ -11,6 +11,7 @@ import { MarketIntelRepo } from "../marketIntelRepo";
 import { ObservationRepo } from "../observations";
 import { pauseStateOf } from "../pauseState";
 import { Planner } from "../planner";
+import { AUTOPILOT_ACTOR } from "../autopilotLifecycle";
 import { FleetScheduler, REPEATED_DENIED_THRESHOLD } from "../scheduler";
 import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
@@ -144,6 +145,8 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
       },
       getSystemWaypoints: (system: string) => {
         calls.push(`getSystemWaypoints ${system}`);
+        const fail = failing.get("getSystemWaypoints");
+        if (fail !== undefined) return Promise.reject(fail());
         return Promise.resolve(WAYPOINTS);
       },
       getAgent: () => {
@@ -562,6 +565,9 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
     const tripped = await eventsOf(REPEATED_DENIED_EVENT);
     expect(tripped.map((e) => e.detail.shipSymbol).sort()).toEqual(["A-1", "B-2"]);
     expect(tripped[0].detail).not.toHaveProperty("configuredShipSymbol");
+    // meta#137: the fifth denial of a ship's own action also takes the ship.
+    expect((await tasks.get("A-1"))?.manual).toBe(true);
+    expect((await tasks.get("B-2"))?.manual).toBe(true);
   });
 
   it("N pool ships over many ticks: one no-target pair per ship", async () => {
@@ -574,5 +580,174 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
       expect(await decisionsFor(symbol)).toHaveLength(1);
       expect((await eventsOf("planner_no_viable_target")).filter((e) => e.detail.shipSymbol === symbol)).toHaveLength(1);
     }
+  });
+
+  describe("meta#137: the autopilot takes a ship after sustained denied", () => {
+    const takenEvents = async () => eventsOf("ship_manual_control_taken");
+    const denyTicks = async (s: FleetScheduler, n = REPEATED_DENIED_THRESHOLD) => {
+      for (let i = 0; i < n; i++) await s.forceTick();
+    };
+
+    it("AC1 live: a working ship denied 5x is manual and idle, and repeated_denied_tripped is logged as before", async () => {
+      put(miner("A-1"));
+      await working("A-1");
+      failing.set("orbit A-1", () => denied("A-1"));
+      state.arm("live");
+      const s = build();
+      await denyTicks(s, REPEATED_DENIED_THRESHOLD - 1);
+      expect((await tasks.get("A-1"))?.manual).toBe(false);
+      await s.forceTick();
+      expect(await tasks.get("A-1")).toMatchObject({ manual: true, asteroidWaypoint: null, contractId: null });
+      expect(await eventsOf(REPEATED_DENIED_EVENT)).toHaveLength(1);
+      expect(await eventsOf("manual_task_dropped")).toHaveLength(1);
+    });
+
+    it("AC5 live: the event carries the autopilot actor and the reason", async () => {
+      put(miner("A-1"));
+      await working("A-1");
+      failing.set("orbit A-1", () => denied("A-1"));
+      state.arm("live");
+      await denyTicks(build());
+      const taken = await takenEvents();
+      expect(taken).toHaveLength(1);
+      expect(taken[0].detail).toEqual({ shipSymbol: "A-1", actor: AUTOPILOT_ACTOR, reason: "repeated_denied" });
+      expect(AUTOPILOT_ACTOR).toBe("system:autopilot");
+    });
+
+    it("AC5 live: a ship the operator took mid-streak gets no autopilot event", async () => {
+      put(miner("A-1"));
+      await working("A-1");
+      failing.set("orbit A-1", () => denied("A-1"));
+      state.arm("live");
+      const s = build();
+      await denyTicks(s, 2);
+      await tasks.takeManualControl("A-1");
+      await denyTicks(s, REPEATED_DENIED_THRESHOLD);
+      expect(await takenEvents()).toEqual([]);
+      expect((await tasks.get("A-1"))?.manual).toBe(true);
+    });
+
+    it("race live: the fifth denial also abandons a contract task holding delivered units: the contract is lowered once, one event", async () => {
+      const contracts = new ContractRepo(pool, clock);
+      await contracts.record(contract("C-W", { status: "assigned", unitsRequired: 10 }));
+      put(miner("A-1"));
+      const limit = (await new KnobRepo(pool).get("mine.failureRetryLimit")) * 100;
+      await working("A-1", {
+        taskKind: "contract",
+        phase: "CONTRACT_TRAVEL_TO_MARKET",
+        asteroidWaypoint: null,
+        contractId: "C-W",
+        tradeSymbol: "IRON_ORE",
+        marketWaypoint: "X1-MARKET",
+        unitsDelivered: 4,
+        unrelatedFailureCount: limit - REPEATED_DENIED_THRESHOLD,
+      });
+      failing.set("orbit A-1", () => denied("A-1"));
+      state.arm("live");
+      const s = build();
+      await denyTicks(s);
+      expect(await tasks.get("A-1")).toMatchObject({ manual: true, asteroidWaypoint: null, contractId: null });
+      expect(await contracts.get("C-W")).toMatchObject({ status: "accepted", unitsRequired: 6 });
+      expect(await takenEvents()).toHaveLength(1);
+      expect(await eventsOf("mining_task_failed")).toHaveLength(1);
+      await denyTicks(s, 2);
+      expect(await contracts.get("C-W")).toMatchObject({ unitsRequired: 6 });
+    });
+
+    it("race live: cargo at stake (the failure is only recorded): the task is dropped and the contract released once", async () => {
+      const contracts = new ContractRepo(pool, clock);
+      await contracts.record(contract("C-W", { status: "assigned", unitsRequired: 10 }));
+      put(miner("A-1"));
+      await working("A-1", {
+        taskKind: "contract",
+        phase: "CONTRACT_TRAVEL_TO_DESTINATION",
+        asteroidWaypoint: null,
+        contractId: "C-W",
+        tradeSymbol: "IRON_ORE",
+        marketWaypoint: "X1-MARKET",
+        unitsDelivered: 4,
+      });
+      failing.set("orbit A-1", () => denied("A-1"));
+      state.arm("live");
+      const s = build();
+      await denyTicks(s);
+      expect(await tasks.get("A-1")).toMatchObject({ manual: true, asteroidWaypoint: null, contractId: null });
+      expect(await contracts.get("C-W")).toMatchObject({ status: "accepted", unitsRequired: 6 });
+      expect(await takenEvents()).toHaveLength(1);
+    });
+
+    it("AC2 live: the taken ship gets no further dispatch while the other ship progresses", async () => {
+      put(miner("A-1"), miner("B-2"));
+      await working("A-1");
+      await working("B-2");
+      failing.set("orbit A-1", () => denied("A-1"));
+      state.arm("live");
+      const s = build();
+      await denyTicks(s);
+      expect((await tasks.get("A-1"))?.manual).toBe(true);
+      expect(actionsOf("B-2").length).toBeGreaterThan(0);
+      calls.length = 0;
+      await s.forceTick();
+      await s.forceTick();
+      expect(actionsOf("A-1")).toEqual([]);
+      expect((await tasks.get("B-2"))?.manual).toBe(false);
+    });
+
+    it("AC3 live: four denials then a success, or four then another failure kind, stay on autopilot", async () => {
+      put(miner("A-1"), miner("B-2"));
+      await working("A-1");
+      await working("B-2");
+      failing.set("orbit A-1", () => denied("A-1"));
+      failing.set("orbit B-2", () => denied("B-2"));
+      state.arm("live");
+      const s = build();
+      await denyTicks(s, REPEATED_DENIED_THRESHOLD - 1);
+      failing.delete("orbit A-1");
+      failing.set("orbit B-2", () => new UpstreamCallError("POST /ships/B-2/orbit: 400 no", "rejected", "POST /ships/B-2/orbit: 400", { status: 400 }));
+      await s.forceTick();
+      failing.set("orbit B-2", () => denied("B-2"));
+      await s.forceTick();
+      expect((await tasks.get("A-1"))?.manual).toBe(false);
+      expect((await tasks.get("B-2"))?.manual).toBe(false);
+      expect(await takenEvents()).toEqual([]);
+    });
+
+    it("AC4 live: the flag survives a rebuild on the same database, and back to autopilot lets the next tick assign", async () => {
+      put(miner("A-1"));
+      await working("A-1");
+      failing.set("orbit A-1", () => denied("A-1"));
+      state.arm("live");
+      const first = build();
+      await denyTicks(first);
+      expect((await tasks.get("A-1"))?.manual).toBe(true);
+      await first.stop(); // releases the dispatch lock, as a restart does
+      state = new AutopilotState();
+      state.arm("live");
+      const again = build();
+      calls.length = 0;
+      await again.forceTick();
+      expect(actionsOf("A-1")).toEqual([]);
+      expect((await tasks.get("A-1"))?.manual).toBe(true);
+      failing.clear();
+      await tasks.returnToAutopilot("A-1");
+      await again.forceTick();
+      const row = await tasks.get("A-1");
+      if (row?.asteroidWaypoint == null) {
+        const types = (await new EventLog(pool, clock).list(1000)).map((e) => `${e.type} ${JSON.stringify(e.detail)}`);
+        throw new Error(`not assigned: ${JSON.stringify(row)} ${JSON.stringify(types.slice(0, 12))}`);
+      }
+      expect(row.manual).toBe(false);
+    });
+
+    it("AC6 shadow: five denials trip the event and the ship is not manual", async () => {
+      put(miner("A-1"));
+      failing.set("getSystemWaypoints", () => denied("A-1"));
+      state.arm("shadow");
+      const s = build();
+      await denyTicks(s);
+      expect(await eventsOf(REPEATED_DENIED_EVENT)).toHaveLength(1);
+      expect((await tasks.get("A-1"))?.manual ?? false).toBe(false);
+      expect(await takenEvents()).toEqual([]);
+    });
   });
 });

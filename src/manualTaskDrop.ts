@@ -5,7 +5,7 @@ import { EventLog } from "./eventLog";
 import { idleTask, isIdle, ShipTaskRepo } from "./shipTaskRepo";
 
 /**
- * Drops the task of a ship the operator has taken by hand (meta#191), on the
+ * Drops the task of a ship taken out of autopilot (meta#191: by the operator; meta#137: by the autopilot itself after sustained `denied`), on the
  * caller's transaction. The take route runs it after the flag and after the
  * tick in flight has settled, in every mode (meta#289); the first live tick
  * runs it as a backstop; the back route runs it before it clears the flag, so

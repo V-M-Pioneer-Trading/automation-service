@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { AUTOPILOT_ACTOR } from "./autopilotLifecycle";
 import type { AutopilotMode, AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
 import { discoverAndEvaluateContracts } from "./contractDiscovery";
@@ -72,6 +73,10 @@ export const UNRELATED_FAILURE_RETRY_MULTIPLIER = 100;
  * REPLAN_INTERVAL_MS, 5 min) trips on the fifth replan, about 20 minutes after
  * the first failure, plus up to one anomaly-scheduler interval. Fixed, not a
  * knob: it is a tripwire against silent looping.
+ *
+ * It is also the point where a live autopilot stops driving the ship (meta#137): the denied run of a ship's own
+ * action (`advance`) reaching it takes the ship (`takeAfterDenied`). Denials from anywhere else (the fleet read, the
+ * planner, discovery, a replan) alert only, and shadow never takes.
  */
 export const REPEATED_DENIED_THRESHOLD = 5;
 
@@ -241,14 +246,14 @@ export class FleetScheduler {
     source: FailureSource,
     shipSymbol: string | undefined,
     extra: Record<string, unknown> = {}
-  ): Promise<void> {
+  ): Promise<number> {
     await this.deps.events.append("mining_tick_error", {
       ...(shipSymbol !== undefined ? { shipSymbol } : {}),
       request: logFailure("mining_tick_error", err),
       failureKind: verdictOf(err),
       ...extra,
     });
-    await this.noteFailure(err, source, shipSymbol);
+    return await this.noteFailure(err, source, shipSymbol);
   }
 
   /** The ship the failing call asked about, when it said so; a fleet-level failure names none (meta#198 W4). */
@@ -283,14 +288,16 @@ export class FleetScheduler {
    * checker turns that event into an anomaly, so dedupe cooldown, delivery and the stop guards are the anomaly
    * scheduler's own. Any other failure from the source breaks the run. The tick source and the replan source count
    * separately, so one incident that fails both can page once from each: by design, they are two different broken paths.
+   * Returns the run's current denied count (0 when this failure is not denied or nothing is recorded), which
+   * `handleTickFailure` reads to decide on the take (meta#137).
    */
-  private async noteFailure(err: unknown, source: FailureSource, shipSymbol: string | undefined): Promise<void> {
+  private async noteFailure(err: unknown, source: FailureSource, shipSymbol: string | undefined): Promise<number> {
     // Nothing is recorded for a loop that was stopped or an aborted fleet.
-    if (this.loop.stopped || this.deps.state.getStatus() === "aborted") return;
+    if (this.loop.stopped || this.deps.state.getStatus() === "aborted") return 0;
     const run = source === "replan" ? REPLAN_STREAK : (shipSymbol ?? FLEET_STREAK);
     if (verdictOf(err) !== "denied") {
       this.streaks.delete(run);
-      return;
+      return 0;
     }
     const key = `${shipSymbol ?? FLEET_STREAK}|${String(err)}`;
     const streak = this.streaks.get(run);
@@ -298,13 +305,14 @@ export class FleetScheduler {
     this.streaks.set(run, { key, count });
     // Every multiple, not just the first: a failure that outlasts the anomaly
     // cooldown must page again, and the cooldown dedupes the ones inside it.
-    if (count % REPEATED_DENIED_THRESHOLD !== 0) return;
+    if (count % REPEATED_DENIED_THRESHOLD !== 0) return count;
     await this.deps.events.append(REPEATED_DENIED_EVENT, {
       ...(shipSymbol !== undefined ? { shipSymbol } : {}),
       source,
       request: describeFailure(err), // already logged in full by the mining_tick_error before it
       consecutiveFailures: count,
     });
+    return count;
   }
 
   start(): void {
@@ -964,6 +972,40 @@ export class FleetScheduler {
    * never coming back.
    */
   private async handleTickFailure(task: ShipTask, err: unknown): Promise<void> {
+    const denied = await this.failTask(task, err);
+    // After the write above, never inside it: an abandon followed by a take would release a contract twice (meta#137).
+    if (denied >= REPEATED_DENIED_THRESHOLD && this.isStillLive()) await this.takeAfterDenied(task.shipSymbol);
+  }
+
+  /**
+   * The autopilot takes a ship whose own action keeps failing with the game's `denied` (meta#137): the same flag,
+   * the same task drop and the same skip as the operator's take, so a stale ship symbol after a universe reset stops
+   * looping every tick. One transaction: flag, `ship_manual_control_taken` (only when the flag changed, with the
+   * autopilot actor and the reason), then the idempotent drop. It never calls `settled()`: it runs inside the unit in
+   * flight, so waiting would deadlock. A failure of the take is logged and ends nothing; the next denial retries it
+   * (the caller's `>=`). Back to autopilot is the operator's route, unchanged.
+   */
+  private async takeAfterDenied(shipSymbol: string): Promise<void> {
+    const { pool, clock } = this.deps;
+    try {
+      await withTransaction(pool, async (client) => {
+        const { changed } = await new ShipTaskRepo(client, clock).takeManualControl(shipSymbol);
+        if (changed) {
+          await new EventLog(client, clock).append("ship_manual_control_taken", {
+            shipSymbol,
+            actor: AUTOPILOT_ACTOR,
+            reason: "repeated_denied",
+          });
+        }
+        await dropManualTask(client, clock, shipSymbol);
+      });
+    } catch (err) {
+      console.error(`automation-service: taking ${shipSymbol} after repeated denied failed:`, err);
+    }
+  }
+
+  /** Records the failure and applies the retry budget (abandon or keep); returns the ship's current denied count. */
+  private async failTask(task: ShipTask, err: unknown): Promise<number> {
     const { events, knobs, tasks, pool, clock } = this.deps;
     const shipSymbol = task.shipSymbol;
     const kind = verdictOf(err);
@@ -980,14 +1022,14 @@ export class FleetScheduler {
       unrelatedFailureCount: task.unrelatedFailureCount + (blamesTarget ? 0 : 1),
     };
     this.failedThisTick.add(shipSymbol);
-    await this.recordStepFailure(err, "tick", shipSymbol, {
+    const deniedCount = await this.recordStepFailure(err, "tick", shipSymbol, {
       failureCount: counted.failureCount,
       unrelatedFailureCount: counted.unrelatedFailureCount,
     });
 
     // Same discard invariant as the success path: an abort or a switch to
     // shadow mode mid-flight must stop this failure from mutating ship_task.
-    if (!this.isStillLive()) return;
+    if (!this.isStillLive()) return deniedCount;
 
     // Cargo already in the hold but not yet disposed of (extracted but not
     // sold, or purchased but not delivered) — abandoning the target now would
@@ -1002,7 +1044,7 @@ export class FleetScheduler {
     const spent = blamesTarget ? counted.failureCount : counted.unrelatedFailureCount;
     if (spent < retryLimit || cargoAtStake) {
       await tasks.recordFailure(counted);
-      return;
+      return deniedCount;
     }
     // Release an abandoned contract back to the pool rather than leaving it
     // permanently "assigned" to a ship that's given up on it, owing what was
@@ -1022,5 +1064,6 @@ export class FleetScheduler {
       unrelatedFailureCount: counted.unrelatedFailureCount,
       failureKind: kind,
     });
+    return deniedCount;
   }
 }
