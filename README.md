@@ -985,11 +985,11 @@ Everything the implementation deliberately doesn't do yet, in one place.
 
 **Operations**
 
-- **Metrics rollups assume a single instance.** There's no lock on them, so
-  two live replicas would each bootstrap from the same window end and
-  double-count. Ship *dispatch* no longer has this problem: it takes a
-  Postgres advisory lock, so a second replica stands by rather than driving
-  the same ship alongside the first.
+- **Rollups and dispatch each take a Postgres advisory lock** (meta#127), so a
+  second replica stands by rather than writing the same rollup window or
+  driving the same ship alongside the first. A standby rollup loop logs one
+  `metrics rollup standing by` line and takes over, from the holder's last
+  window, when the lock frees.
 - **Retention covers the event log and rollups only** ([Retention](#retention)).
   The two observation tables, `anomaly` and `contract` still grow
   indefinitely, much more slowly (one row per cycle, fired anomaly or

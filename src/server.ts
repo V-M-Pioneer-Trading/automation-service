@@ -260,7 +260,7 @@ export function createApp(options: AppOptions) {
   // Metrics and anomaly detection run independent of autopilot arm/pause/abort:
   // an idle or erroring fleet is exactly what an operator needs to hear about
   // whether or not autopilot happens to be armed right now.
-  const metricsScheduler = metrics !== undefined ? new MetricsScheduler(metricsRepo, clock, metrics.rollupIntervalMs) : null;
+  const metricsScheduler = metrics !== undefined ? new MetricsScheduler(metricsRepo, clock, metrics.rollupIntervalMs, pool) : null;
   metricsScheduler?.start();
 
   // Retention (meta#42) is housekeeping on the same footing: independent of
