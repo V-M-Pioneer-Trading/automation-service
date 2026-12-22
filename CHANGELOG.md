@@ -7,6 +7,13 @@ decisions were later reversed.
 
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+## A task starts from a docked or in-flight ship (meta#191)
+
+A ship handed back by the operator may be docked at the field it is then sent to, or still flying somewhere else. Docked: `travelTo` said "arrived", so mining went on to survey and extract, which the game refuses for a docked ship; the task failed until `mine.failureRetryLimit` abandoned it, and the planner could send the ship there again. In flight elsewhere: the wait for its landing moved the travel phase on at the wrong waypoint.
+
+- **Mining orbits first** when docked at its field (`mining_orbit`). **`travelTo` does nothing** (returns `null`) for a ship in transit to another waypoint, then navigates it once it has landed. Contract and scout travel get the second rule too; their docked-at-target start was already fine (they dock there).
+- No schema, route or knob change.
+
 ## Metrics rollups take an advisory lock (meta#127)
 
 Two replicas would each read the same `latestWindowEnd()` and write the same rollup window, double-counting it. `MetricsScheduler` now takes the `DispatchLock` under a second fixed key, `metrics:rollup`, at the start of each tick; a replica that cannot take it reads and writes nothing and logs one `console.warn` per standby spell (no event type).

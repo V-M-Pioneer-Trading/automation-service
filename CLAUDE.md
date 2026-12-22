@@ -865,6 +865,12 @@ any `detail.actor` in the body.
 - A ship `IN_TRANSIT` flips to `IN_ORBIT` by itself once `route.arrival`
   passes; `travelTo` treats "at destination and not in transit" as arrived and
   resumes a wait from `route.arrival` after a restart.
+- **A task may start from any nav state** (meta#191: the operator docks or flies a ship, then hands it back; neither
+  the planner nor `stepShip` looks at `nav.status`). Two rules keep that safe: a mining task given to a ship docked
+  at its field orbits first (`mining_orbit`; the game's extract docs say the ship must be in orbit, so `travelTo`'s
+  "arrived" is not enough there), and `travelTo` returns `null` (no action, no wait) for a ship in transit to
+  another waypoint, because a wait would move the phase on at the wrong place. Once it lands, the usual orbit/navigate
+  branches send it on. Assumes `nav.waypointSymbol` is the destination while in transit, as the game reports it.
 - `navigate` requires `IN_ORBIT` (so `travelTo` orbits first); `sell`,
   `purchase`, `refuel`, `deliver`, `getMarket`-as-refresh require `DOCKED`.
 - Refuel responses may or may not include `transaction.units`/`totalPrice`;
