@@ -32,7 +32,7 @@ export async function advanceMiningTask(ctx: TaskContext): Promise<TickResult | 
   const asteroid = requireTarget(ctx.task.asteroidWaypoint, "asteroidWaypoint");
   switch (ctx.task.phase) {
     case "TRAVEL_TO_ASTEROID":
-      return travelTo(ctx, asteroid, "SURVEY", "mining");
+      return travelToAsteroid(ctx, asteroid);
     case "SURVEY":
       return dispatchSurvey(ctx);
     case "EXTRACT":
@@ -60,6 +60,19 @@ export async function advanceMiningTask(ctx: TaskContext): Promise<TickResult | 
  * internals to make a decision the FSMs are the authority on.
  */
 export const miningCargoAtStake = (task: ShipTask): boolean => task.tradeSymbol !== null;
+
+/**
+ * Survey and extract need orbit (the game refuses extraction from a docked ship), and `travelTo` calls a ship that is
+ * already at the field arrived whatever its status. A ship the operator left docked there orbits first.
+ */
+async function travelToAsteroid(ctx: TaskContext, asteroid: string): Promise<TickResult | null> {
+  const { task, ship, clients } = ctx;
+  if (ship.nav.waypointSymbol === asteroid && ship.nav.status === "DOCKED") {
+    await clients.orbit(task.shipSymbol);
+    return { task, event: "mining_orbit", detail: { shipSymbol: task.shipSymbol } };
+  }
+  return travelTo(ctx, asteroid, "SURVEY", "mining");
+}
 
 const cooldownWait = (ctx: TaskContext, phase: "SURVEY" | "EXTRACT"): TickResult | null => {
   const { task, ship, clock } = ctx;
@@ -144,7 +157,7 @@ async function findBestMarket(
   return { waypoint: best?.waypoint ?? null, checked };
 }
 
-async function travelToMarket(ctx: TaskContext): Promise<TickResult> {
+async function travelToMarket(ctx: TaskContext): Promise<TickResult | null> {
   const { task, ship, clients} = ctx;
   if (task.marketWaypoint !== null) return travelTo(ctx, task.marketWaypoint, "SELL", "mining");
 

@@ -7,6 +7,13 @@ decisions were later reversed.
 
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+## A task starts from a docked or in-flight ship (meta#191)
+
+A ship handed back by the operator may be docked at the field it is then sent to, or still flying somewhere else. Docked: `travelTo` said "arrived", so mining went on to survey and extract, which the game refuses for a docked ship; the task failed until `mine.failureRetryLimit` abandoned it, and the planner could send the ship there again. In flight elsewhere: the wait for its landing moved the travel phase on at the wrong waypoint.
+
+- **Mining orbits first** when docked at its field (`mining_orbit`). **`travelTo` does nothing** (returns `null`) for a ship in transit to another waypoint, then navigates it once it has landed. Contract and scout travel get the second rule too; their docked-at-target start was already fine (they dock there).
+- No schema, route or knob change.
+
 ## The autopilot takes a ship after sustained denied (meta#137)
 
 A ship whose own action kept failing with the game's `403` (`denied`: a stale `MINING_SHIP_SYMBOL`, a universe reset) looped every tick with only a `repeated_denied` anomaly. In live mode the fifth identical denial of a ship's own step now also takes it: same flag, task drop and skip as the operator's take (`ship_manual_control_taken`, actor `system:autopilot`, reason `repeated_denied`), and the operator hands it back with the existing route.

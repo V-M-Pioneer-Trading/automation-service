@@ -116,13 +116,16 @@ export function measureFlight(route: NavRoute | undefined): { distance: number; 
   return { distance, hours };
 }
 
-/** Moves the ship toward `destination` one action at a time: orbit if docked, then navigate, then wait for arrival. */
+/**
+ * Moves the ship toward `destination` one action at a time: orbit if docked, then navigate, then wait for arrival.
+ * Null while the ship is in flight to somewhere other than `destination`: nothing to do until it lands.
+ */
 export async function travelTo(
   ctx: TaskContext,
   destination: string,
   arrivedPhase: TaskPhase,
   prefix: EventPrefix
-): Promise<TickResult> {
+): Promise<TickResult | null> {
   const { task, ship, clients, clock} = ctx;
   if (ship.nav.waypointSymbol === destination && ship.nav.status !== "IN_TRANSIT") {
     return {
@@ -130,6 +133,11 @@ export async function travelTo(
       event: `${prefix}_arrived`,
       detail: { shipSymbol: task.shipSymbol, waypoint: destination },
     };
+  }
+  if (ship.nav.status === "IN_TRANSIT" && ship.nav.waypointSymbol !== destination) {
+    // Flying somewhere else (a task given to a ship the operator left in flight, meta#191): a wait would move the
+    // phase on at the wrong waypoint. Do nothing until it lands; then the branches below send it on.
+    return null;
   }
   if (ship.nav.status === "IN_TRANSIT") {
     // Resuming after a restart mid-transit: pick the wait back up from the ship's own ETA.
