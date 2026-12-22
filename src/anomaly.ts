@@ -9,9 +9,24 @@ import type { EventLog } from "./eventLog";
 import { legacyErrorTextRemoved, REPEATED_DENIED_ANOMALY, REPEATED_DENIED_EVENT } from "./fleetEvents";
 import type { MetricsRepo } from "./metrics";
 
+/**
+ * Every anomaly type the service emits. Plain string literals (not `typeof` the emitters' constants):
+ * tsoa writes this union into `openapi.json`, so a consumer's wording table can be checked against it.
+ * A new emitter cannot compile without extending it.
+ */
+export type AnomalyType =
+  | "ship_idle"
+  | "earnings_stalled"
+  | "repeated_denied"
+  | "consecutive_failures"
+  | "error_rate"
+  | "market_stale"
+  | "copy_difference"
+  | "autopilot_resumed_in_shadow";
+
 export interface Anomaly {
   id: string;
-  type: string;
+  type: AnomalyType;
   dedupeKey: string;
   detectedAt: string;
   detail: Record<string, unknown>;
@@ -21,7 +36,7 @@ export interface Anomaly {
 
 /** A candidate anomaly a check has detected this tick, not yet persisted or deduped. */
 export interface AnomalyCandidate {
-  type: string;
+  type: AnomalyType;
   dedupeKey: string;
   detail: Record<string, unknown>;
 }
@@ -105,7 +120,8 @@ interface AnomalyRow extends QueryResultRow {
 function rowToAnomaly(row: AnomalyRow): Anomaly {
   return {
     id: String(row.id),
-    type: row.type,
+    // Cast: rows of the retired `credits_flat`/`profit_drop` types may still exist; the digest window is at most 7 days, so none outlives it.
+    type: row.type as AnomalyType,
     dedupeKey: row.dedupe_key,
     detectedAt: row.detected_at.toISOString(),
     detail: legacyErrorTextRemoved(row.type, row.detail),
