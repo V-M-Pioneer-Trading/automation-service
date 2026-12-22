@@ -127,7 +127,9 @@ describe("automation-service metrics rollups (meta#14)", () => {
     const rollupsBeforeRestart = ((await request(firstRun).get("/api/automation/v1/metrics/context")).body as ContextBody).rollups;
     const latestWindowEnd = rollupsBeforeRestart[0].windowEnd;
 
-    // Simulated restart: a fresh app instance, same DB, same (unadvanced) clock.
+    // Simulated restart: the old process is gone (its lock released), a fresh app
+    // instance takes over on the same DB and the same (unadvanced) clock.
+    await stopBackgroundSchedulers(firstRun);
     const restarted = app();
     // Real ticks: the claim is that the restarted scheduler *ran* and computed
     // nothing because no time had elapsed, not merely that it was idle.
@@ -139,6 +141,51 @@ describe("automation-service metrics rollups (meta#14)", () => {
     expect(rollupsAfterRestart).toHaveLength(rollupsBeforeRestart.length);
     expect(rollupsAfterRestart[0].windowEnd).toBe(latestWindowEnd);
   }, 10_000);
+
+  describe("across replicas (meta#127)", () => {
+    const windows = async () =>
+      (await pool.query<{ window_start: Date; window_end: Date }>("SELECT window_start, window_end FROM metrics_rollup ORDER BY window_end"))
+        .rows.map((r) => [r.window_start.getTime(), r.window_end.getTime()]);
+
+    it("writes one rollup per window when two replicas are both due, and the standby logs once", async () => {
+      await seedBaselineRollup();
+      const t0 = clock.now().getTime();
+      const holder = app();
+      const standby = app();
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        clock.advance(1000);
+        await forceMetricsTick(holder);
+        await forceMetricsTick(standby);
+        await forceMetricsTick(standby);
+        expect(await windows()).toEqual([[t0, t0], [t0, t0 + 1000]]);
+        const standbyWarnings = warn.mock.calls.filter((c) => String(c[0]).includes("metrics rollup standing by"));
+        expect(standbyWarnings).toHaveLength(1);
+      } finally {
+        warn.mockRestore();
+      }
+    }, 10_000);
+
+    it("hands over contiguously: a standby that skipped takes over from the holder's last window", async () => {
+      await seedBaselineRollup();
+      const t0 = clock.now().getTime();
+      const holder = app();
+      const standby = app();
+      jest.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        clock.advance(1000);
+        await forceMetricsTick(holder); // (t0, t0+1000)
+        clock.advance(1000);
+        await forceMetricsTick(standby); // skipped: the holder has the lock
+        clock.advance(1000);
+        await stopBackgroundSchedulers(holder); // releases the lock
+        await forceMetricsTick(standby); // takes over from the holder's last window_end, not from t0
+        expect(await windows()).toEqual([[t0, t0], [t0, t0 + 1000], [t0 + 1000, t0 + 3000]]);
+      } finally {
+        jest.restoreAllMocks();
+      }
+    }, 10_000);
+  });
 });
 
 /**

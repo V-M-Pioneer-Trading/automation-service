@@ -47,12 +47,12 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `legacyScrub.ts` | `LegacyErrorTextScrubber`: the #45 background walk that removes pre-#45 error text from old rows, in small batches after listen; progress in `maintenance_progress` | fleetEvents |
 | `transaction.ts` | `withTransaction(pool, fn)` | pg |
 | `intervalLoop.ts` | `IntervalLoop`: the one guarded timer every scheduler runs on | nothing |
-| `dispatchLock.ts` | `DispatchLock`: Postgres advisory lock making "one process drives the fleet" true across processes (key `dispatch:fleet`) | pg, crypto |
+| `dispatchLock.ts` | `DispatchLock`: Postgres advisory lock making "one process drives the fleet" true across processes. Two users, one key each: `dispatch:fleet` (the scheduler) and `metrics:rollup` (`MetricsScheduler`, meta#127) | pg, crypto |
 | `fleetEvents.ts` | The event vocabulary: task progress, failed actions, credits arriving. SQL predicates only, no I/O | nothing |
 | `anomaly.ts` | `AnomalyRepo` (owns the `anomaly` table), and `AnomalyChecker` — six read-only checks that take **no `Pool` and no `KnobRepo`**: they judge, they don't retrieve | knobs (types only), marketIntel, eventLog, metrics |
 | `anomalyScheduler.ts` | Runs checks (fleet-wide `runFleetChecks` once; `runShipChecks` for each non-manual ship of the stored copy, one `getShips` read per tick, skipped for that tick when the read fails, meta#198), dedupes, persists, delivers, requests replans | anomaly, webhookDelivery |
 | `webhookDelivery.ts` | `WebhookDelivery` (POST with retry/backoff) and the body formats (`generic`, `telegram`). `telegram` is a Bot API `sendMessage` body, plain text (never add `parse_mode`); delivered means 2xx **and** `"ok": true`, and `error_code` 429's `retry_after` counts as a `Retry-After`. **The URL holds the bot token: never log it, `String(err)` or an error's message** (undici quotes the URL in some); failed attempts log only through `describeFetchFailure` and the status/`error_code`. The chat format builds one line from fields chosen per type in `SUMMARIES`; **never the raw `detail`** (free text; before #45, upstream error text). `repeated_denied`'s `request` stays out too, as defense in depth. `deliver(anomaly, signal)` takes the anomaly scheduler's stop signal, so a shutdown never waits out a backoff or a 429 `Retry-After`; a 429 ends the tick's sending. A new anomaly type that should say more than its name adds an entry there, with only short-token or numeric fields | anomaly (types only) |
-| `metrics.ts`, `metricsScheduler.ts` | Rollups over `event_log` windows | eventLog table, fleetEvents |
+| `metrics.ts`, `metricsScheduler.ts` | Rollups over `event_log` windows. `MetricsScheduler` takes a `Pool` and a `DispatchLock` on `metrics:rollup` each tick before any read; a standby keeps no `windowStart` and logs once; `stop()` drains, then releases (meta#127) | eventLog table, fleetEvents |
 | `universeReset.ts` | `UniverseResetWatcher` (meta#352): polls auth-service's public status for `resetDate` (once at start, then every `RESET_CHECK_INTERVAL_MS` = 60 s, fixed), and on a later date than the persisted one (`universe_reset` row) deletes `market_intel`, `mining_observation`, `travel_observation`, stores the date and appends `universe_reset_dropped` in one transaction. No game client, no replan, no reconcile | eventLog, intervalLoop, transaction |
 | `retentionScheduler.ts` | `RetentionScheduler`: one bounded prune of `event_log` and `metrics_rollup` per tick, fixed `RETENTION_DAYS` (meta#42). What may never be deleted is the repos' call (`pruneBefore`) | eventLog, metrics |
 | `testSupport/fakeClock.ts`, `testSupport/fakeGameClients.ts` | The adapters for the `Clock` and `GameClients` seams. One each, shared — not one per test file | test-only |
@@ -116,6 +116,11 @@ for callers who look there first.
   *before* releasing, or a standby would start dispatching alongside an
   in-flight tick. The lock holds a pooled connection for as long as it is
   held, so a `pool.end()` without a preceding `stop()` will wait forever.
+  The metrics rollup loop takes the same lock class under its own key
+  (`metrics:rollup`, meta#127) on the same terms: the lock comes before any
+  read, a standby writes nothing and logs one `console.warn` per spell, and
+  `stop()` drains, then releases. Its cached window start lives only while it
+  holds the lock.
 - **Discovery refreshes owed units from the list it already read** (meta#279):
   `refreshFromGame` lowers an `accepted` row to the game's remaining units (never
   raises it, never touches `assigned` rows) and marks a hand-fulfilled one `fulfilled`. It also promotes a `declined` row the copy shows accepted to `accepted` (`fulfilled` if fulfilled), `operator_accepted` true, and returns those ids so discovery logs one `contract_reconciled` each, with no game call (meta#193): the heal of a crash after the game accepted, an accept by the old Accept button (agent-service direct) and a standby replica. **Known limits:** it runs only when discovery runs (skipped for a ship pinned away from contracts, manual, or not live); its `UPDATE` waits on a press's row lock (up to 35 s), so a tick that runs discovery then waits behind a slow press; the promotion and its `contract_reconciled` event are two statements (a crash between loses the event).
@@ -420,7 +425,7 @@ for callers who look there first.
   before `listen`, and exits 1 if it failed (the orchestrator retries).
 - **Shutdown is not an abort.** `shutdownStepsFor` runs: close the lifecycle
   (later changes answer 503; accepted ones finish persisting) → stop all four
-  schedulers (each drains its tick; the fleet loop releases its dispatch lock)
+  schedulers (each drains its tick; the fleet and metrics loops release their locks)
   → `server.close()` → `pool.end()`. The lifecycle closes first so nothing can
   `start()` a loop after it has been stopped, and the pool closes last because
   `DispatchLock` holds a pooled connection (see above). A step that throws
