@@ -472,13 +472,27 @@
         "type": "object",
         "additionalProperties": true
       },
+      "AnomalyType": {
+        "type": "string",
+        "enum": [
+          "ship_idle",
+          "earnings_stalled",
+          "repeated_denied",
+          "consecutive_failures",
+          "error_rate",
+          "market_stale",
+          "copy_difference",
+          "autopilot_resumed_in_shadow"
+        ],
+        "description": "Every anomaly type the service emits. Plain string literals (not `typeof` the emitters' constants):\ntsoa writes this union into `openapi.json`, so a consumer's wording table can be checked against it.\nA new emitter cannot compile without extending it."
+      },
       "Anomaly": {
         "properties": {
           "id": {
             "type": "string"
           },
           "type": {
-            "type": "string"
+            "$ref": "#/components/schemas/AnomalyType"
           },
           "dedupeKey": {
             "type": "string"

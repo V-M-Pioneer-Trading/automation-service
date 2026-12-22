@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { AnomalyRepo } from "../anomaly";
-import type { Anomaly, AnomalyCandidate, AnomalyChecker } from "../anomaly";
+import type { Anomaly, AnomalyCandidate, AnomalyChecker, AnomalyType } from "../anomaly";
 import { AnomalyScheduler } from "../anomalyScheduler";
 import { AutopilotState } from "../autopilotState";
 import { createPool, migrate } from "../db";
@@ -60,7 +60,7 @@ function gate(): Gate {
 const DELIVERED: DeliveryResult = { delivered: true, rateLimited: false };
 const RATE_LIMITED: DeliveryResult = { delivered: false, rateLimited: true };
 
-const candidate = (n: number): AnomalyCandidate => ({ type: "test_anomaly", dedupeKey: `test:${String(n)}`, detail: { n } });
+const candidate = (n: number): AnomalyCandidate => ({ type: "test_anomaly" as AnomalyType, dedupeKey: `test:${String(n)}`, detail: { n } });
 
 describe("anomaly scheduler stop guards", () => {
   let pool: Pool;

@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { AnomalyChecker, AnomalyRepo } from "../anomaly";
+import type { AnomalyType } from "../anomaly";
 import { AnomalyScheduler } from "../anomalyScheduler";
 import { AutopilotState } from "../autopilotState";
 import { createPool, migrate } from "../db";
@@ -110,7 +111,7 @@ describe("anomaly tick over a fleet", () => {
   it("a failed copy read skips the per-ship checks only: fleet-wide anomalies and redelivery still run", async () => {
     copy = new Error("copy not filled");
     await new EventLog(pool, clock).append("repeated_denied_tripped", { shipSymbol: "S-1" });
-    const stale = await repo.record({ type: "earlier", dedupeKey: "earlier", detail: {} });
+    const stale = await repo.record({ type: "earlier" as AnomalyType, dedupeKey: "earlier", detail: {} });
     const deliver = jest.fn(() => Promise.resolve({ delivered: true, rateLimited: false }));
     await build({ deliver } as unknown as WebhookDelivery).forceTick();
     expect(await keys()).toEqual(["earlier", "repeated_denied:S-1"]);

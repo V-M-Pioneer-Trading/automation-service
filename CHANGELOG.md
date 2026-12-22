@@ -7,6 +7,11 @@ decisions were later reversed.
 
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
+
+## Anomaly types are a string-literal union (meta#257)
+
+`Anomaly.type` and `AnomalyCandidate.type` are `AnomalyType`, the eight emitted types as plain literals, so `openapi.json` carries them as an `AnomalyType` enum and command-interface can check its wording table against it. No runtime change: stored rows are cast, and rows of the retired `credits_flat`/`profit_drop` types age out with the 7-day digest window.
+
 ## Metrics rollups take an advisory lock (meta#127)
 
 Two replicas would each read the same `latestWindowEnd()` and write the same rollup window, double-counting it. `MetricsScheduler` now takes the `DispatchLock` under a second fixed key, `metrics:rollup`, at the start of each tick; a replica that cannot take it reads and writes nothing and logs one `console.warn` per standby spell (no event type).
