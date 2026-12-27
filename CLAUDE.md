@@ -824,7 +824,7 @@ any `detail.actor` in the body.
 - Numeric columns come back from `pg` as strings for `NUMERIC` and as numbers
   for `DOUBLE PRECISION`; the row mappers `Number(...)` everything to be safe.
 - `ship_task.updated_at` is stamped by every `save()` and is what `ship_idle`
-  measures from (together with `waiting_until`, and the copy snapshot's `route.arrival` while it shows the ship `IN_TRANSIT`: `runShipChecks` takes the snapshot from the anomaly tick's one `getShips` read, so a ship handed back mid-flight, whose travel records no wait, does not page before it lands). `recordFailure()` deliberately
+  measures from (together with `waiting_until`, and the copy snapshot's `route.arrival` when that is later, whatever status the copy shows: `runShipChecks` takes the snapshot from the anomaly tick's one `getShips` read, so a ship handed back mid-flight, whose travel records no wait, does not page before it lands). `recordFailure()` deliberately
   does not stamp it — see the invariant above. `ship_task.manual` (meta#191) is
   written only by the take/back routes (`takeManualControl`, `returnToAutopilot`);
   `save()` and `recordFailure()` never list it, and back stamps `updated_at`.

@@ -106,7 +106,10 @@ describe("anomaly tick over a fleet", () => {
     clock.advance(3_600_000 + 5 * 60_000);
     await s.forceTick();
     expect(await keys()).toEqual([]); // landed five minutes ago: under the threshold
-    clock.advance(24 * 3_600_000);
+    flying.nav.status = "IN_ORBIT"; // the copy now shows it landed; the landing time still counts
+    await s.forceTick();
+    expect(await keys()).toEqual([]);
+    clock.advance(6 * 60_000); // eleven minutes after landing, threshold ten
     await s.forceTick();
     expect(await keys()).toEqual(["ship_idle:S-1"]);
   });

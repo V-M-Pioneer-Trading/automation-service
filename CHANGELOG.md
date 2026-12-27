@@ -13,7 +13,7 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 A ship handed back by the operator may be docked at the field it is then sent to, or still flying somewhere else. Docked: `travelTo` said "arrived", so mining went on to survey and extract, which the game refuses for a docked ship; the task failed until `mine.failureRetryLimit` abandoned it, and the planner could send the ship there again. In flight elsewhere: the wait for its landing moved the travel phase on at the wrong waypoint.
 
 - **Mining orbits first** when docked at its field (`mining_orbit`). **`travelTo` does nothing** (returns `null`) for a ship in transit to another waypoint, then navigates it once it has landed. Contract and scout travel get the second rule too; their docked-at-target start was already fine (they dock there).
-- `ship_idle` does not count the rest of a flight the stored copy shows the ship in: the anomaly tick hands each ship of its one copy read to the check, and the idle clock starts at `route.arrival`. A ship handed back mid-flight has no recorded wait, so it would otherwise page while correctly waiting to land.
+- `ship_idle` does not count a flight the stored copy shows the ship in (or just out of): the anomaly tick hands each ship of its one copy read to the check, and the idle clock starts at `route.arrival`. A ship handed back mid-flight has no recorded wait, so it would otherwise page while correctly waiting to land.
 - No schema, route or knob change.
 
 ## Anomaly types are a string-literal union (meta#257)

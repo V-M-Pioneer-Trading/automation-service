@@ -226,14 +226,17 @@ export class AnomalyChecker {
    *
    * A flight the row does not record counts too (meta#191): a ship handed back
    * mid-flight gets a task whose travel does nothing until it lands, so no
-   * wait is written. The copy snapshot says when it lands, and the clock
+   * wait is written. The copy snapshot says when it lands (or landed), and the clock
    * starts there. Landing is not progress: once `route.arrival` has passed,
    * the usual threshold applies again.
    */
   private checkShipIdle(shipSymbol: string, task: ShipTask, now: Date, knobs: KnobValues, ship?: ShipSnapshot): AnomalyCandidate | null {
     const thresholdMinutes = knobs["anomaly.shipIdleMinutes"];
     const recorded = task.waitingUntil !== null && task.waitingUntil > task.updatedAt ? task.waitingUntil : task.updatedAt;
-    const landing = ship?.nav.status === "IN_TRANSIT" ? Date.parse(ship.nav.route.arrival) : NaN;
+    // Read by hand: a copy row without `nav` must not throw, or the caller drops every ship check of the tick.
+    // No status test: a snapshot that already shows the ship landed still says when, and the flight before it was not idleness.
+    const nav = ship?.nav as Partial<ShipSnapshot["nav"]> | undefined;
+    const landing = Date.parse(nav?.route?.arrival ?? "");
     const idleSince = landing > recorded.getTime() ? new Date(landing) : recorded;
     const idleMinutes = (now.getTime() - idleSince.getTime()) / 60_000;
     if (idleMinutes <= thresholdMinutes) return null;
