@@ -154,3 +154,26 @@ describe("openapi.json error answers", () => {
     for (const { schema } of declared) expect(schema).toEqual({ $ref: ERROR_REF });
   });
 });
+
+// command-interface checks its wording table against this enum; a plain-string `type` would leave it nothing to read.
+describe("openapi.json anomaly types", () => {
+  const spec = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "openapi.json"), "utf8")) as {
+    components: { schemas: Record<string, { enum: string[]; properties: Record<string, { $ref: string }> }> };
+  };
+
+  it("carries the eight emitted types as an enum behind Anomaly.type", () => {
+    expect(spec.components.schemas.Anomaly.properties.type.$ref).toBe("#/components/schemas/AnomalyType");
+    expect([...spec.components.schemas.AnomalyType.enum].sort()).toEqual(
+      [
+        "autopilot_resumed_in_shadow",
+        "consecutive_failures",
+        "copy_difference",
+        "earnings_stalled",
+        "error_rate",
+        "market_stale",
+        "repeated_denied",
+        "ship_idle",
+      ]
+    );
+  });
+});

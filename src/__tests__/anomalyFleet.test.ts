@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { AnomalyChecker, AnomalyRepo } from "../anomaly";
+import type { AnomalyType } from "../anomaly";
 import { AnomalyScheduler } from "../anomalyScheduler";
 import { AutopilotState } from "../autopilotState";
 import { createPool, migrate } from "../db";
@@ -91,6 +92,25 @@ describe("anomaly tick over a fleet", () => {
     expect(await keys()).toEqual(["ship_idle:S-1"]);
   });
 
+  it("a ship still in a flight the row does not record is not idle until it has landed and the threshold passed again (meta#191)", async () => {
+    const landsAt = new Date(clock.now().getTime() + 2 * 3_600_000);
+    const flying = ship("S-1");
+    flying.nav.status = "IN_TRANSIT";
+    flying.nav.route = { arrival: landsAt.toISOString() };
+    copy = [flying];
+    await row("S-1", { mining: true });
+    const s = build();
+    clock.advance(3_600_000);
+    await s.forceTick();
+    expect(await keys()).toEqual([]);
+    clock.advance(3_600_000 + 5 * 60_000);
+    await s.forceTick();
+    expect(await keys()).toEqual([]); // landed five minutes ago: under the threshold
+    clock.advance(24 * 3_600_000);
+    await s.forceTick();
+    expect(await keys()).toEqual(["ship_idle:S-1"]);
+  });
+
   it("consecutive_failures is raised for a ship that is not the first", async () => {
     copy = [ship("S-1"), ship("S-2")];
     await row("S-1", { mining: true });
@@ -110,7 +130,7 @@ describe("anomaly tick over a fleet", () => {
   it("a failed copy read skips the per-ship checks only: fleet-wide anomalies and redelivery still run", async () => {
     copy = new Error("copy not filled");
     await new EventLog(pool, clock).append("repeated_denied_tripped", { shipSymbol: "S-1" });
-    const stale = await repo.record({ type: "earlier", dedupeKey: "earlier", detail: {} });
+    const stale = await repo.record({ type: "earlier" as AnomalyType, dedupeKey: "earlier", detail: {} });
     const deliver = jest.fn(() => Promise.resolve({ delivered: true, rateLimited: false }));
     await build({ deliver } as unknown as WebhookDelivery).forceTick();
     expect(await keys()).toEqual(["earlier", "repeated_denied:S-1"]);

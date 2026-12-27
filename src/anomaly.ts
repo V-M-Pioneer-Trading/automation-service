@@ -1,6 +1,7 @@
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
+import type { ShipSnapshot } from "./gameClients";
 import type { KnobValues } from "./knobs";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import type { ShipTask } from "./shipTaskRepo";
@@ -9,9 +10,24 @@ import type { EventLog } from "./eventLog";
 import { legacyErrorTextRemoved, REPEATED_DENIED_ANOMALY, REPEATED_DENIED_EVENT } from "./fleetEvents";
 import type { MetricsRepo } from "./metrics";
 
+/**
+ * Every anomaly type the service emits. Plain string literals (not `typeof` the emitters' constants):
+ * tsoa writes this union into `openapi.json`, so a consumer's wording table can be checked against it.
+ * A new emitter cannot compile without extending it.
+ */
+export type AnomalyType =
+  | "ship_idle"
+  | "earnings_stalled"
+  | "repeated_denied"
+  | "consecutive_failures"
+  | "error_rate"
+  | "market_stale"
+  | "copy_difference"
+  | "autopilot_resumed_in_shadow";
+
 export interface Anomaly {
   id: string;
-  type: string;
+  type: AnomalyType;
   dedupeKey: string;
   detectedAt: string;
   detail: Record<string, unknown>;
@@ -21,7 +37,7 @@ export interface Anomaly {
 
 /** A candidate anomaly a check has detected this tick, not yet persisted or deduped. */
 export interface AnomalyCandidate {
-  type: string;
+  type: AnomalyType;
   dedupeKey: string;
   detail: Record<string, unknown>;
 }
@@ -105,7 +121,8 @@ interface AnomalyRow extends QueryResultRow {
 function rowToAnomaly(row: AnomalyRow): Anomaly {
   return {
     id: String(row.id),
-    type: row.type,
+    // Cast: rows of the retired `credits_flat`/`profit_drop` types may still exist; the digest window is at most 7 days, so none outlives it.
+    type: row.type as AnomalyType,
     dedupeKey: row.dedupe_key,
     detectedAt: row.detected_at.toISOString(),
     detail: legacyErrorTextRemoved(row.type, row.detail),
@@ -185,7 +202,7 @@ export class AnomalyChecker {
    * caller for each ship of the fleet (meta#198). No read: it judges the row it
    * is given, with the `knobs` snapshot of the tick.
    */
-  runShipChecks(shipSymbol: string, task: ShipTask, knobs: KnobValues): AnomalyCandidate[] {
+  runShipChecks(shipSymbol: string, task: ShipTask, knobs: KnobValues, ship?: ShipSnapshot): AnomalyCandidate[] {
     // A manual ship (meta#191) is the operator's: the autopilot neither expects
     // it to move nor counts its failures.
     if (task.manual) return [];
@@ -194,7 +211,7 @@ export class AnomalyChecker {
     // (meta#192): neither is stuck, and a page cannot help.
     const waiting = isIdle(task);
     return [
-      miningActive && !waiting ? this.checkShipIdle(shipSymbol, task, this.clock.now(), knobs) : null,
+      miningActive && !waiting ? this.checkShipIdle(shipSymbol, task, this.clock.now(), knobs, ship) : null,
       // The sum, not either counter: this check's question is "has this ship
       // stopped getting anywhere", and it does not care whose fault that is.
       this.checkConsecutiveFailures(shipSymbol, task.failureCount + task.unrelatedFailureCount, knobs),
@@ -206,10 +223,18 @@ export class AnomalyChecker {
    * inside a wait it was told to sit through — a flight, a cooldown — is not
    * idleness, so a long transit doesn't page; the clock starts when the wait
    * ends and the row still hasn't moved.
+   *
+   * A flight the row does not record counts too (meta#191): a ship handed back
+   * mid-flight gets a task whose travel does nothing until it lands, so no
+   * wait is written. The copy snapshot says when it lands, and the clock
+   * starts there. Landing is not progress: once `route.arrival` has passed,
+   * the usual threshold applies again.
    */
-  private checkShipIdle(shipSymbol: string, task: ShipTask, now: Date, knobs: KnobValues): AnomalyCandidate | null {
+  private checkShipIdle(shipSymbol: string, task: ShipTask, now: Date, knobs: KnobValues, ship?: ShipSnapshot): AnomalyCandidate | null {
     const thresholdMinutes = knobs["anomaly.shipIdleMinutes"];
-    const idleSince = task.waitingUntil !== null && task.waitingUntil > task.updatedAt ? task.waitingUntil : task.updatedAt;
+    const recorded = task.waitingUntil !== null && task.waitingUntil > task.updatedAt ? task.waitingUntil : task.updatedAt;
+    const landing = ship?.nav.status === "IN_TRANSIT" ? Date.parse(ship.nav.route.arrival) : NaN;
+    const idleSince = landing > recorded.getTime() ? new Date(landing) : recorded;
     const idleMinutes = (now.getTime() - idleSince.getTime()) / 60_000;
     if (idleMinutes <= thresholdMinutes) return null;
     return {

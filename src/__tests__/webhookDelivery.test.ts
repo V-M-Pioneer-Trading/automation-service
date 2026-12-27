@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { Anomaly } from "../anomaly";
+import type { Anomaly, AnomalyType } from "../anomaly";
 import {
   CHAT_MESSAGE_MAX_CHARS,
   TELEGRAM_TEXT_MAX_CHARS,
@@ -25,9 +25,10 @@ const CHAT_ID = "-1001234567890";
 const BOT_TOKEN = "987654321:AAH-SECRETtokenPART_xyz";
 const TELEGRAM_URL = `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`;
 
+// Types are free strings here: the formatters handle unknown types on purpose.
 const anomaly = (type: string, detail: Record<string, unknown>): Anomaly => ({
   id: "42",
-  type,
+  type: type as AnomalyType,
   dedupeKey: `${type}:key`,
   detectedAt: DETECTED_AT,
   detail,

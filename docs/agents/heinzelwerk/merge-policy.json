@@ -4,5 +4,5 @@
   "deny_paths": [],
   "require_checks": true,
   "require_validation": true,
-  "merge_method": "squash"
+  "merge_method": "merge"
 }

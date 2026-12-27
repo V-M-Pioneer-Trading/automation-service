@@ -212,7 +212,8 @@ export class AnomalyScheduler {
     try {
       const ships = await gameClients.getShips();
       const rows = await tasks.listFor(ships.map((s) => s.symbol));
-      return rows.flatMap((row) => checker.runShipChecks(row.shipSymbol, row, knobValues));
+      const bySymbol = new Map(ships.map((s) => [s.symbol, s]));
+      return rows.flatMap((row) => checker.runShipChecks(row.shipSymbol, row, knobValues, bySymbol.get(row.shipSymbol)));
     } catch {
       return [];
     }
