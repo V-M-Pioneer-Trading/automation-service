@@ -16,7 +16,7 @@ import type { AnomalyConfig } from "./anomalyScheduler";
 import { AnomalyScheduler } from "./anomalyScheduler";
 import { CopyDifferenceCursor, CopyDifferenceSource } from "./copyDifferences";
 import { CopyReconciler } from "./copyReconcile";
-import { declaring, HELD_BODY_ERROR, routePolicy, type Policy, type Registrar } from "./auth";
+import { declaring, HELD_BODY_ERROR, routePolicy, type Registrar } from "./auth";
 import { AutopilotLifecycle, LifecycleClosedError } from "./autopilotLifecycle";
 import { AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
@@ -164,10 +164,6 @@ export interface AppOptions {
    * token no center recognises, which fails safe rather than open. The entrypoint and `createTestApp` both supply one.
    */
   authTokenSource?: M2MTokenSource;
-  /** Replaces the policy table for the tsoa routes (tests). */
-  policy?: Policy;
-  /** Replaces tsoa's RegisterRoutes (tests); receives the declaring registrar. */
-  registerRoutes?: (registrar: Registrar) => void;
 }
 
 export function createApp(options: AppOptions) {
@@ -183,10 +179,6 @@ export function createApp(options: AppOptions) {
     universeReset,
     corsAllowedOrigin = "http://localhost:3000",
     authTokenSource,
-    policy = routePolicy,
-    registerRoutes = (r) => {
-      RegisterRoutes(r as never);
-    },
   } = options;
 
   // secured(): a route registered on the app below without a
@@ -367,7 +359,7 @@ export function createApp(options: AppOptions) {
   }
   if (metricsScheduler === null) omitted.add("GET /api/automation/v1/metrics/context");
   if (anomalyScheduler === null) omitted.add("GET /api/automation/v1/anomalies/digest");
-  registerRoutes(declaring(app as unknown as Registrar, auth, policy, omitted));
+  RegisterRoutes(declaring(app as unknown as Registrar, auth, routePolicy, omitted) as never);
 
   // Express' default 404 is an HTML page; every other answer from this service
   // is JSON, so a mistyped path shouldn't be the one a caller can't parse.

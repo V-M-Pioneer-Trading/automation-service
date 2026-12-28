@@ -7,11 +7,12 @@ import type { Pool } from "pg";
 import request from "supertest";
 import { routePolicy } from "../auth";
 import { createPool, migrate } from "../db";
-import { createApp } from "../server";
+import { createApp, type AppOptions } from "../server";
 import { bearer, inProcessIntrospector } from "../testSupport/authTokens";
 import { createTestApp } from "../testSupport/createTestApp";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
+import { createAppWithRoutes, type RouteOverrides } from "../testSupport/routeOverrides";
 
 const V1 = "/api/automation/v1";
 
@@ -33,15 +34,33 @@ describe("the tsoa routes in createApp", () => {
 
   const build = (extra: Partial<Parameters<typeof createApp>[0]> = {}) =>
     createApp({ pool, auth: createExpressAuth(inProcessIntrospector), ...extra });
+  const buildWithRoutes = (overrides: RouteOverrides) =>
+    createAppWithRoutes({ pool, auth: createExpressAuth(inProcessIntrospector) }, overrides);
+
+  it("reads neither a policy nor a registerRoutes option: the policy table and tsoa's routes are not the caller's to replace", () => {
+    const registerRoutes = jest.fn();
+    const options = { pool, auth: createExpressAuth(inProcessIntrospector), policy: {}, registerRoutes };
+    expect(() => createApp(options as Parameters<typeof createApp>[0])).not.toThrow();
+    expect(registerRoutes).not.toHaveBeenCalled();
+  });
+
+  it("does not type a policy or a registerRoutes option", () => {
+    const base = { pool, auth: createExpressAuth(inProcessIntrospector) };
+    // @ts-expect-error AppOptions has no policy: production code cannot replace the route policy
+    const withPolicy: AppOptions = { ...base, policy: routePolicy };
+    // @ts-expect-error AppOptions has no registerRoutes: production code cannot replace tsoa's routes
+    const withRoutes: AppOptions = { ...base, registerRoutes: () => undefined };
+    expect([withPolicy, withRoutes]).toHaveLength(2);
+  });
 
   it("refuses startup when a registered route has no policy entry", () => {
     const withoutHealth = Object.fromEntries(Object.entries(routePolicy).filter(([key]) => key !== "GET /health")) as typeof routePolicy;
-    expect(() => build({ policy: withoutHealth })).toThrow(/route GET \/health declares no credential requirement/);
+    expect(() => buildWithRoutes({ policy: withoutHealth })).toThrow(/route GET \/health declares no credential requirement/);
   });
 
   it("refuses startup for a route registered through the registrar that the policy does not list", () => {
     expect(() =>
-      build({
+      buildWithRoutes({
         registerRoutes: (registrar) => {
           (registrar.get as (path: string, h: unknown) => void)("/unlisted", () => undefined);
         },
@@ -78,7 +97,7 @@ describe("the tsoa routes in createApp", () => {
   });
 
   it("answers a tsoa validation error in the service's error shape", async () => {
-    const app = build({
+    const app = buildWithRoutes({
       policy: { ...routePolicy, "GET /throwaway": "ignore" },
       registerRoutes: (registrar) => {
         (registrar.get as (path: string, h: unknown) => void)("/throwaway", (_req: Request, _res: Response, next: NextFunction) => {
@@ -104,7 +123,19 @@ describe("the tsoa routes in createApp", () => {
   });
 });
 
+const sources = (dir: string): string[] =>
+  fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) return ["__tests__", "generated", "testSupport"].includes(entry.name) ? [] : sources(file);
+    return file.endsWith(".ts") ? [file] : [];
+  });
+
 describe("server.ts", () => {
+  it("is the only way production builds an app: no source file mentions the test-only route overrides", () => {
+    const mentioning = sources(path.join(__dirname, "..")).filter((file) => /routeOverrides|createAppWithRoutes/.test(fs.readFileSync(file, "utf8")));
+    expect(mentioning).toEqual([]);
+  });
+
   it("registers no route inline: every route is a controller behind the policy table", () => {
     const source = fs.readFileSync(path.join(__dirname, "..", "server.ts"), "utf8");
     expect(source).not.toMatch(/\b(?:app|api)\.(?:get|post|put|patch|delete)\(/);
