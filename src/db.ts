@@ -200,6 +200,26 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   // units bought, 100 fuel each). A row carries whichever it
   // observed, so both columns are nullable and each calibration reads only
   // the rows that inform it.
+  // One row per flight the autopilot made (meta#392). Kept apart from travel_observation: that one is calibration's
+  // newest-rows read and is never pruned; these rows go after RETENTION_DAYS. NULL means the answer did not say.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS flight_observation (
+      id BIGSERIAL PRIMARY KEY,
+      observed_at TIMESTAMPTZ NOT NULL,
+      ship_symbol TEXT NOT NULL,
+      frame_symbol TEXT,
+      engine_symbol TEXT,
+      flight_mode TEXT,
+      origin_waypoint TEXT,
+      destination_waypoint TEXT NOT NULL,
+      distance DOUBLE PRECISION,
+      fuel_consumed DOUBLE PRECISION,
+      hours DOUBLE PRECISION
+    )
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS flight_observation_observed_at_idx ON flight_observation (observed_at)
+  `);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS travel_observation (
       id BIGSERIAL PRIMARY KEY,

@@ -23,3 +23,13 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-28 README.md:128: was "R[ship refuels] -->|units, credits| T" → now "market units, credits", see src/taskFsm.ts `refuelShip`; why: meta#459
 - 2026-12-28 README.md:990: was (no entry) → now the known limitation "Contracts evaluated before meta#459 keep the old fuel cost.", see src/planner.ts `evaluateContract`; why: `expected_profit` is frozen at discovery
 - 2026-12-28 CHANGELOG.md:11: was (no entry) → now the entry "The measured fuel price is per distance again (meta#459)", see src/observations.ts; why: CLAUDE.md Conventions ask for an entry for a change a later reviewer would want explained
+- 2026-12-29 README.md:135: was (no entry) → now the `flight_observation` paragraph under the measured facts, see src/taskFsm.ts `flightRecord`; why: meta#392
+- 2026-12-29 README.md:664: was two pruned tables → now three, flights with no newest page, see src/retentionScheduler.ts; why: meta#392
+- 2026-12-29 README.md:696: was three tables → now four with `flight_observation`, see src/universeReset.ts; why: meta#392
+- 2026-12-29 README.md:1033: was "Retention covers the event log and rollups only" → now "event log, rollups and flights only"; why: meta#392
+- 2026-12-29 CLAUDE.md:58: was two pruned and three reset tables → now with `flight_observation`, see src/server.ts wiring; why: meta#392
+- 2026-12-29 CLAUDE.md:158: was "task → observations → event" → now the same plus the flight row exception, see src/scheduler.ts `recordFlight`; why: meta#392
+- 2026-12-29 CLAUDE.md:552: was (no entry) → now the `flight_observation` bullet, see src/observations.ts; why: meta#392
+- 2026-12-29 CLAUDE.md:611: was three tables → now four, see src/universeReset.ts `DROPPED_TABLES`; why: meta#392
+- 2026-12-29 CLAUDE.md:765: was two prunes → now three, see src/retentionScheduler.ts; why: meta#392
+- 2026-12-29 CHANGELOG.md:11: was (no entry) → now the entry "Fuel used per flight is stored (meta#392)"; why: CLAUDE.md Conventions ask for an entry

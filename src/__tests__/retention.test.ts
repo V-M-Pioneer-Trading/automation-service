@@ -6,6 +6,7 @@ import { EventLog, MAX_EVENT_PAGE, pruneEventsStatement } from "../eventLog";
 import { KNOB_DEFINITIONS } from "../knobs";
 import { MAX_ROLLUP_PAGE, MetricsRepo, pruneRollupsStatement } from "../metrics";
 import { parseArgs } from "../replay";
+import { ObservationRepo, pruneFlightsStatement } from "../observations";
 import { RETENTION_DAYS, RetentionScheduler } from "../retentionScheduler";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { FakeClock } from "../testSupport/fakeClock";
@@ -55,6 +56,7 @@ describe("retention pruning (meta#42)", () => {
     return new RetentionScheduler({
       events: new EventLog(p, clock),
       metrics: new MetricsRepo(p, clock),
+      observations: new ObservationRepo(p, clock),
       clock,
       intervalMs: HOUR,
       batchSize: opts.batchSize,
@@ -84,6 +86,15 @@ describe("retention pruning (meta#42)", () => {
        FROM (SELECT $1::timestamptz - make_interval(mins => g) AS e FROM generate_series(1, $2::int) g) w`,
       [at, n]
     );
+  /** `n` flights, one a second going back from `at`. */
+  const insertFlights = (n: number, at: Date) =>
+    pool.query(
+      `INSERT INTO flight_observation (observed_at, ship_symbol, destination_waypoint)
+       SELECT $1::timestamptz - make_interval(secs => g), 'S-1', 'X1-A' FROM generate_series(0, $2::int - 1) g`,
+      [at, n]
+    );
+  const flightTimes = async () =>
+    (await pool.query<{ t: Date }>("SELECT observed_at AS t FROM flight_observation ORDER BY t")).rows.map((r) => r.t.getTime());
   const count = async (table: "event_log" | "metrics_rollup") =>
     Number((await pool.query<{ n: string }>(`SELECT count(*) AS n FROM ${table}`)).rows[0].n);
   const oldest = async (table: "event_log" | "metrics_rollup") => {
@@ -246,6 +257,30 @@ describe("retention pruning (meta#42)", () => {
     });
   });
 
+  describe("flight_observation (meta#392)", () => {
+    it("deletes flights older than RETENTION_DAYS in batches, oldest first, and keeps none back for a page", async () => {
+      for (const at of [ago(40 * DAY), ago(35 * DAY), new Date(CUTOFF.getTime() - 1), CUTOFF]) await insertFlights(1, at);
+      const p = pruner({ batchSize: 2 });
+
+      await p.forceTick();
+      expect(await flightTimes()).toEqual([CUTOFF.getTime() - 1, CUTOFF.getTime()]);
+      await p.forceTick();
+      expect(await flightTimes()).toEqual([CUTOFF.getTime()]);
+    });
+
+    it("is pruned in a tick whose event prune fails, and its own failure is only logged", async () => {
+      await insertFlights(1, ago(100 * DAY));
+      await pruner({ pool: makeFlakyPool(pool, (sql) => sql.includes("DELETE FROM event_log")) }).forceTick();
+      expect(await flightTimes()).toEqual([]);
+
+      logs = [];
+      await insertFlights(1, ago(100 * DAY));
+      await pruner({ pool: makeFlakyPool(pool, (sql) => sql.includes("DELETE FROM flight_observation")) }).forceTick();
+      expect(logs).toEqual(["automation-service: flight_observation retention prune failed, retrying next tick"]);
+      expect(await flightTimes()).toHaveLength(1);
+    });
+  });
+
   describe("failure", () => {
     it("logs a failed prune, throws nothing at the caller, and catches up on the next tick", async () => {
       await insertEvents(MAX_EVENT_PAGE);
@@ -319,6 +354,18 @@ describe("retention pruning (meta#42)", () => {
       // kept: one probe per type, on (type, occurred_at).
       expect(plan.some((l) => l.includes("event_log_type_occurred_at_idx"))).toBe(true);
       expect(plan.some((l) => /Index Cond: .*\(type = t\.type\).*\(occurred_at < /.test(l))).toBe(true);
+    });
+
+    it("the flight_observation delete reaches old rows through an index condition", async () => {
+      await insertFlights(4000, ago(60 * DAY));
+      await insertFlights(4000, ago(DAY));
+      await pool.query("ANALYZE flight_observation");
+
+      const plan = await explain(pruneFlightsStatement(CUTOFF, 5000));
+      console.log(`EXPLAIN flight_observation prune:\n${plan.join("\n")}`);
+
+      expect(plan.some((l) => l.includes("Index Cond: (id = ANY"))).toBe(true);
+      expect(plan.some((l) => l.includes("Index Cond: (observed_at < "))).toBe(true);
     });
 
     it("the metrics_rollup delete reaches old rows through an index condition", async () => {

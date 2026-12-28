@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import type { Clock } from "./clock";
 import type { KnobValues } from "./knobs";
+import type { FlightRecord } from "./taskFsm";
 
 /**
  * What the fleet has actually learned by flying.
@@ -121,6 +122,19 @@ export const priorsFromKnobs = (knobs: KnobValues): CalibrationPriors => ({
   halfLifeHours: knobs["observation.halfLifeHours"],
 });
 
+/**
+ * One retention batch of `flight_observation` (meta#392), oldest first. No newest page is kept: nothing lists these
+ * rows. The delete probes the primary key with the batch's ids, so a tick never reads the whole table.
+ */
+export function pruneFlightsStatement(cutoff: Date, limit: number): { text: string; values: unknown[] } {
+  return {
+    text: `DELETE FROM flight_observation WHERE id = ANY(ARRAY(
+         SELECT id FROM flight_observation WHERE observed_at < $1 ORDER BY observed_at LIMIT $2::int
+       ))`,
+    values: [cutoff, limit],
+  };
+}
+
 export class ObservationRepo {
   constructor(private pool: Pool | PoolClient, private clock: Clock) {}
 
@@ -159,6 +173,34 @@ export class ObservationRepo {
       `INSERT INTO travel_observation (observed_at, distance, hours, fuel_credits) VALUES ($1, $2, $3, $4)`,
       [this.clock.now(), params.distance, params.hours ?? null, params.fuelCredits ?? null]
     );
+  }
+
+  /** One flight of the autopilot (meta#392). Nothing here reads it yet; meta#393 will: fuel per distance, by ship and mode. */
+  async recordFlight(flight: FlightRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO flight_observation
+         (observed_at, ship_symbol, frame_symbol, engine_symbol, flight_mode, origin_waypoint, destination_waypoint,
+          distance, fuel_consumed, hours)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [
+        this.clock.now(),
+        flight.shipSymbol,
+        flight.frameSymbol,
+        flight.engineSymbol,
+        flight.flightMode,
+        flight.originWaypoint,
+        flight.destinationWaypoint,
+        flight.distance,
+        flight.fuelConsumed,
+        flight.hours,
+      ]
+    );
+  }
+
+  async pruneFlightsBefore(cutoff: Date, limit: number): Promise<number> {
+    const { text, values } = pruneFlightsStatement(cutoff, limit);
+    const { rowCount } = await this.pool.query(text, values);
+    return rowCount ?? 0;
   }
 
   /**

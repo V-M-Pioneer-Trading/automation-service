@@ -132,6 +132,15 @@ flowchart LR
     CAL --> PL[planner scores]
 ```
 
+Every flight of the autopilot is also stored in `flight_observation` (meta#392),
+from the navigate answer the tick already gets: ship, frame, engine, flight mode,
+origin, destination, distance, fuel consumed and flight time, empty where the
+answer or the stored ship does not say (a ship with no tank burns 0). Nothing
+here reads it yet; meta#393 will, for fuel per distance per ship and flight
+mode. Hand flights through fleet-service are not in it. Rows are kept 30 days
+([Retention](#retention)) and go with a [game reset](#after-a-game-reset-meta352).
+An older image, after a rollback, leaves the table alone at a reset.
+
 Older observations count for less, on a half-life set by
 `observation.halfLifeHours`, so a field that has got better recently outweighs
 how it behaved yesterday.
@@ -652,17 +661,18 @@ persisted window end, so there's no gap and no double count.
 
 ### Retention
 
-Another background loop (meta#42) keeps `event_log` and `metrics_rollup` to
-a fixed **30 days** (`RETENTION_DAYS`; deliberately not a knob, so nothing can
+Another background loop (meta#42) keeps `event_log`, `metrics_rollup` and
+`flight_observation` (meta#392) to a fixed **30 days** (`RETENTION_DAYS`; deliberately not a knob, so nothing can
 shorten the audit trail at runtime). Each tick (`RETENTION_INTERVAL_MS`,
 default one minute) deletes at most 5,000 rows per table, oldest first, so a
 first run over months of backlog is many short deletes spread over hours, never
 one long lock. It runs whatever the autopilot is doing, shadow included — it
 is housekeeping, not a game action. A failed prune of one table is logged and
-retried on the next tick; it stops neither the other table's prune nor any
+retried on the next tick; it stops neither the other tables' prunes nor any
 other loop.
 
-It never takes what something still reads. Rows go only when they are older
+`flight_observation` rows simply go once older than 30 days. In the other two
+tables it never takes what something still reads. Rows go only when they are older
 than the **horizon**: 30 days ago, or the oldest row of the newest page if that
 is older.
 
@@ -678,8 +688,8 @@ is older.
   "when was the fleet last armed" have no lower bound in time. A fleet armed
   two months ago is still known to be armed since then.
 
-Both deletes reach old rows through the existing time indexes; a test checks
-the query plans.
+All three deletes reach old rows through time indexes; a test checks the query
+plans.
 
 `npm run replay -- --since` can only reach back as far as the event log does.
 
@@ -690,8 +700,8 @@ measured in the old one is then wrong: market prices and visit times, mining
 yields, flight times. Once a minute (`RESET_CHECK_INTERVAL_MS`, fixed, plus one
 poll at start) a loop reads auth-service's public `GET /auth/v1/status` for the
 game's `resetDate`. A date **later** than the stored one empties
-`market_intel`, `mining_observation` and `travel_observation` in one
-transaction, stores the new date and appends a `universe_reset_dropped` event
+`market_intel`, `mining_observation`, `travel_observation` and
+`flight_observation` in one transaction, stores the new date and appends a `universe_reset_dropped` event
 (old and new date, rows deleted per table; it is in the digest). The tables
 refill by the normal path (scouting, mining, flying) and the planner scores on
 its cold-start priors until they have. The check makes **no SpaceTraders
@@ -704,9 +714,10 @@ request**, asks for no replan and no reconcile; it sends no credential.
   stored one keeps the store. The date is compared as an instant, so the same
   moment written in another RFC 3339 form never drops anything.
 - **First run** (nothing stored yet, the first poll after this shipped): the
-  date is stored, and the three tables are dropped only if one of them holds a
+  date is stored, and the four tables are dropped only if one of them holds a
   row **older than that date** (`market_intel.last_refreshed_at`,
-  `mining_observation.observed_at`, `travel_observation.observed_at`). First-run
+  `mining_observation.observed_at`, `travel_observation.observed_at`,
+  `flight_observation.observed_at`). First-run
   detection keys on those row timestamps: it cannot see a reset that left no
   older row behind, and a reset before the first poll is caught only through
   such a row.
@@ -1019,7 +1030,7 @@ Everything the implementation deliberately doesn't do yet, in one place.
   driving the same ship alongside the first. A standby rollup loop logs one
   `metrics rollup standing by` line and takes over, from the holder's last
   window, when the lock frees.
-- **Retention covers the event log and rollups only** ([Retention](#retention)).
+- **Retention covers the event log, rollups and flights only** ([Retention](#retention)).
   The two observation tables, `anomaly` and `contract` still grow
   indefinitely, much more slowly (one row per cycle, fired anomaly or
   contract). Observations are bounded at read time (recent rows only), so this

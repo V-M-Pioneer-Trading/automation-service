@@ -39,11 +39,26 @@ export interface TickObservations {
   marketsUnpriced?: string[];
 }
 
+/** One flight the autopilot made, as the navigate answer and the stored ship copy tell it (meta#392). Null: not said. */
+export interface FlightRecord {
+  shipSymbol: string;
+  frameSymbol: string | null;
+  engineSymbol: string | null;
+  flightMode: string | null;
+  originWaypoint: string | null;
+  destinationWaypoint: string;
+  distance: number | null;
+  fuelConsumed: number | null;
+  hours: number | null;
+}
+
 export interface TickResult {
   task: ShipTask;
   event: string;
   detail: Record<string, unknown>;
   observations?: TickObservations;
+  /** Set by the step that navigated. Not an observation: the scheduler writes it even for a discarded result. */
+  flight?: FlightRecord;
   /**
    * Set only by the contract FSM, when the stored copy shows the operator settled the contract by hand before a
    * purchase (meta#353). The task is unchanged and nothing was bought; the scheduler applies the outcome instead
@@ -120,6 +135,39 @@ export function measureFlight(route: NavRoute | undefined): { distance: number; 
   return { distance, hours };
 }
 
+const finiteFromZero = (value: number | undefined): number | null =>
+  value !== undefined && Number.isFinite(value) && value >= 0 ? value : null;
+
+const nonEmpty = (value: string | undefined): string | null => (value === undefined || value === "" ? null : value);
+
+/**
+ * The stored row of a flight (meta#392). Every read of the answer is guarded: the ship has already flown, and a throw
+ * here would lose the task save. Unlike `measureFlight`, a distance of 0 is kept.
+ */
+function flightRecord(
+  ship: ShipSnapshot,
+  destinationWaypoint: string,
+  data: Awaited<ReturnType<GameClients["navigate"]>>["data"]
+): FlightRecord {
+  const { origin, destination, departureTime, arrival } = data.nav.route;
+  const distance =
+    origin?.x === undefined || origin.y === undefined || destination?.x === undefined || destination.y === undefined
+      ? undefined
+      : Math.hypot(destination.x - origin.x, destination.y - origin.y);
+  const hours = departureTime === undefined ? undefined : (new Date(arrival).getTime() - new Date(departureTime).getTime()) / 3_600_000;
+  return {
+    shipSymbol: ship.symbol,
+    frameSymbol: nonEmpty(ship.frame?.symbol),
+    engineSymbol: nonEmpty(ship.engine?.symbol),
+    flightMode: nonEmpty(data.nav.flightMode),
+    originWaypoint: nonEmpty(origin?.symbol) ?? nonEmpty(ship.nav.waypointSymbol),
+    destinationWaypoint,
+    distance: finiteFromZero(distance),
+    fuelConsumed: finiteFromZero(data.fuel?.consumed?.amount) ?? (ship.fuel.capacity === 0 ? 0 : null),
+    hours: finiteFromZero(hours),
+  };
+}
+
 /**
  * Moves the ship toward `destination` one action at a time: orbit if docked, then navigate, then wait for arrival.
  * Null while the ship is in flight to somewhere other than `destination`: nothing to do until it lands.
@@ -178,6 +226,7 @@ export async function travelTo(
       ...(flight !== null ? { distance: flight.distance, hours: flight.hours } : {}),
     },
     ...(flight !== null ? { observations: { travel: flight } } : {}),
+    flight: flightRecord(ship, destination, res.data),
   };
 }
 

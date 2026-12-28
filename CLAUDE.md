@@ -55,8 +55,8 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `anomalyScheduler.ts` | Runs checks (fleet-wide `runFleetChecks` once; `runShipChecks` for each non-manual ship of the stored copy, one `getShips` read per tick, skipped for that tick when the read fails, meta#198), dedupes, persists, delivers, requests replans | anomaly, webhookDelivery |
 | `webhookDelivery.ts` | `WebhookDelivery` (POST with retry/backoff) and the body formats (`generic`, `telegram`). `telegram` is a Bot API `sendMessage` body, plain text (never add `parse_mode`); delivered means 2xx **and** `"ok": true`, and `error_code` 429's `retry_after` counts as a `Retry-After`. **The URL holds the bot token: never log it, `String(err)` or an error's message** (undici quotes the URL in some); failed attempts log only through `describeFetchFailure` and the status/`error_code`. The chat format builds one line from fields chosen per type in `SUMMARIES`; **never the raw `detail`** (free text; before #45, upstream error text). `repeated_denied`'s `request` stays out too, as defense in depth. `deliver(anomaly, signal)` takes the anomaly scheduler's stop signal, so a shutdown never waits out a backoff or a 429 `Retry-After`; a 429 ends the tick's sending. A new anomaly type that should say more than its name adds an entry there, with only short-token or numeric fields | anomaly (types only) |
 | `metrics.ts`, `metricsScheduler.ts` | Rollups over `event_log` windows. `MetricsScheduler` takes a `Pool` and a `DispatchLock` on `metrics:rollup` each tick before any read; a standby keeps no `windowStart` and logs once; `stop()` drains, then releases (meta#127) | eventLog table, fleetEvents |
-| `universeReset.ts` | `UniverseResetWatcher` (meta#352): polls auth-service's public status for `resetDate` (once at start, then every `RESET_CHECK_INTERVAL_MS` = 60 s, fixed), and on a later date than the persisted one (`universe_reset` row) deletes `market_intel`, `mining_observation`, `travel_observation`, stores the date and appends `universe_reset_dropped` in one transaction. No game client, no replan, no reconcile | eventLog, intervalLoop, transaction |
-| `retentionScheduler.ts` | `RetentionScheduler`: one bounded prune of `event_log` and `metrics_rollup` per tick, fixed `RETENTION_DAYS` (meta#42). What may never be deleted is the repos' call (`pruneBefore`) | eventLog, metrics |
+| `universeReset.ts` | `UniverseResetWatcher` (meta#352): polls auth-service's public status for `resetDate` (once at start, then every `RESET_CHECK_INTERVAL_MS` = 60 s, fixed), and on a later date than the persisted one (`universe_reset` row) deletes `market_intel`, `mining_observation`, `travel_observation`, `flight_observation`, stores the date and appends `universe_reset_dropped` in one transaction. No game client, no replan, no reconcile | eventLog, intervalLoop, transaction |
+| `retentionScheduler.ts` | `RetentionScheduler`: one bounded prune of `event_log`, `metrics_rollup` and `flight_observation` per tick, fixed `RETENTION_DAYS` (meta#42). What may never be deleted is the repos' call (`pruneBefore`, `pruneFlightsBefore`) | eventLog, metrics, observations |
 | `testSupport/fakeClock.ts`, `testSupport/fakeGameClients.ts` | The adapters for the `Clock` and `GameClients` seams. One each, shared — not one per test file | test-only |
 | `testSupport/pauseHarness.ts` | Not a second adapter: `fakeGameClients` fed an exhaustive `Record<keyof GameClients, …>` that counts every call (a new client method fails to compile until it is counted) and can hold one, plus a `Rig` (real app, Postgres, routes) for the pause suites (meta#197). Suites swap the app's clients with `jest.mock("../gameClients")` | fakeGameClients, createTestApp |
 | `eventLog.ts` | Appends events, and **answers the questions asked of the log** — what the balance read, what the operator last asked for, what was earned, how much failed, which markets are priced against | clock, fleetEvents |
@@ -158,7 +158,9 @@ for callers who look there first.
 - **Persist order: task → observations → event.** Readers of an event can
   trust the state it describes is already visible. Observation writes are
   best-effort (caught, logged as `observation_write_error`); the task save is
-  not.
+  not. One exception: the flight row (`result.flight`, meta#392) is written
+  before both and before the discard check, by `recordFlight`, which never
+  throws: the ship has flown whatever happens to the task.
 - **Discard after abort.** A dispatch can't be un-sent, but if status is
   `aborted` or mode is `shadow` by the time it returns, the result is logged as
   `mining_discarded_after_abort` and *not* saved. `paused` still lets the
@@ -547,6 +549,12 @@ wraps an `IntervalLoop`. Semantics you can rely on:
 
 ## Observations and calibration
 
+- `flight_observation` (meta#392) is one row per navigate of the autopilot, built
+  in `travelTo` from the answer and the ship copy (no extra call). NULL means not
+  said; distance 0 is kept (unlike `measureFlight`); a tank of capacity 0 burns 0.
+  `calibrate` does not read it. meta#393 will: fuel per distance is sum over sum
+  of rows with `distance > 0` and `fuel_consumed` not NULL, by ship and flight
+  mode, and its lookback joins the reader list in `retention.test.ts`.
 - `travel_observation` rows are dual-purpose: `(distance, hours)` from a
   flight (`measureFlight` needs `route.departureTime` and both endpoints'
   `x`/`y`, else the flight is silently unmeasured), or `(distance, fuel_credits)`
@@ -600,10 +608,10 @@ wraps an `IntervalLoop`. Semantics you can rely on:
 
 ## Universe reset (meta#352)
 
-`UniverseResetWatcher` is the only thing that empties `market_intel`, `mining_observation` and `travel_observation`. Rules it keeps:
-- **The HTTP call is outside the transaction**; the transaction is `SELECT ... FOR UPDATE` on the one `universe_reset` row, then (newer date) the three `DELETE`s (not `TRUNCATE`: no ACCESS EXCLUSIVE lock against the planner's reads), the date update and the `universe_reset_dropped` event. Two replicas are safe: the deletes are idempotent.
+`UniverseResetWatcher` is the only thing that empties `market_intel`, `mining_observation`, `travel_observation` and `flight_observation`. Rules it keeps:
+- **The HTTP call is outside the transaction**; the transaction is `SELECT ... FOR UPDATE` on the one `universe_reset` row, then (newer date) the four `DELETE`s (not `TRUNCATE`: no ACCESS EXCLUSIVE lock against the planner's reads), the date update and the `universe_reset_dropped` event. Two replicas are safe: the deletes are idempotent.
 - **Compared as instants, forward only.** An older date keeps the store (one log line per distinct older date); an equal instant in any RFC 3339 form or as a plain date (midnight UTC) does nothing. `resetDate` missing, null, blank or unparseable, a non-200, a redirect (`redirect: "manual"`), a body over 64 KiB or a 2 s timeout is "unknown": nothing dropped, one WARN per failure streak, one INFO on recovery. Never throws out of the loop.
-- **First run (no row): store the date, and drop only if one of the three tables holds a row older than it.** A reset before the first poll is caught only through such a row (known limit, README).
+- **First run (no row): store the date, and drop only if one of the four tables holds a row older than it.** A reset before the first poll is caught only through such a row (known limit, README).
 - `createApp` starts it only when given `universeReset: { statusUrl }`; `productionAppOptions(config, deps)` is the one place the real server builds its options, and `productionOptions.test.ts` pins that it carries it. `createTestApp` builds none (no timer, no request to the shared auth stub); tests drive a watcher directly, with their own counting status stub, `forceTick()`, and never `stop()` then `forceTick()`. `start()` runs one poll at once; `firstPoll()` resolves when it ended, and a test awaits it before the next `resetDatabase`.
 - Out of its reach: `ship_task` (its cycle tallies), `contract`, `event_log`, `anomaly`, `knob`, `metrics_rollup`, `copy_difference_cursor`. `universe_reset_dropped` is in the digest list.
 
@@ -755,8 +763,10 @@ covers the scrubber (batches, resume, stop mid-batch and mid-pause, retry,
 idempotence) and the read side.
 
 **Retention (meta#42).** `event_log` is append-only for writers, not forever:
-`RetentionScheduler` calls `EventLog.pruneBefore` and `MetricsRepo.pruneBefore`
-once a tick, each in its own `try`, one `DELETE … WHERE id IN (oldest n before
+`RetentionScheduler` calls `EventLog.pruneBefore`, `MetricsRepo.pruneBefore`
+and `ObservationRepo.pruneFlightsBefore` once a tick, each in its own `try`
+(`flight_observation` has no horizon: every row older than `RETENTION_DAYS` goes,
+`pruneFlightsStatement`). For the first two, one `DELETE … WHERE id IN (oldest n before
 the horizon)` each (5000 rows). The **horizon** is the older of
 now − `RETENTION_DAYS` (30, a constant, not a knob) and the oldest row of the
 newest page. The SQL lives in `pruneEventsStatement` / `pruneRollupsStatement`
