@@ -295,7 +295,9 @@ flowchart TD
 A wait under way (a flight, a cooldown) costs no ship read: the tick returns
 before it asks for the ship, armed or paused alike.
 
-All three machines share their travel, docking and refuelling steps, and every
+Mining and contract work are hand-written state machines. Scouting is a
+**routine**: a flat list of named steps, written as data and run by one
+interpreter. All three kinds share their travel, docking and refuelling steps, and every
 one of them **refuels at every marketplace it docks at**: the sell market, the
 procurement market, the scouted market. No task hands a ship back to the
 planner too dry to reach anything.
@@ -355,6 +357,29 @@ counting only that good toward what's still owed, and loops back to the market
 while units remain.
 
 ### Scouting
+
+Scout work is a built-in routine of two steps, each named after the phase the
+ship is in while it runs:
+
+```ts
+do: [
+  { SCOUT_TRAVEL:  { call: "goTo",       with: { place: "assignedMarket" } } },
+  { SCOUT_REFRESH: { call: "readMarket", with: { place: "assignedMarket" }, then: "end" } },
+]
+```
+
+The vocabulary (`do`, `call` with `with`, `switch` with `when`/`then`, the flow
+directives) is borrowed from the CNCF Serverless Workflow DSL 1.x. The service
+is **not a conformant runtime**: a task type outside that subset is refused at
+load, as is an unknown action, condition, place or jump target, and a bad
+routine stops the service at startup. An action does what the game requires of
+it first, so a routine never says orbit, dock or wait: `goTo` leaves the dock
+and waits out the flight, `readMarket` includes the dock and the fuel top-up.
+There is no route, table or knob for routines.
+
+One limit: the phase after a flight is still picked by a fixed table in
+`taskFsm.ts`, not by the routine, so a `switch` may not follow a `goTo` while
+that table exists.
 
 ```mermaid
 stateDiagram-v2

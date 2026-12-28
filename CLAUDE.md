@@ -39,8 +39,10 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `routeCost.ts` | `fuelAwareRoute`: Dijkstra over waypoints with fuel constraints, and the one fuel-free rule (tank capacity 0: no range limit, `fuelUsed` 0, meta#198). Pure | nothing |
 | `contractDiscovery.ts` | See/evaluate/accept contracts, called inline by the scheduler before each assignment | planner, contractRepo |
 | `contractHandWork.ts` | `decideHandWork(task, row, game)`: pure, DB-free; from the stored contract copy, what a refused deliver/fulfil (meta#304) or a purchase about to be made (meta#353) means: settled, all delivered, partly delivered, or null. The scheduler's `applyHandWork` applies it (`reconcileHandWork` for the failure path) | types from contractRepo, gameClients, shipTaskRepo |
-| `taskFsm.ts` | Shared FSM pieces: `TickResult`, `TaskContext`, travel/dock/refuel/wait resolution | gameClients, shipTaskRepo |
-| `miningTask.ts`, `contractTask.ts`, `scoutTask.ts` | Per kind: `start*Task` (how one begins), `advance*Task(ctx)` (one action per call), `*CargoAtStake(task)` (what it means by the shared columns). All three answer for the kind; none of them lives in the scheduler | taskFsm |
+| `taskFsm.ts` | Shared task pieces: `TickResult`, `TaskContext`, travel/dock/refuel/wait resolution | gameClients, shipTaskRepo |
+| `routine.ts` | The routine interpreter (meta#425): `loadRoutine(kind, document)` validates a routine and returns that kind's advance function; the format types, the closed lists of actions, places and conditions, the action bodies, the spin guard. Never imports a `<kind>Task` file (import cycle) | taskFsm, shipTaskRepo |
+| `builtInRoutines.ts` | The built-in routines, data only (today `scoutRoutine`) | routine (types only) |
+| `miningTask.ts`, `contractTask.ts`, `scoutTask.ts` | Per kind: `start*Task` (how one begins), `advance*Task(ctx)` (one action per call), `*CargoAtStake(task)` (what it means by the shared columns). All three answer for the kind; none of them lives in the scheduler. Mining and contract advance by a hand-written FSM; scout's advance function is `scoutRoutine` loaded by the interpreter | taskFsm; scout also routine, builtInRoutines |
 | `observations.ts` | `ObservationRepo` + `calibrate()`: measured model with priors as fallback | knobs (types only) |
 | `knobs.ts` | `KNOB_DEFINITIONS` (source of `KnobName`), `KnobRepo`, `syncKnobDefinitions` | transaction |
 | `db.ts` | `createPool`, `migrate` (idempotent DDL only — it runs before listen and must stay fast whatever the table sizes) | knobs (for the sync) |
@@ -148,7 +150,7 @@ for callers who look there first.
   refuels it (`refuelIfNeeded` returns at `current >= capacity`, 0 >= 0). A contract's cost stays priced by distance
   for every ship, as its frozen baseline is (`contractScoreOf`), which overstates a fuel-free ship's cost: the safe
   side, and a probe has no hold anyway.
-- **FSMs are DB-free and return the next task.** `advance*Task(ctx)` takes
+- **FSMs (and the routine interpreter) are DB-free and return the next task.** `advance*Task(ctx)` takes
   `{task, ship, clients, clock}` and returns `TickResult | null`
   (`null` = nothing to do this tick: a wait still pending, or a ship still flying to another waypoint, meta#191). Anything worth remembering rides on
   `result.observations`; the scheduler persists it. Never query Postgres from
@@ -320,6 +322,14 @@ for callers who look there first.
   rolling deploy produces one, and treating that as a proven-permanent bug
   would abandon the whole fleet on a single bad tick — the same failure by
   another route.
+- **Scout work is a routine** (meta#425). The position is `ShipTask.phase`: every `call` step is named after a phase of
+  its kind, and every phase of the kind needs one, or load refuses. A `switch` is decided in the tick that finished the
+  action before it, on the task as that action left it, and is never stored. One action per tick: an action that only
+  meets a precondition (orbit, dock, refuel) stays on its step, and only the interpreter writes the next phase or
+  `idleTask`. The ship snapshot a condition reads is the one from before the action. After a flight,
+  `PHASE_AFTER_WAIT` picks the phase, not the routine: the two must agree, so no `switch` follows a `goTo`. A built-in
+  must not be able to spin after a game call: the throw would lose that call's result. A bad built-in refuses startup
+  (`loadRoutine` runs when `scoutTask.ts` is imported, before the database or a port).
 - **A foreign phase throws.** `advanceMiningTask` on a `SCOUT_*` phase throws
   rather than returning `null`, so a corrupt row is counted as a failure and
   eventually reassigned instead of stalling silently forever.
@@ -887,7 +897,7 @@ any `detail.actor` in the body.
   port 0 and a `FakeClock`; the stubs mutate a shared `ship` object so the
   next fleet read (`getShips`, meta#198) reflects the action. Copy an existing file's `beforeEach`
   rather than inventing a new harness.
-- `taskFsm.test.ts` is the fast path: drives `advance*Task` with a `Proxy`
+- `taskFsm.test.ts` (with `scoutEvents.test.ts`, which pins every scout tick) is the fast path: drives `advance*Task` with a `Proxy`
   fake `GameClients` that rejects any unstubbed call. Prefer it for FSM edge
   cases; use the HTTP loop only for scheduler/planner behaviour.
 - Cleanup order matters: `afterEach` must `stopBackgroundSchedulers()` (metrics
@@ -942,7 +952,7 @@ any `detail.actor` in the body.
   params. `createTestApp` keeps its positional signature for the tests.
 - Schedulers take a deps object (`FleetSchedulerDeps`, `AnomalySchedulerDeps`).
 - New background work goes on an `IntervalLoop`. New task kinds add a phase
-  union to `shipTaskRepo.ts`, a `PHASE_AFTER_WAIT` entry per waiting phase, an
+  union to `shipTaskRepo.ts` (and its list in `routine.ts`'s `PHASES`), a `PHASE_AFTER_WAIT` entry per waiting phase, an
   `advance*Task`, a `start*Task` and a `*CargoAtStake` beside it, a `case` in
   each of `FleetScheduler.advance`, `cargoAtStake` and `assignTarget`, and a
   `resetDatabase` consideration if they need a knob to compete. All three
