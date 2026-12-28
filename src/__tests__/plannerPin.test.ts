@@ -11,6 +11,7 @@ import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
+import { ShipTaskRepo } from "../shipTaskRepo";
 
 // meta#192: a pin masks the other kinds before the planner compares them.
 const NOW = new Date("2026-01-01T00:00:00Z");
@@ -56,7 +57,7 @@ describe("planner with a pin (meta#192)", () => {
         Promise.resolve([waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]), waypoint("X1-BELT", "ASTEROID_FIELD", 20), waypoint("X1-MARKET", "PLANET", 10, ["MARKETPLACE"])]),
       getAgent: () => Promise.resolve({ credits: 1_000_000 }),
     });
-    planner = new Planner(clients, knobs, new ObservationRepo(pool, clock), contracts, new MarketIntelRepo(pool, clock));
+    planner = new Planner(clients, knobs, new ObservationRepo(pool, clock), contracts, new MarketIntelRepo(pool, clock), new ShipTaskRepo(pool, clock));
   });
 
   const contract = (overrides: Partial<ContractRecord> = {}): ContractRecord => ({

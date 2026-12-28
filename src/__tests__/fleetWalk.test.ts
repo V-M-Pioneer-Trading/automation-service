@@ -157,7 +157,7 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
         calls.push("getContracts");
         return Promise.resolve(offered);
       },
-      getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
+      getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] }),
       getMarket: (symbol: string) => {
         calls.push(`getMarket ${symbol}`);
         return Promise.resolve({ symbol, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] });
@@ -201,7 +201,7 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
       events: new EventLog(pool, clock),
       clients: c,
       clock,
-      planner: new Planner(c, knobs, observations, contracts, marketIntel),
+      planner: new Planner(c, knobs, observations, contracts, marketIntel, new ShipTaskRepo(pool, clock)),
       knobs,
       contracts,
       marketIntel,
@@ -236,6 +236,9 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
   describe("criterion 1: every ship of the copy", () => {
     it("a miner and a probe both get a planner decision, then both advance; no ship is read alone", async () => {
       put(miner("A-MINER"), probe("B-PROBE"));
+      // One market, so one scout (meta#458): the miner mines and leaves it to the probe.
+      await tasks.getOrCreate("A-MINER");
+      await pool.query("UPDATE ship_task SET pinned_kind = 'mining' WHERE ship_symbol = 'A-MINER'");
       state.arm("live");
       const s = build();
       await s.forceTick();

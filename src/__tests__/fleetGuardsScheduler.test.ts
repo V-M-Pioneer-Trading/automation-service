@@ -109,7 +109,7 @@ describe("scheduler guards for a many-ship fleet (meta#198)", () => {
         calls.push("getContracts");
         return Promise.resolve(offered);
       },
-      getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
+      getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] }),
       getMarket: (symbol: string) => {
         calls.push(`getMarket ${symbol}`);
         return Promise.resolve({ symbol, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] });
@@ -152,7 +152,7 @@ describe("scheduler guards for a many-ship fleet (meta#198)", () => {
       events: new EventLog(pool, clock),
       clients,
       clock,
-      planner: new Planner(clients, knobs, observations, contracts, marketIntel),
+      planner: new Planner(clients, knobs, observations, contracts, marketIntel, new ShipTaskRepo(pool, clock)),
       knobs,
       contracts,
       marketIntel,

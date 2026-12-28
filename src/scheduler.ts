@@ -48,7 +48,8 @@ export const verdictOf = (err: unknown): FailureVerdict =>
  * Not infinity, and that is the point of the number rather than a boolean. A
  * permanently broken upstream answer is real — navigation-service serves a
  * deterministic 500 for a market whose cached row it cannot parse, and this
- * service never asks for a forced refresh, so a scout pinned to that waypoint
+ * service asks for a forced refresh only over a stored row without prices,
+ * which an unreadable row never shows, so a scout pinned to that waypoint
  * with no failure budget would retry it forever with nothing at stake and
  * nothing to show for it.
  *
@@ -629,6 +630,8 @@ export class FleetScheduler {
   private async recordObservations(observations: TickObservations | undefined, shipSymbol: string): Promise<void> {
     if (observations === undefined) return;
     const { observations: repo, marketIntel, events } = this.deps;
+    // In memory, and before the writes: a failing database must not lose the hold.
+    if (observations.marketsUnpriced !== undefined) marketIntel.noteUnpriced(observations.marketsUnpriced);
     try {
       if (observations.travel !== undefined) await repo.recordTravel(observations.travel);
       if (observations.refuel !== undefined) await repo.recordTravel(observations.refuel);

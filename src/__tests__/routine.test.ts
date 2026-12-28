@@ -86,7 +86,7 @@ describe("a loop through a switch", () => {
       { again: { switch: [{ full: { when: "cargoFull", then: "end" } }, { more: { then: "SCOUT_TRAVEL" } }] } },
     ],
   });
-  const clients = fakeGameClients({ getMarket: () => Promise.resolve({ symbol: "X1-MARKET" }) });
+  const clients = fakeGameClients({ getStoredMarket: () => Promise.resolve(null), getMarket: () => Promise.resolve({ symbol: "X1-MARKET" }) });
   const read = (cargo: number) =>
     advance({ task: task("SCOUT_REFRESH"), ship: ship("X1-MARKET", "DOCKED", cargo), clients, clock });
 

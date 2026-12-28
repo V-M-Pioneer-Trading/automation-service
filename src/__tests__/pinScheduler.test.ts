@@ -508,7 +508,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
         getSystemWaypoints: () =>
           Promise.resolve([waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]), waypoint("X1-BELT", "ASTEROID_FIELD", 20), waypoint("X1-MARKET", "PLANET", 10, ["MARKETPLACE"])]),
       });
-      const planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, clock), new ContractRepo(pool, clock), new MarketIntelRepo(pool, clock));
+      const planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, clock), new ContractRepo(pool, clock), new MarketIntelRepo(pool, clock), new ShipTaskRepo(pool, clock));
       return build(planner, clients);
     };
 

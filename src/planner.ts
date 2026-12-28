@@ -12,7 +12,8 @@ import { decisionDetail } from "./plannerDecision";
 import { lookup } from "./lookup";
 import { isMarketplace, storedRefuelPoints } from "./refuelPoints";
 import { cannotDo } from "./shipCapability";
-import type { ShipTask, TaskKind } from "./shipTaskRepo";
+import { claimedMarkets } from "./scoutTask";
+import type { ShipTask, ShipTaskRepo, TaskKind } from "./shipTaskRepo";
 import { isIdle } from "./shipTaskRepo";
 
 /**
@@ -190,13 +191,17 @@ function bestFuelAt(market: string, tank: number, ship: ShipSnapshot, context: D
   return tank - Math.min(...starts.map((w) => Math.hypot(w.x - to.x, w.y - to.y)));
 }
 
+/** How long a market that answered a docked ship without prices is no scout target (meta#460). Fixed, not a knob. */
+const UNPRICED_HOLD_MS = 3_600_000;
+
 export class Planner {
   constructor(
     private clients: GameClients,
     private knobs: KnobRepo,
     private observations: ObservationRepo,
     private contracts: ContractRepo,
-    private marketIntel: MarketIntelRepo
+    private marketIntel: MarketIntelRepo,
+    private tasks: ShipTaskRepo
   ) {}
 
   /** One system's waypoints, then one stored market read per marketplace (meta#394). */
@@ -262,13 +267,15 @@ export class Planner {
     walk?: PlannerWalk;
   }): Promise<TargetAssignment> {
     const { ship, now, pin = null, fleet, walk } = params;
-    const [context, acceptedContracts, marketIntel] = await Promise.all([
+    const [context, acceptedContracts, marketIntel, tasks] = await Promise.all([
       walk === undefined ? this.loadContext(ship.nav.systemSymbol, fleet) : this.walkContext(walk, ship.nav.systemSymbol, fleet),
       this.contracts.listAccepted(),
       this.marketIntel.getAll(),
+      // Read per decision, so the second ship of a walk sees the first one's target.
+      this.tasks.listAll(),
     ]);
 
-    const scored = this.scoreKinds(ship, now, context, acceptedContracts, marketIntel);
+    const scored = this.scoreKinds(ship, now, context, acceptedContracts, marketIntel, claimedMarkets(tasks, ship.symbol, fleet));
     const { mining } = scored;
     // A pin (meta#192) masks the other kinds before anything is compared, so
     // the tie rules below are the ones every unpinned decision uses. Pinned
@@ -356,10 +363,12 @@ export class Planner {
     context: DecisionContext;
     accepted: ContractRecord[];
     marketIntel: MarketIntel[];
+    /** Markets other ships' scout tasks target (meta#458): no scout option, though the ship's own target keeps its score. */
+    claimedMarkets: ReadonlySet<string>;
     now: Date;
   }): { current: EvaluationCurrent | null; options: EvaluationOption[] } {
     const { ship, task, taskContract, context, accepted, marketIntel, now } = params;
-    const scored = this.scoreKinds(ship, now, context, accepted, marketIntel);
+    const scored = this.scoreKinds(ship, now, context, accepted, marketIntel, params.claimedMarkets);
 
     const all: { kind: TaskKind; target: string; score: number; forced: boolean }[] = [];
     if (scored.mining.chosen !== null) all.push({ kind: "mining", target: scored.mining.chosen.waypoint, score: scored.mining.chosen.score, forced: false });
@@ -410,12 +419,13 @@ export class Planner {
     now: Date,
     context: DecisionContext,
     accepted: ContractRecord[],
-    marketIntel: MarketIntel[]
+    marketIntel: MarketIntel[],
+    claimed: ReadonlySet<string>
   ): { mining: MiningScoring; contract: ScoredContract | null; scout: { waypoint: string; score: number; elapsedHours: number } | null } {
     return {
       mining: this.scoreMining(ship, context),
       contract: this.scoreContracts(accepted, ship, context),
-      scout: this.scoreScouting(ship, marketIntel, now, context),
+      scout: this.scoreScouting(ship, marketIntel, now, context, claimed),
     };
   }
 
@@ -593,10 +603,12 @@ export class Planner {
     ship: ShipSnapshot,
     marketIntel: MarketIntel[],
     now: Date,
-    context: DecisionContext
+    context: DecisionContext,
+    claimed: ReadonlySet<string>
   ): { waypoint: string; score: number; elapsedHours: number } | null {
     let best: { waypoint: string; score: number; elapsedHours: number } | null = null;
     for (const marketplace of context.marketplaces) {
+      if (claimed.has(marketplace.symbol)) continue;
       const scored = this.scoutCandidate(ship, marketplace.symbol, marketIntel, now, context);
       if (scored !== null && scored.score > 0 && (best === null || scored.score > best.score)) {
         best = { waypoint: marketplace.symbol, ...scored };
@@ -607,7 +619,7 @@ export class Planner {
 
   /**
    * What re-pricing one market is worth to this ship, or null when it is not an option at all (scouting switched
-   * off, not reachable, would breach the reserve floor, priced this instant). No positivity rule: `scoreScouting` ranks
+   * off, not reachable, would breach the reserve floor, priced this instant, held after a price-less read). No positivity rule: `scoreScouting` ranks
    * by it, an evaluation reports it for the market a ship is working (meta#192).
    */
   private scoutCandidate(
@@ -626,7 +638,11 @@ export class Planner {
     // A market nobody has ever priced is the most valuable to visit, but the
     // value has to stay finite or it would beat every other kind of work
     // forever. Ten thresholds' worth is "very stale" without being infinite.
-    const refreshedAt = marketIntel.find((m) => m.waypoint === marketplaceSymbol)?.lastRefreshedAt;
+    const unpricedAt = this.marketIntel.unpricedAt(marketplaceSymbol);
+    if (unpricedAt !== undefined && now.getTime() - unpricedAt.getTime() < UNPRICED_HOLD_MS) return null;
+    // After the hold the market ages from the attempt: "never seen" would outrank every priced market once an hour.
+    const intel = marketIntel.find((m) => m.waypoint === marketplaceSymbol)?.lastRefreshedAt;
+    const refreshedAt = unpricedAt !== undefined && (intel === undefined || unpricedAt > intel) ? unpricedAt : intel;
     const elapsedHours =
       refreshedAt !== undefined ? (now.getTime() - refreshedAt.getTime()) / 3_600_000 : stalenessThresholdHours * 10;
     if (elapsedHours <= 0) return null;

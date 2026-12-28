@@ -237,7 +237,7 @@ export function createApp(options: AppOptions) {
     mining !== undefined
       ? createGameClients({ ...mining, authTokenSource: authTokenSource ?? fallbackAuthTokenSource() })
       : null;
-  const planner = gameClients !== null ? new Planner(gameClients, knobs, observations, contracts, marketIntel) : null;
+  const planner = gameClients !== null ? new Planner(gameClients, knobs, observations, contracts, marketIntel, tasks) : null;
   const scheduler =
     mining !== undefined && gameClients !== null && planner !== null
       ? new FleetScheduler({

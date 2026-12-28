@@ -11,6 +11,7 @@ import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
+import { ShipTaskRepo } from "../shipTaskRepo";
 
 // meta#193: a contract an operator accepted by hand is viable whatever its score and beats mining and scouting.
 const NOW = new Date("2026-01-01T00:00:00Z");
@@ -63,7 +64,7 @@ describe("planner with a hand-accepted contract (meta#193)", () => {
         return Promise.resolve({ credits });
       },
     });
-    planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, clock), contracts, new MarketIntelRepo(pool, clock));
+    planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, clock), contracts, new MarketIntelRepo(pool, clock), new ShipTaskRepo(pool, clock));
   });
 
   const contract = (overrides: Partial<ContractRecord> = {}): ContractRecord => ({
@@ -160,7 +161,7 @@ describe("planner with a hand-accepted contract (meta#193)", () => {
   describe("evaluateShip stays consistent with assignTarget", () => {
     const evaluate = async () => {
       const context = await planner.loadContext("X1", []);
-      return planner.evaluateShip({ ship: SHIP, task: null, taskContract: null, context, accepted: await contracts.listAccepted(), marketIntel: [], now: NOW });
+      return planner.evaluateShip({ ship: SHIP, task: null, taskContract: null, context, accepted: await contracts.listAccepted(), marketIntel: [], claimedMarkets: new Set(), now: NOW });
     };
 
     it("puts the forced contract first at 0% with its real, negative credits per hour, the others measured against the best positive score", async () => {

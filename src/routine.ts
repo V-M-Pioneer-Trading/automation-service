@@ -3,7 +3,7 @@ import type { ContractPhase, MiningPhase, ScoutPhase, ShipTask, TaskKind, TaskPh
 import { idleTask } from "./shipTaskRepo";
 import type { TaskContext, TickResult } from "./taskFsm";
 import { sellsFuel, storedSellsFuel } from "./refuelPoints";
-import { dockIfNeeded, refuelShip, requireTarget, resolveWaitIfElapsed, tankIsFull, travelTo, withPhase } from "./taskFsm";
+import { dockIfNeeded, hasPrices, readMarketHere, refuelShip, requireTarget, resolveWaitIfElapsed, tankIsFull, travelTo, withPhase } from "./taskFsm";
 
 /**
  * The routine interpreter (meta#425): a routine is a flat list of named tasks, run one game action per tick.
@@ -61,9 +61,15 @@ const ACTIONS = {
     const short = !tankIsFull(ship);
     if (short && (await storedSellsFuel(clients, ship.nav.waypointSymbol))) return stay(await refuelShip(ctx, kind));
 
-    const data = await clients.getMarket(place);
+    const data = await readMarketHere(ctx, place);
     // A first visit: only this read shows that FUEL is sold here, so top up before the ship leaves.
     const refuelled = short && ship.nav.waypointSymbol === place && sellsFuel(data) ? await refuelShip(ctx, kind) : undefined;
+    // Only prices make a refresh (meta#460). No prices for a ship that is there: hold the market back.
+    const seen = hasPrices(data)
+      ? { marketsRefreshed: [place] }
+      : ship.nav.waypointSymbol === place
+        ? { marketsUnpriced: [place] }
+        : {};
     return {
       finished: true,
       result: {
@@ -75,7 +81,7 @@ const ACTIONS = {
           tradeGoodsCount: data.tradeGoods?.length ?? 0,
           ...refuelled?.detail,
         },
-        observations: { ...refuelled?.observations, marketsRefreshed: [place] },
+        observations: { ...refuelled?.observations, ...seen },
       },
     };
   },

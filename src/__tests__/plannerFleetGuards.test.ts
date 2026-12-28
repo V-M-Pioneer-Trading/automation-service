@@ -96,7 +96,7 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
       getAgent: () => Promise.resolve({ credits }),
       getContracts: () => Promise.resolve([]),
     });
-    planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, clock), contracts, new MarketIntelRepo(pool, clock));
+    planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, clock), contracts, new MarketIntelRepo(pool, clock), new ShipTaskRepo(pool, clock));
   });
 
   const decide = (ship: ShipSnapshot, pin: TaskKind | null = null) => planner.assignTarget({ ship, now: NOW, pin, fleet: [ship] });
@@ -140,7 +140,7 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
         context,
         accepted: await contracts.listAccepted(),
         marketIntel: [],
-        now: NOW,
+        claimedMarkets: new Set(), now: NOW,
       });
       expect(options.map((o) => o.kind)).toEqual(["scout"]);
     });
@@ -257,7 +257,7 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
       await working("CONTRACT_PURCHASE");
       credits = 200_000;
       const context = contextOf("X1", WAYPOINTS, new Set(), await planner.loadShared([worker(), MINER]));
-      const { options } = planner.evaluateShip({ ship: MINER, task: null, taskContract: null, context, accepted: await contracts.listAccepted(), marketIntel: [], now: NOW });
+      const { options } = planner.evaluateShip({ ship: MINER, task: null, taskContract: null, context, accepted: await contracts.listAccepted(), marketIntel: [], claimedMarkets: new Set(), now: NOW });
       expect(options.map((o) => o.kind)).not.toContain("contract");
 
       copyShips = [worker(), MINER]; // the Contracts read takes its ship's snapshot from the copy

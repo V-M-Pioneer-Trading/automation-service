@@ -66,7 +66,7 @@ describe("contracts scored per ship (meta#321)", () => {
         return Promise.resolve({ credits: 1_000_000 });
       },
     });
-    planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, new FakeClock(NOW)), contracts, new MarketIntelRepo(pool, new FakeClock(NOW)));
+    planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, new FakeClock(NOW)), contracts, new MarketIntelRepo(pool, new FakeClock(NOW)), new ShipTaskRepo(pool, new FakeClock(NOW)));
   });
 
   // Discovered from X1-HOME: 10 to the market, 0 on to the delivery point (the same waypoint). Fuel prior is 5 credits per unit.
@@ -87,7 +87,7 @@ describe("contracts scored per ship (meta#321)", () => {
   const knob = (name: string, value: number) => pool.query("UPDATE knob SET value = $2 WHERE name = $1", [name, value]);
   const evaluate = async (ship: ShipSnapshot) => {
     const context = await planner.loadContext("X1", []);
-    return planner.evaluateShip({ ship, task: null, taskContract: null, context, accepted: await contracts.listAccepted(), marketIntel: [], now: NOW });
+    return planner.evaluateShip({ ship, task: null, taskContract: null, context, accepted: await contracts.listAccepted(), marketIntel: [], claimedMarkets: new Set(), now: NOW });
   };
   const contractOption = async (ship: ShipSnapshot) => (await evaluate(ship)).options.find((o) => o.kind === "contract");
 
@@ -124,7 +124,7 @@ describe("contracts scored per ship (meta#321)", () => {
       const row = await repo.getOrCreate(ship.symbol);
       const context = await planner.loadContext("X1", []);
       const task = { ...row, taskKind: "contract" as const, contractId: "C-1" };
-      return (planner.evaluateShip({ ship, task, taskContract: record, context, accepted: [], marketIntel: [], now: NOW })).current;
+      return (planner.evaluateShip({ ship, task, taskContract: record, context, accepted: [], marketIntel: [], claimedMarkets: new Set(), now: NOW })).current;
     };
     const near = await current(NEAR);
     const far = await current(FAR);
@@ -147,7 +147,7 @@ describe("contracts scored per ship (meta#321)", () => {
     const row = await new ShipTaskRepo(pool, new FakeClock(NOW)).getOrCreate("LOST");
     const context = await planner.loadContext("X1", []);
     const { current } = planner.evaluateShip({
-      ship: lost, task: { ...row, taskKind: "contract", contractId: "C-1" }, taskContract: record, context, accepted: [], marketIntel: [], now: NOW,
+      ship: lost, task: { ...row, taskKind: "contract", contractId: "C-1" }, taskContract: record, context, accepted: [], marketIntel: [], claimedMarkets: new Set(), now: NOW,
     });
     expect(current).toMatchObject({ kind: "contract", target: "C-1", creditsPerHour: null });
   });
@@ -173,7 +173,8 @@ describe("contracts scored per ship (meta#321)", () => {
       new KnobRepo(pool),
       new ObservationRepo(pool, new FakeClock(NOW)),
       contracts,
-      new MarketIntelRepo(pool, new FakeClock(NOW))
+      new MarketIntelRepo(pool, new FakeClock(NOW)),
+      new ShipTaskRepo(pool, new FakeClock(NOW))
     );
     await contracts.record(contract({ operatorAccepted: true }));
     expect(await planner.assignTarget({ ship: FAR, now: NOW, fleet: [FAR] })).toMatchObject({ kind: "contract", contract: { contractId: "C-1" } });

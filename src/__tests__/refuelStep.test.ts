@@ -10,7 +10,7 @@ jest.mock("../gameClients", () => ({
 
 // meta#394: the refuel step of a task sends a refuel only where FUEL is sold.
 const FUEL: MarketData = { symbol: MARKET, exchange: [{ symbol: "FUEL" }] };
-const DRY: MarketData = { symbol: MARKET, exchange: [{ symbol: "IRON_ORE" }] };
+const DRY: MarketData = { symbol: MARKET, exchange: [{ symbol: "IRON_ORE" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] };
 
 describe("the refuel step (meta#394)", () => {
   const rig = new Rig();

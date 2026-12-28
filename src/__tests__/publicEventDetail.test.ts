@@ -238,7 +238,7 @@ describe("public event detail never names an internal address (#45)", () => {
 
   it("an observation write failing (observation_write_error)", async () => {
     shipAnswers = true;
-    marketReply = { status: 200, body: { symbol: MARKET, tradeGoods: [] } };
+    marketReply = { status: 200, body: { symbol: MARKET, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 1, purchasePrice: 2 }] } };
     await seedTask({ taskKind: "scout", phase: "SCOUT_REFRESH", asteroidWaypoint: MARKET });
     const flaky = makeFlakyPool(
       pool,

@@ -155,7 +155,7 @@ describe("scout ticks", () => {
   it("reads the market and hands the ship back", async () => {
     const getMarket = jest.fn().mockResolvedValue({ symbol: "X1-MARKET", tradeGoods: [{ symbol: "A" }, { symbol: "B" }] });
 
-    const result = await tick(task({ phase: "SCOUT_REFRESH" }), ship("X1-MARKET", "DOCKED"), { getMarket });
+    const result = await tick(task({ phase: "SCOUT_REFRESH" }), ship("X1-MARKET", "DOCKED"), { getMarket, getStoredMarket: () => Promise.resolve(null) });
 
     expect(result).toEqual({
       task: task({ taskKind: "mining", phase: "TRAVEL_TO_ASTEROID", asteroidWaypoint: null }),
