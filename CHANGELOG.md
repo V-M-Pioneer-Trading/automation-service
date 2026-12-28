@@ -8,6 +8,16 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Scout work runs as a routine (meta#425, meta#445)
+
+The hand-written scout state machine is gone. `advanceScoutTask` is the built-in `scoutRoutine` run by one interpreter (`routine.ts`), the first of the three task kinds to move.
+
+- **Borrowed vocabulary, not a conformant runtime:** `do`, `call`/`with`, `switch` with `when`/`then` and the flow directives of the CNCF Serverless Workflow DSL 1.x. A task type outside that subset is refused at load.
+- **Nothing changes outside the service:** same game calls in the same order, same events, same stored ship task and API answers. Steps are named by the stored phases, so no column and no migration.
+- A bad built-in routine stops the service at startup. A routine that passes 32 `switch` tasks without an action throws and counts as that ship's failure.
+- `readMarket` includes the dock and the fuel top-up. A `switch` may not follow a `goTo` while `PHASE_AFTER_WAIT` picks the phase after a flight.
+- No route, table or knob. Mining and contract work are untouched.
+
 ## A task starts from a docked or in-flight ship (meta#191)
 
 A ship handed back by the operator may be docked at the field it is then sent to, or still flying somewhere else. Docked: `travelTo` said "arrived", so mining went on to survey and extract, which the game refuses for a docked ship; the task failed until `mine.failureRetryLimit` abandoned it, and the planner could send the ship there again. In flight elsewhere: the wait for its landing moved the travel phase on at the wrong waypoint.
