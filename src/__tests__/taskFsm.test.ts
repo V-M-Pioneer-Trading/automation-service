@@ -376,3 +376,55 @@ describe("how each task kind starts", () => {
     );
   });
 });
+
+/**
+ * Starting states a manual hand-back can leave (meta#191): the operator docks or flies a ship, then gives it back, and
+ * the planner assigns a task from wherever it sits. Neither the planner nor `stepShip` looks at the nav status.
+ */
+describe("a task given to a ship that is not in the usual state", () => {
+  it("mining: a ship docked at the field orbits before it surveys (the game refuses extraction unless in orbit)", async () => {
+    const orbit = jest.fn().mockResolvedValue({});
+    const docked = ship({ nav: { systemSymbol: "X1", waypointSymbol: "X1-BELT", status: "DOCKED", route: { arrival: NOW.toISOString() } } });
+    const first = await advanceMiningTask(ctx({ task: startMiningTask(task(), "X1-BELT"), ship: docked, clients: fakeGameClients({ orbit }) }));
+    expect(orbit).toHaveBeenCalledWith("SHIP-1");
+    expect(first).toMatchObject({ event: "mining_orbit", task: { phase: "TRAVEL_TO_ASTEROID" } });
+
+    const orbiting = ship({ nav: { ...docked.nav, status: "IN_ORBIT" } });
+    const second = await advanceMiningTask(ctx({ task: first?.task ?? task(), ship: orbiting }));
+    expect(second).toMatchObject({ event: "mining_arrived", task: { phase: "SURVEY" } });
+  });
+
+  it.each([
+    ["mining", () => advanceMiningTask(ctx({ task: task(), ship: inFlightTo("X1-OTHER") }))],
+    ["scout", () => advanceScoutTask(ctx({ task: task({ taskKind: "scout", phase: "SCOUT_TRAVEL" }), ship: inFlightTo("X1-OTHER") }))],
+    [
+      "contract",
+      () =>
+        advanceContractTask({
+          ...ctx({ task: task({ taskKind: "contract", phase: "CONTRACT_TRAVEL_TO_DESTINATION", contractId: "C-1" }), ship: inFlightTo("X1-OTHER") }),
+          contract,
+        }),
+    ],
+  ])("%s: a ship flying to another waypoint is left to land, never moved on to the next phase", async (_kind, advance) => {
+    expect(await advance()).toBeNull();
+  });
+
+  it("mining: once it lands elsewhere it is sent on to the field", async () => {
+    const navigate = jest.fn().mockResolvedValue({ data: { nav: { route: { arrival: new Date(NOW.getTime() + 60_000).toISOString() } } } });
+    const landed = ship({ nav: { systemSymbol: "X1", waypointSymbol: "X1-OTHER", status: "IN_ORBIT", route: { arrival: NOW.toISOString() } } });
+    const result = await advanceMiningTask(ctx({ task: task(), ship: landed, clients: fakeGameClients({ navigate }) }));
+    expect(navigate).toHaveBeenCalledWith("SHIP-1", "X1-BELT");
+    expect(result).toMatchObject({ event: "mining_navigate", task: { phase: "TRAVEL_TO_ASTEROID" } });
+  });
+
+  it("mining: a ship flying to the field itself still resumes its wait", async () => {
+    const result = await advanceMiningTask(ctx({ task: task(), ship: inFlightTo("X1-BELT") }));
+    expect(result).toMatchObject({ event: "mining_travel_resumed" });
+  });
+});
+
+function inFlightTo(waypoint: string): ShipSnapshot {
+  return ship({
+    nav: { systemSymbol: "X1", waypointSymbol: waypoint, status: "IN_TRANSIT", route: { arrival: new Date(NOW.getTime() + 60_000).toISOString() } },
+  });
+}

@@ -92,6 +92,28 @@ describe("anomaly tick over a fleet", () => {
     expect(await keys()).toEqual(["ship_idle:S-1"]);
   });
 
+  it("a ship still in a flight the row does not record is not idle until it has landed and the threshold passed again (meta#191)", async () => {
+    const landsAt = new Date(clock.now().getTime() + 2 * 3_600_000);
+    const flying = ship("S-1");
+    flying.nav.status = "IN_TRANSIT";
+    flying.nav.route = { arrival: landsAt.toISOString() };
+    copy = [flying];
+    await row("S-1", { mining: true });
+    const s = build();
+    clock.advance(3_600_000);
+    await s.forceTick();
+    expect(await keys()).toEqual([]);
+    clock.advance(3_600_000 + 5 * 60_000);
+    await s.forceTick();
+    expect(await keys()).toEqual([]); // landed five minutes ago: under the threshold
+    flying.nav.status = "IN_ORBIT"; // the copy now shows it landed; the landing time still counts
+    await s.forceTick();
+    expect(await keys()).toEqual([]);
+    clock.advance(6 * 60_000); // eleven minutes after landing, threshold ten
+    await s.forceTick();
+    expect(await keys()).toEqual(["ship_idle:S-1"]);
+  });
+
   it("consecutive_failures is raised for a ship that is not the first", async () => {
     copy = [ship("S-1"), ship("S-2")];
     await row("S-1", { mining: true });

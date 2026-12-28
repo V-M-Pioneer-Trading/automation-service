@@ -1,6 +1,7 @@
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
+import type { ShipSnapshot } from "./gameClients";
 import type { KnobValues } from "./knobs";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import type { ShipTask } from "./shipTaskRepo";
@@ -201,7 +202,7 @@ export class AnomalyChecker {
    * caller for each ship of the fleet (meta#198). No read: it judges the row it
    * is given, with the `knobs` snapshot of the tick.
    */
-  runShipChecks(shipSymbol: string, task: ShipTask, knobs: KnobValues): AnomalyCandidate[] {
+  runShipChecks(shipSymbol: string, task: ShipTask, knobs: KnobValues, ship?: ShipSnapshot): AnomalyCandidate[] {
     // A manual ship (meta#191) is the operator's: the autopilot neither expects
     // it to move nor counts its failures.
     if (task.manual) return [];
@@ -210,7 +211,7 @@ export class AnomalyChecker {
     // (meta#192): neither is stuck, and a page cannot help.
     const waiting = isIdle(task);
     return [
-      miningActive && !waiting ? this.checkShipIdle(shipSymbol, task, this.clock.now(), knobs) : null,
+      miningActive && !waiting ? this.checkShipIdle(shipSymbol, task, this.clock.now(), knobs, ship) : null,
       // The sum, not either counter: this check's question is "has this ship
       // stopped getting anywhere", and it does not care whose fault that is.
       this.checkConsecutiveFailures(shipSymbol, task.failureCount + task.unrelatedFailureCount, knobs),
@@ -222,10 +223,21 @@ export class AnomalyChecker {
    * inside a wait it was told to sit through — a flight, a cooldown — is not
    * idleness, so a long transit doesn't page; the clock starts when the wait
    * ends and the row still hasn't moved.
+   *
+   * A flight the row does not record counts too (meta#191): a ship handed back
+   * mid-flight gets a task whose travel does nothing until it lands, so no
+   * wait is written. The copy snapshot says when it lands (or landed), and the clock
+   * starts there. Landing is not progress: once `route.arrival` has passed,
+   * the usual threshold applies again.
    */
-  private checkShipIdle(shipSymbol: string, task: ShipTask, now: Date, knobs: KnobValues): AnomalyCandidate | null {
+  private checkShipIdle(shipSymbol: string, task: ShipTask, now: Date, knobs: KnobValues, ship?: ShipSnapshot): AnomalyCandidate | null {
     const thresholdMinutes = knobs["anomaly.shipIdleMinutes"];
-    const idleSince = task.waitingUntil !== null && task.waitingUntil > task.updatedAt ? task.waitingUntil : task.updatedAt;
+    const recorded = task.waitingUntil !== null && task.waitingUntil > task.updatedAt ? task.waitingUntil : task.updatedAt;
+    // Read by hand: a copy row without `nav` must not throw, or the caller drops every ship check of the tick.
+    // No status test: a snapshot that already shows the ship landed still says when, and the flight before it was not idleness.
+    const nav = ship?.nav as Partial<ShipSnapshot["nav"]> | undefined;
+    const landing = Date.parse(nav?.route?.arrival ?? "");
+    const idleSince = landing > recorded.getTime() ? new Date(landing) : recorded;
     const idleMinutes = (now.getTime() - idleSince.getTime()) / 60_000;
     if (idleMinutes <= thresholdMinutes) return null;
     return {
