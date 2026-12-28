@@ -46,6 +46,12 @@ const MAX_OBSERVATIONS_PER_WAYPOINT = 100;
  */
 const FLEET_PRIOR_WEIGHT = 2;
 
+/**
+ * A refuel is bought, answered and stored in market units, and one market unit
+ * is 100 fuel. In cruise flight one fuel is one unit of distance (meta#459).
+ */
+const FUEL_PER_MARKET_UNIT = 100;
+
 export interface MiningObservation {
   asteroidWaypoint: string;
   revenue: number;
@@ -57,14 +63,15 @@ export interface MiningObservation {
 
 /**
  * Something learned by moving a ship. A completed flight contributes distance
- * and duration; a refuel contributes distance and price. One row carries
+ * and duration; a refuel contributes units bought and price. One row carries
  * whichever it saw, so each field is independently nullable.
  */
 export interface TravelObservation {
+  /** Flight row: distance flown. Refuel row: market units bought, not a distance. */
   distance: number;
   /** Real departure-to-arrival duration. Null on a refuel-only observation. */
   hours: number | null;
-  /** Credits paid to refuel after covering `distance`. Null on a flight-only observation. */
+  /** Credits paid for the `distance` market units of a refuel. Null on a flight-only observation. */
   fuelCredits: number | null;
   observedAt: Date;
 }
@@ -145,7 +152,7 @@ export class ObservationRepo {
   /**
    * Records one real flight (how far, how long — from the ship's own nav
    * route, so it's the game's timing rather than an estimate) or one refuel
-   * (how many units, what they cost).
+   * (how many market units, as `distance`, and what they cost).
    */
   async recordTravel(params: { distance: number; hours?: number | null; fuelCredits?: number | null }): Promise<void> {
     await this.pool.query(
@@ -234,7 +241,9 @@ export class ObservationRepo {
     const fuel = weightedRatio(
       fuelSamples.flatMap((t) =>
         // The filter above already dropped the nulls; this narrows the type for the compiler.
-        t.fuelCredits === null ? [] : [{ numerator: t.fuelCredits, denominator: t.distance, weight: weightOf(t.observedAt) }]
+        t.fuelCredits === null
+          ? []
+          : [{ numerator: t.fuelCredits, denominator: t.distance * FUEL_PER_MARKET_UNIT, weight: weightOf(t.observedAt) }]
       )
     );
     const fuelCreditsPerUnitDistance = fuel ?? priors.fuelCreditsPerUnitDistancePrior;

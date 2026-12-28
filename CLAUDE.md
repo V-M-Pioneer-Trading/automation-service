@@ -550,9 +550,11 @@ wraps an `IntervalLoop`. Semantics you can rely on:
 - `travel_observation` rows are dual-purpose: `(distance, hours)` from a
   flight (`measureFlight` needs `route.departureTime` and both endpoints'
   `x`/`y`, else the flight is silently unmeasured), or `(distance, fuel_credits)`
-  from a refuel where `distance` is the **units bought** (units == distance in
-  cruise flight; see `refuelIfNeeded`). Each calibration reads only the rows
-  that carry its field.
+  from a refuel where `distance` is the **market units bought**, not a distance
+  (see `refuelShip`). One market unit is 100 fuel, and in cruise flight one fuel
+  is one distance, so `calibrate` multiplies the fuel ratio's denominator by
+  `FUEL_PER_MARKET_UNIT` (100, applied on read; stored rows keep market units,
+  meta#459). Each calibration reads only the rows that carry its field.
 - `mining_observation` is written once per completed cycle from the task's
   running tallies (`cycleStartedAt` starts at the first *navigate*, not at
   assignment; `cycleTravelDistance` and `cycleUnitsExtracted` accumulate).
@@ -883,7 +885,8 @@ any `detail.actor` in the body.
   branches send it on. Assumes `nav.waypointSymbol` is the destination while in transit, as the game reports it.
 - `navigate` requires `IN_ORBIT` (so `travelTo` orbits first); `sell`,
   `purchase`, `refuel`, `deliver`, `getMarket`-as-refresh require `DOCKED`.
-- Refuel responses may or may not include `transaction.units`/`totalPrice`;
+- Refuel responses may or may not include `transaction.units`/`totalPrice`
+  (`units` are market units of 100 fuel each, not fuel);
   absence means no fuel observation, never an error.
 - Every upstream call has a 15s timeout (`AbortSignal.timeout`; the one exception is the operator's accept press, 35 s) so a hung
   service can't wedge the one-tick-at-a-time guard forever. A timeout is
