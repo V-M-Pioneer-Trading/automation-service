@@ -17,6 +17,8 @@ import { DEST, MARKET, Rig, SHIP, T0 } from "../testSupport/pauseHarness";
 const OTHER_MARKET = "X1-TEST-B";
 const PRICED: MarketData = { symbol: MARKET, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
 const UNPRICED: MarketData = { symbol: MARKET, exports: [{ symbol: "IRON_ORE" }] };
+/** SpaceTraders may also answer the list, empty: no prices either. */
+const EMPTY: MarketData = { symbol: MARKET, tradeGoods: [] };
 const HOUR = 3_600_000;
 
 const rig = new Rig();
@@ -104,6 +106,17 @@ describe("a docked ship's market read (meta#460)", () => {
     expect(await failures()).toBe(0);
   });
 
+  it("takes an empty list of goods for no prices, in the answer and in the stored row", async () => {
+    row = { data: EMPTY, at: now() };
+    live = EMPTY;
+    await visit();
+
+    expect(fetches).toBe(1); // forced past the stored row
+    expect(await refreshed()).toBe(false);
+    await rig.tick();
+    expect((await task()).asteroidWaypoint).toBeNull(); // held
+  });
+
   it("holds a price-less market for an hour, then ages it from the attempt", async () => {
     live = UNPRICED;
     await visit();
@@ -161,6 +174,15 @@ describe("a docked ship's market read (meta#460)", () => {
     expect(fetches).toBe(1);
     expect(rig.game.count("sell")).toBe(1);
     expect(await refreshed()).toBe(true);
+  });
+
+  it("mining takes an empty list of goods for no prices", async () => {
+    row = { data: EMPTY, at: now() };
+    live = EMPTY;
+    await sellStep();
+
+    expect(fetches).toBe(1);
+    expect(await refreshed()).toBe(false);
   });
 
   it("mining records nothing without prices and looks for another market", async () => {
