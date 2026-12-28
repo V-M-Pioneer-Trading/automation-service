@@ -2,7 +2,8 @@ import type { ContractRecord } from "./contractRepo";
 import type { ContractPhase, MiningPhase, ScoutPhase, ShipTask, TaskKind, TaskPhase } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
 import type { TaskContext, TickResult } from "./taskFsm";
-import { dockIfNeeded, refuelIfNeeded, requireTarget, resolveWaitIfElapsed, travelTo, withPhase } from "./taskFsm";
+import { sellsFuel, storedSellsFuel } from "./refuelPoints";
+import { dockIfNeeded, refuelShip, requireTarget, resolveWaitIfElapsed, tankIsFull, travelTo, withPhase } from "./taskFsm";
 
 /**
  * The routine interpreter (meta#425): a routine is a flat list of named tasks, run one game action per tick.
@@ -52,21 +53,29 @@ const ACTIONS = {
     return result === null ? null : { result, finished: result.event === `${kind}_arrived` };
   },
   readMarket: async (ctx, kind, place) => {
-    const { task, clients } = ctx;
+    const { task, ship, clients } = ctx;
     const docking = await dockIfNeeded(ctx, kind);
     if (docking !== null) return stay(docking);
-    // Already docked at a marketplace: the cheapest possible moment to top up.
-    const refuel = await refuelIfNeeded(ctx, kind);
-    if (refuel !== null) return stay(refuel);
+    // Already docked at a marketplace: the cheapest possible moment to top up, where the stored row shows FUEL.
+    // A failed stored read is no reason to wait, unlike in `refuelIfNeeded`: the read below decides (meta#394).
+    const short = !tankIsFull(ship);
+    if (short && (await storedSellsFuel(clients, ship.nav.waypointSymbol))) return stay(await refuelShip(ctx, kind));
 
     const data = await clients.getMarket(place);
+    // A first visit: only this read shows that FUEL is sold here, so top up before the ship leaves.
+    const refuelled = short && ship.nav.waypointSymbol === place && sellsFuel(data) ? await refuelShip(ctx, kind) : undefined;
     return {
       finished: true,
       result: {
         task,
         event: `${kind}_market_refresh`,
-        detail: { shipSymbol: task.shipSymbol, waypoint: place, tradeGoodsCount: data.tradeGoods?.length ?? 0 },
-        observations: { marketsRefreshed: [place] },
+        detail: {
+          shipSymbol: task.shipSymbol,
+          waypoint: place,
+          tradeGoodsCount: data.tradeGoods?.length ?? 0,
+          ...refuelled?.detail,
+        },
+        observations: { ...refuelled?.observations, marketsRefreshed: [place] },
       },
     };
   },

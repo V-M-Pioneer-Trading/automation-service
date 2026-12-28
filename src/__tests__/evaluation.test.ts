@@ -14,6 +14,10 @@ import { startStub, type Recorded, type Stub } from "../testSupport/stubServers"
 // meta#192: Evaluate. A read of stores only: it must make exactly the calls it is allowed, and change nothing.
 const NOW = new Date("2026-01-01T00:00:00Z");
 const URL_EVAL = "/api/automation/v1/planner/evaluation";
+/** The four reads, and one stored market row per marketplace (meta#394). */
+const PINNED_CALLS = [
+  "GET /copy/agent", "GET /copy/ships", "GET /systems", "GET /systems/X1/waypoints", "GET /waypoints/X1-HOME/market", "GET /waypoints/X1-MARKET/market",
+];
 
 interface Option {
   kind: string;
@@ -82,6 +86,11 @@ describe("planner evaluation (meta#192)", () => {
           status: 200,
           body: { data: [waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]), waypoint("X1-BELT", "ASTEROID_FIELD", 20), waypoint("X1-MARKET", "PLANET", 10, ["MARKETPLACE"])] },
         };
+      }
+      // meta#394: the stored market row, which only a read without a token may ask for.
+      const market = /^\/waypoints\/(X1-HOME|X1-MARKET)\/market$/.exec(req.url)?.[1];
+      if (market !== undefined && req.headers.authorization === undefined) {
+        return { status: 200, body: { symbol: market, exchange: [{ symbol: "FUEL" }] } };
       }
       return { status: 500, body: { error: { message: "no other call is allowed" } } };
     });
@@ -164,7 +173,7 @@ describe("planner evaluation (meta#192)", () => {
   it("the three ships cost exactly one getShips, one getAgent, one getKnownSystems and one waypoint read for the charted system", async () => {
     await new ContractRepo(pool, clock).record(contract());
     expect((await evaluate(app(), "SHIP-1,SHIP-2,SHIP-3")).status).toBe(200);
-    expect(calls().sort()).toEqual(["GET /copy/agent", "GET /copy/ships", "GET /systems", "GET /systems/X1/waypoints"]);
+    expect(calls().sort()).toEqual(PINNED_CALLS);
   });
 
   it("a pin costs one stored-ship read and an unpin none, and a later evaluation still costs only the four", async () => {
@@ -174,7 +183,7 @@ describe("planner evaluation (meta#192)", () => {
     expect(calls()).toEqual(["GET /copy/ships/SHIP-1"]);
     upstream.calls.length = 0;
     await evaluate(a, "SHIP-1");
-    expect(calls()).toHaveLength(4);
+    expect(calls().sort()).toEqual(PINNED_CALLS);
   });
 
   it("ships in two systems, one charted: a waypoint read for the charted one only, the other answers system-not-charted", async () => {
@@ -183,7 +192,7 @@ describe("planner evaluation (meta#192)", () => {
     const res = await evaluate(app(), "FAR-1,SHIP-1");
     expect(evaluationsOf(res).map((e) => [e.shipSymbol, e.status])).toEqual([["FAR-1", "system-not-charted"], ["SHIP-1", "evaluated"]]);
     expect(evaluationsOf(res)[0].options).toEqual([]);
-    expect(calls().filter((c) => c.includes("/waypoints"))).toEqual(["GET /systems/X1/waypoints"]);
+    expect(calls().filter((c) => c.includes("/waypoints")).sort()).toEqual(PINNED_CALLS.slice(3));
   });
 
   it("every ship in an uncharted system: no waypoint read and no agent read at all", async () => {
@@ -364,7 +373,7 @@ describe("planner evaluation (meta#192)", () => {
       expect((await request(a).get(URL_EVAL).query({ ships: "SHIP-1" })).status).toBe(200);
 
       expect(calls().sort()).toEqual(operatorCalls);
-      expect(calls().sort()).toEqual(["GET /copy/agent", "GET /copy/ships", "GET /systems", "GET /systems/X1/waypoints"]);
+      expect(calls().sort()).toEqual(PINNED_CALLS);
       expect(calls().some((c) => c.startsWith("POST"))).toBe(false);
     });
   });

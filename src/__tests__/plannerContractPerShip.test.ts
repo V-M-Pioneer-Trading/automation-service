@@ -51,6 +51,7 @@ describe("contracts scored per ship (meta#321)", () => {
     contracts = new ContractRepo(pool, new FakeClock(NOW));
     calls = [];
     const clients: GameClients = fakeGameClients({
+      getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
       getSystemWaypoints: () => {
         calls.push("getSystemWaypoints");
         return Promise.resolve([
@@ -165,6 +166,7 @@ describe("contracts scored per ship (meta#321)", () => {
     const credits = rows[0].value + 100_000;
     planner = new Planner(
       fakeGameClients({
+        getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
         getSystemWaypoints: () => Promise.resolve([waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]), waypoint("X1-MARKET", "PLANET", 10, ["MARKETPLACE"]), waypoint("X1-FAR", "PLANET", 60, ["MARKETPLACE"])]),
         getAgent: () => Promise.resolve({ credits }),
       }),

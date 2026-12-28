@@ -2,7 +2,7 @@ export interface RouteWaypoint {
   symbol: string;
   x: number;
   y: number;
-  /** Can the ship refuel to full here before its next leg? In practice, a MARKETPLACE trait. */
+  /** Can the ship refuel to full here before its next leg? Only where FUEL is sold (refuelPoints.ts, meta#394). */
   hasFuelStation: boolean;
 }
 
@@ -10,6 +10,8 @@ export interface RouteResult {
   distance: number;
   /** Fuel units the route burns: the distance for a ship with a tank, 0 for one without (meta#198). */
   fuelUsed: number;
+  /** Fuel left on arrival: the first tank, or a full one after a stop, minus the last leg; 0 for a ship without a tank. */
+  fuelLeft: number;
 }
 
 const legDistance = (a: RouteWaypoint, b: RouteWaypoint): number => Math.hypot(a.x - b.x, a.y - b.y);
@@ -27,8 +29,8 @@ const legDistance = (a: RouteWaypoint, b: RouteWaypoint): number => Math.hypot(a
  *
  * The two fuel constraints:
  *  - a single leg longer than the tank being flown on is infeasible;
- *  - a ship can only top up at a waypoint with a fuel station, so an
- *    intermediate stop must have one. The final destination is the one place
+ *  - a ship can only top up at a waypoint that sells fuel, so an
+ *    intermediate stop must be one. The final destination is the one place
  *    it's fine to arrive dry.
  *
  * `initialFuel` and `tankCapacity` are separate because they genuinely differ:
@@ -51,11 +53,12 @@ export function fuelAwareRoute(
   const from = bySymbol.get(fromSymbol);
   const to = bySymbol.get(toSymbol);
   if (from === undefined || to === undefined) return null;
-  if (fromSymbol === toSymbol) return { distance: 0, fuelUsed: 0 };
+  if (fromSymbol === toSymbol) return { distance: 0, fuelUsed: 0, fuelLeft: tankCapacity === 0 ? 0 : initialFuel };
   // The direct hop is always the shortest (see above), and a fuel-free ship can always fly it.
-  if (tankCapacity === 0) return { distance: legDistance(from, to), fuelUsed: 0 };
+  if (tankCapacity === 0) return { distance: legDistance(from, to), fuelUsed: 0, fuelLeft: 0 };
 
   const best = new Map<string, number>([[fromSymbol, 0]]);
+  const left = new Map<string, number>(); // fuel on arrival by the best path so far
   const settled = new Set<string>();
 
   for (;;) {
@@ -69,7 +72,7 @@ export function fuelAwareRoute(
     }
     if (currentSymbol === null) return null; // exhausted the reachable set without finding the target
 
-    if (currentSymbol === toSymbol) return { distance: currentCost, fuelUsed: currentCost };
+    if (currentSymbol === toSymbol) return { distance: currentCost, fuelUsed: currentCost, fuelLeft: left.get(toSymbol) ?? 0 };
     settled.add(currentSymbol);
 
     const current = bySymbol.get(currentSymbol);
@@ -89,6 +92,7 @@ export function fuelAwareRoute(
       const known = best.get(candidate.symbol);
       if (known === undefined || candidateCost < known) {
         best.set(candidate.symbol, candidateCost);
+        left.set(candidate.symbol, rangeFromHere - distance);
       }
     }
   }

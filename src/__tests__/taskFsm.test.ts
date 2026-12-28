@@ -60,6 +60,9 @@ const ctx = (overrides: Partial<TaskContext>): TaskContext => ({
   ...overrides,
 });
 
+/** The stored row of a market that sells FUEL (meta#394). */
+const getStoredMarket = () => Promise.resolve({ symbol: "X1-MARKET", exchange: [{ symbol: "FUEL" }] });
+
 const contract: ContractRecord = {
   contractId: "C-1",
   tradeSymbol: "IRON_ORE",
@@ -98,14 +101,14 @@ describe("waits", () => {
 describe("refuelling", () => {
   it("measures fuel cost from the purchase itself, so no assumption about the tank at cycle start is needed", async () => {
     const refuel = jest.fn().mockResolvedValue({ data: { transaction: { units: 40, totalPrice: 320 } } });
-    const result = await refuelIfNeeded(ctx({ ship: ship({ fuel: { current: 60, capacity: 100 } }), clients: fakeGameClients({ refuel }) }), "mining");
+    const result = await refuelIfNeeded(ctx({ ship: ship({ fuel: { current: 60, capacity: 100 } }), clients: fakeGameClients({ getStoredMarket, refuel }) }), "mining");
     expect(refuel).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ event: "mining_refuel", observations: { refuel: { distance: 40, fuelCredits: 320 } } });
   });
 
   it("still refuels, just without learning anything, when the response carries no transaction", async () => {
     const refuel = jest.fn().mockResolvedValue({ data: {} });
-    const result = await refuelIfNeeded(ctx({ ship: ship({ fuel: { current: 60, capacity: 100 } }), clients: fakeGameClients({ refuel }) }), "scout");
+    const result = await refuelIfNeeded(ctx({ ship: ship({ fuel: { current: 60, capacity: 100 } }), clients: fakeGameClients({ getStoredMarket, refuel }) }), "scout");
     expect(result?.event).toBe("scout_refuel");
     expect(result?.observations).toBeUndefined();
   });
@@ -144,7 +147,7 @@ describe("contract purchase", () => {
     const refuel = jest.fn().mockResolvedValue({ data: {} });
     const purchase = jest.fn();
     const result = await advanceContractTask({
-      ...purchaseCtx({ ship: ship({ fuel: { current: 30, capacity: 100 } }), clients: fakeGameClients({ refuel, purchase }) }),
+      ...purchaseCtx({ ship: ship({ fuel: { current: 30, capacity: 100 } }), clients: fakeGameClients({ getStoredMarket, refuel, purchase }) }),
       contract,
     });
     expect(result?.event).toBe("contract_refuel");
@@ -220,7 +223,7 @@ describe("contract purchase", () => {
       const docking = await advanceContractTask({ ...purchaseCtx({ ship: orbit, clients: fakeGameClients({ getContracts, dock }) }), contract });
       expect(docking?.event).toBe("contract_dock");
       const refuelling = await advanceContractTask({
-        ...purchaseCtx({ ship: ship({ fuel: { current: 30, capacity: 100 } }), clients: fakeGameClients({ getContracts, refuel }) }),
+        ...purchaseCtx({ ship: ship({ fuel: { current: 30, capacity: 100 } }), clients: fakeGameClients({ getStoredMarket, getContracts, refuel }) }),
         contract,
       });
       expect(refuelling?.event).toBe("contract_refuel");
@@ -246,6 +249,7 @@ describe("scout refresh", () => {
       task: task({ taskKind: "scout", phase: "SCOUT_REFRESH", asteroidWaypoint: "X1-MARKET" }),
       ship: ship({ fuel: { current: 50, capacity: 100 } }),
       clients: fakeGameClients({
+        getStoredMarket,
         refuel: jest.fn().mockResolvedValue({ data: {} }),
         getMarket: jest.fn().mockResolvedValue({ symbol: "X1-MARKET", tradeGoods: [{ symbol: "FUEL", sellPrice: 1, purchasePrice: 2 }] }),
       }),

@@ -53,6 +53,7 @@ describe("planner with a hand-accepted contract (meta#193)", () => {
     credits = 1_000_000;
     calls = [];
     const clients: GameClients = fakeGameClients({
+      getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
       getSystemWaypoints: () => {
         calls.push("getSystemWaypoints");
         return Promise.resolve([waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]), waypoint("X1-BELT", "ASTEROID_FIELD", 20), waypoint("X1-MARKET", "PLANET", 10, ["MARKETPLACE"])]);

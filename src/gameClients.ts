@@ -103,6 +103,9 @@ export interface KnownSystem {
 export interface MarketData {
   symbol: string;
   tradeGoods?: { symbol: string; sellPrice: number; purchasePrice: number }[];
+  /** Listed without a ship at the market, unlike `tradeGoods` (meta#394). */
+  exchange?: { symbol: string }[];
+  exports?: { symbol: string }[];
 }
 
 export interface ContractDelivery {
@@ -333,6 +336,9 @@ function gameCodeOf(body: string): number | undefined {
 
 const CALL_TIMEOUT_MS = 15_000;
 
+/** The stored-market read is a local lookup asked from inside the tick and the fleet walk, so it gives up fast. */
+const STORED_MARKET_TIMEOUT_MS = 2_000;
+
 /**
  * A hand-pressed accept waits longer than agent-service does (30 s, meta#193): at the default 15 s a timeout here would
  * report an unknown outcome for a call agent-service is still waiting on.
@@ -478,6 +484,25 @@ export function createGameClients(config: {
 
     getMarket: (waypointSymbol: string) =>
       callJson<MarketData>(`${config.navigationServiceUrl}/waypoints/${waypointSymbol}/market`),
+
+    /**
+     * navigation-service's stored market row, at any age (meta#394). Sent without `Authorization`, which is what
+     * keeps navigation-service from ever calling SpaceTraders for it; a method of its own, so no argument can turn
+     * it into the signed-in read. Null when nothing is stored (401); every other failure is `unavailable`.
+     */
+    getStoredMarket: async (waypointSymbol: string): Promise<MarketData | null> => {
+      const url = `${config.navigationServiceUrl}/waypoints/${waypointSymbol}/market`;
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(STORED_MARKET_TIMEOUT_MS) });
+        if (res.status === 401) return null;
+        if (!res.ok) throw new Error(`answered ${String(res.status)}`);
+        return JSON.parse(await res.text()) as MarketData;
+      } catch (err) {
+        throw new UpstreamCallError(`GET ${url}: ${String(err)}`, "unavailable", `${requestOf("GET", url)}: stored market unread`, {
+          cause: err,
+        });
+      }
+    },
 
     orbit: (shipSymbol: string) => fleetAction(shipSymbol, "orbit"),
     dock: (shipSymbol: string) => fleetAction(shipSymbol, "dock"),

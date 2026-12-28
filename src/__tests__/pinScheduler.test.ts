@@ -504,6 +504,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
         getContracts: () => Promise.resolve([]),
         getKnownSystems: () => Promise.resolve([{ symbol: "X1", charted: true }]),
         getAgent: () => Promise.resolve({ credits: 1_000_000 }),
+        getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
         getSystemWaypoints: () =>
           Promise.resolve([waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]), waypoint("X1-BELT", "ASTEROID_FIELD", 20), waypoint("X1-MARKET", "PLANET", 10, ["MARKETPLACE"])]),
       });

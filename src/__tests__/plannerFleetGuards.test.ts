@@ -91,6 +91,7 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
     copyShips = [];
     clients = fakeGameClients({
       getShips: () => Promise.resolve(copyShips),
+      getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
       getSystemWaypoints: () => Promise.resolve(WAYPOINTS),
       getAgent: () => Promise.resolve({ credits }),
       getContracts: () => Promise.resolve([]),
@@ -131,7 +132,7 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
     it("evaluateShip agrees with assignTarget: the probe's options carry no mining and no contract", async () => {
       await contracts.record(contract());
       const shared = await planner.loadShared([PROBE]);
-      const context = contextOf("X1", WAYPOINTS, shared);
+      const context = contextOf("X1", WAYPOINTS, new Set(), shared);
       const { options } = planner.evaluateShip({
         ship: PROBE,
         task: null,
@@ -151,9 +152,9 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
         { symbol: "A", x: 0, y: 0, hasFuelStation: false },
         { symbol: "B", x: 500, y: 0, hasFuelStation: false },
       ];
-      expect(fuelAwareRoute(routeWaypoints, "A", "B", 0, 0)).toEqual({ distance: 500, fuelUsed: 0 });
+      expect(fuelAwareRoute(routeWaypoints, "A", "B", 0, 0)).toEqual({ distance: 500, fuelUsed: 0, fuelLeft: 0 });
       // A fuelled ship still pays by distance and is still bound by its tank.
-      expect(fuelAwareRoute(routeWaypoints, "A", "B", 600, 600)).toEqual({ distance: 500, fuelUsed: 500 });
+      expect(fuelAwareRoute(routeWaypoints, "A", "B", 600, 600)).toEqual({ distance: 500, fuelUsed: 500, fuelLeft: 100 });
       expect(fuelAwareRoute(routeWaypoints, "A", "B", 100, 100)).toBeNull();
     });
 
@@ -255,7 +256,7 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
     it("evaluation and the Contracts read judge the floor on the same credits as the planner", async () => {
       await working("CONTRACT_PURCHASE");
       credits = 200_000;
-      const context = contextOf("X1", WAYPOINTS, await planner.loadShared([worker(), MINER]));
+      const context = contextOf("X1", WAYPOINTS, new Set(), await planner.loadShared([worker(), MINER]));
       const { options } = planner.evaluateShip({ ship: MINER, task: null, taskContract: null, context, accepted: await contracts.listAccepted(), marketIntel: [], now: NOW });
       expect(options.map((o) => o.kind)).not.toContain("contract");
 
