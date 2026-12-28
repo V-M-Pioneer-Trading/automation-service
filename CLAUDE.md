@@ -150,7 +150,7 @@ for callers who look there first.
   side, and a probe has no hold anyway.
 - **FSMs are DB-free and return the next task.** `advance*Task(ctx)` takes
   `{task, ship, clients, clock}` and returns `TickResult | null`
-  (`null` = wait still pending). Anything worth remembering rides on
+  (`null` = nothing to do this tick: a wait still pending, or a ship still flying to another waypoint, meta#191). Anything worth remembering rides on
   `result.observations`; the scheduler persists it. Never query Postgres from
   an FSM.
 - **Persist order: task → observations → event.** Readers of an event can

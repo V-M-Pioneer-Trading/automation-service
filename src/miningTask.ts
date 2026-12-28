@@ -63,7 +63,7 @@ export const miningCargoAtStake = (task: ShipTask): boolean => task.tradeSymbol 
 
 /**
  * Survey and extract need orbit (the game refuses extraction from a docked ship), and `travelTo` calls a ship that is
- * already at the field arrived whatever its status. A ship the operator left docked there orbits first.
+ * already at the field arrived whatever its status. A ship the operator left docked there orbits first (meta#191).
  */
 async function travelToAsteroid(ctx: TaskContext, asteroid: string): Promise<TickResult | null> {
   const { task, ship, clients } = ctx;
