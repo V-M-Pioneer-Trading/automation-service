@@ -32,8 +32,8 @@ export const scoutCargoAtStake = (_task: ShipTask): boolean => false;
 /**
  * The markets another ship's scout task already targets, so no second scout is sent there (meta#458). Derived from the
  * stored rows on every decision, never kept: a task that ended or was abandoned is idle and a ship the operator took
- * is manual, so nothing has to be released. A row of a ship not in `fleet` (left over from a universe reset) claims
- * nothing.
+ * is manual, so nothing has to be released. A row of a ship not in `fleet` claims nothing: a live tick ends its task
+ * (meta#372), shadow leaves it.
  */
 export function claimedMarkets(tasks: readonly ShipTask[], shipSymbol: string, fleet: readonly ShipSnapshot[]): Set<string> {
   const others = new Set(fleet.map((s) => s.symbol));

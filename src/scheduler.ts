@@ -10,12 +10,12 @@ import { DispatchLock } from "./dispatchLock";
 import { describeFailure, logFailure } from "./failureDetail";
 import { advanceContractTask, contractCargoAtStake, startContractTask } from "./contractTask";
 import { EventLog } from "./eventLog";
-import type { GameClients, ShipSnapshot, UpstreamFailureKind } from "./gameClients";
+import type { Contract, GameClients, ShipSnapshot, UpstreamFailureKind } from "./gameClients";
 import { UNRELATED_FAILURE_KINDS, UpstreamCallError } from "./gameClients";
 import { REPEATED_DENIED_EVENT } from "./fleetEvents";
 import { IntervalLoop } from "./intervalLoop";
 import type { KnobRepo } from "./knobs";
-import { dropManualTask } from "./manualTaskDrop";
+import { dropGoneShipTask, dropManualTask, type GoneContract } from "./manualTaskDrop";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import { advanceMiningTask, miningCargoAtStake, startMiningTask } from "./miningTask";
 import type { ObservationRepo } from "./observations";
@@ -159,6 +159,13 @@ function shadowDecisionKey(assignment: TargetAssignment): string {
     case "none": return "none";
   }
 }
+
+/** A contract that is not in the copy or past its deadline can no longer be delivered. */
+const goneContract = (game: Contract | undefined, now: Date): GoneContract => {
+  if (game === undefined) return "dead";
+  if (game.fulfilled) return "fulfilled";
+  return Date.parse(game.terms.deadline) > now.getTime() ? "live" : "dead";
+};
 
 /**
  * Drives every ship of agent-service's stored copy (meta#198) — mining, contract or scout, whichever the planner
@@ -432,6 +439,10 @@ export class FleetScheduler {
     this.fleetRead = new Set(ships.map((ship) => ship.symbol));
     const walk: Walk = { ships, mode: state.getMode(), discovered: false };
 
+    // Before the replan, so it and the walk already see a released contract. Paused too: it writes our own rows only.
+    // An empty list releases nothing: nobody could take a contract, and a bad copy would release the whole fleet.
+    if (walk.mode === "live" && ships.length > 0) await this.releaseGoneShips(walk);
+
     // A replan that considered a ship already spent its one action for this
     // tick (even a "no viable target" outcome); running its step as well would
     // double-fire the planner. A ship the replan didn't touch must not be blocked, hence the set.
@@ -453,6 +464,38 @@ export class FleetScheduler {
       if (!this.mayGoOn(walk)) return; // abort, stop or a mode switch: no later ship is touched
       if (replanned.has(ship.symbol)) continue;
       await this.unit(() => this.stepShipIsolated(ship, walk));
+    }
+  }
+
+  /**
+   * Ends the task of every ship that is gone from the copy (meta#372), each row in its own unit and transaction. The
+   * stored contracts (no game call) are read once, and only for a contract task; unreadable, that row fails like a step
+   * and waits for the next tick.
+   */
+  private async releaseGoneShips(walk: Walk): Promise<void> {
+    const { tasks, clients, clock, pool } = this.deps;
+    const fleet = new Set(walk.ships.map((s) => s.symbol));
+    const gone = (await tasks.listAll()).filter((task) => !fleet.has(task.shipSymbol) && !isIdle(task));
+    let offered: Promise<Contract[]> | undefined;
+    for (const task of gone) {
+      if (!this.mayGoOn(walk)) return;
+      const { shipSymbol, contractId } = task;
+      await this.unit(async () => {
+        try {
+          let contract: GoneContract | null = null;
+          if (task.taskKind === "contract" && contractId !== null) {
+            offered ??= clients.getContracts();
+            contract = goneContract((await offered).find((c) => c.id === contractId), clock.now());
+          }
+          await withTransaction(pool, (client) => dropGoneShipTask(client, clock, shipSymbol, contract));
+        } catch (err) {
+          try {
+            await this.recordStepFailure(err, "tick", shipSymbol);
+          } catch (logErr) {
+            console.error(`automation-service: could not record the failed release of ${shipSymbol}'s task`, logErr);
+          }
+        }
+      });
     }
   }
 
@@ -673,7 +716,7 @@ export class FleetScheduler {
 
     // Re-scores every ship of the tick's fleet with no assigned target, in symbol order (`listIdle`). A ship mid-task
     // never matches that predicate, so running work is never preempted. Rows for a ship not in the copy (left over
-    // from a universe reset) are ignored, with a log line, never deleted.
+    // from a universe reset) are ignored here, with a log line, never deleted; a live tick has ended their task (meta#372).
     const fleetSymbols = walk.ships.map((s) => s.symbol);
     const stale = (await this.deps.tasks.listOtherShipSymbols(fleetSymbols)).filter((s) => !this.reportedStale.has(s));
     for (const symbol of stale) {
