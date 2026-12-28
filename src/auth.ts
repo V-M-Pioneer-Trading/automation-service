@@ -46,7 +46,8 @@ const KNOWN_TIERS: ReadonlySet<string> = new Set<Tier>(["ignore", SCOPE_FLEET_CO
  * registers it. Every route of the service is a tsoa controller route and is
  * listed here. Every read here is
  * public (`ignoreCredentials()`): the dashboard stays watchable while
- * auth-service is down.
+ * auth-service is down. A stale or bad token riding along on a read is never
+ * a 401, because the header is never read.
  */
 export const routePolicy: Policy = {
   "GET /health": "ignore",
