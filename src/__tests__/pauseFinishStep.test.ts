@@ -51,6 +51,7 @@ describe("pause finishes the step (meta#197)", () => {
 
   it("T2: an extraction cooldown reads finishing, then waiting, with no second extract", async () => {
     await rig.seed(mining({ phase: "EXTRACT", survey: surveyOf() }));
+    rig.game.ship.nav = { ...rig.game.ship.nav, waypointSymbol: BELT };
     await rig.arm();
     await rig.tick(); // extractWithSurvey, cooldown set
     expect(rig.game.count("extractWithSurvey")).toBe(1);
@@ -183,6 +184,7 @@ describe("pause finishes the step (meta#197)", () => {
     await rig.seed(mining());
     await rig.arm();
     await rig.tick(); // navigate
+    rig.game.ship.nav = { ...rig.game.ship.nav, waypointSymbol: BELT };
     await rig.pause();
     rig.clock.advance(700_000);
     await rig.tick(); // wait resolves: SURVEY
