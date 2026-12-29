@@ -48,7 +48,6 @@ describe("flight observations (meta#392)", () => {
   let clock: FakeClock;
   let state: AutopilotState;
   let calls: string[];
-  let schedulers: FleetScheduler[];
   let duringNavigate: () => void;
   let fleet: ShipSnapshot;
 
@@ -65,12 +64,10 @@ describe("flight observations (meta#392)", () => {
     state = new AutopilotState();
     state.arm("live");
     calls = [];
-    schedulers = [];
     duringNavigate = () => undefined;
     fleet = ship();
   });
-  afterEach(async () => {
-    for (const s of schedulers) await s.stop();
+  afterEach(() => {
     jest.restoreAllMocks();
   });
 
@@ -115,9 +112,9 @@ describe("flight observations (meta#392)", () => {
       intervalMs: 100_000,
       replanIntervalMs: 300_000,
     });
-    schedulers.push(s);
     s.start();
     await s.forceTick();
+    await s.stop(); // releases the dispatch lock, or the next tick's scheduler only stands by
   };
   const rows = async () =>
     (
@@ -162,6 +159,8 @@ describe("flight observations (meta#392)", () => {
     fleet = ship({ nav: { ...ship().nav, waypointSymbol: "X1-C", status: "IN_TRANSIT", route } });
     await tick(); // flying elsewhere
 
+    expect(calls).toEqual(["getShips", "getShips", "getShips"]); // every tick walked the fleet, none flew
+    expect(await eventTypes()).toEqual(["mining_travel_resumed"]);
     expect(await rows()).toEqual([]);
   });
 
