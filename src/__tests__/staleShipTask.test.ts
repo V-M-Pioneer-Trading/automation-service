@@ -84,7 +84,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       events,
       clients,
       clock,
-      planner: new Planner(clients, knobs, new ObservationRepo(pool, clock), new ContractRepo(pool, clock), new MarketIntelRepo(pool, clock)),
+      planner: new Planner(clients, knobs, new ObservationRepo(pool, clock), new ContractRepo(pool, clock), new MarketIntelRepo(pool, clock), new ShipTaskRepo(pool, clock)),
       knobs,
       contracts: new ContractRepo(pool, clock),
       marketIntel: new MarketIntelRepo(pool, clock),

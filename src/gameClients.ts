@@ -485,6 +485,10 @@ export function createGameClients(config: {
     getMarket: (waypointSymbol: string) =>
       callJson<MarketData>(`${config.navigationServiceUrl}/waypoints/${waypointSymbol}/market`),
 
+    /** The signed-in read past navigation-service's 60 s cache: always one game call (meta#460). */
+    getFreshMarket: (waypointSymbol: string) =>
+      callJson<MarketData>(`${config.navigationServiceUrl}/waypoints/${waypointSymbol}/market?forceRefresh=true`),
+
     /**
      * navigation-service's stored market row, at any age (meta#394). Sent without `Authorization`, which is what
      * keeps navigation-service from ever calling SpaceTraders for it; a method of its own, so no argument can turn

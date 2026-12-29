@@ -4,6 +4,7 @@ import type { GameClients } from "./gameClients";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import type { EvaluationCurrent, EvaluationOption, Planner } from "./planner";
 import { contextOf } from "./planner";
+import { claimedMarkets } from "./scoutTask";
 import { unableOf } from "./shipCapability";
 import type { ShipTask, ShipTaskRepo, TaskKind } from "./shipTaskRepo";
 import type { UnableKind } from "./shipCapability";
@@ -55,7 +56,7 @@ export interface EvaluationDeps {
 /** `symbols` are distinct and already validated; the answer is in their order. */
 export async function evaluateShips(deps: EvaluationDeps, symbols: string[]): Promise<ShipEvaluation[]> {
   const { clients, planner, tasks, contracts, marketIntel, clock } = deps;
-  const [copy, systems, rows] = await Promise.all([clients.getShips(), clients.getKnownSystems(), tasks.listFor(symbols)]);
+  const [copy, systems, rows] = await Promise.all([clients.getShips(), clients.getKnownSystems(), tasks.listAll()]);
   const ships = new Map(copy.map((s) => [s.symbol, s]));
   const taskOf = new Map<string, ShipTask>(rows.map((t) => [t.shipSymbol, t]));
   const charted = new Set(systems.filter((s) => s.charted).map((s) => s.symbol));
@@ -109,7 +110,7 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[]): Pr
     // The contract the task works, by id and whatever its status: a working contract is `assigned`, which `listAccepted` leaves out.
     const taskContract = task?.taskKind === "contract" && task.contractId !== null ? await contracts.get(task.contractId) : null;
     // `evaluateShip` drops the kinds `cannotDo` refuses itself, by the rule `assignTarget` masks them with (meta#198).
-    const { current, options } = planner.evaluateShip({ ship, task, taskContract, context, accepted, marketIntel: intel, now });
+    const { current, options } = planner.evaluateShip({ ship, task, taskContract, context, accepted, marketIntel: intel, claimedMarkets: claimedMarkets(rows, symbol, copy), now });
     out.push({ shipSymbol: symbol, status: "evaluated", pinnedKind: task?.pinnedKind ?? null, current, options, unable: unableOf(ship) });
   }
   return out;

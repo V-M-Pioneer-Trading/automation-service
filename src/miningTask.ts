@@ -7,6 +7,8 @@ import type {
 } from "./taskFsm";
 import {
   dockIfNeeded,
+  hasPrices,
+  readMarketHere,
   refuelIfNeeded,
   requireTarget,
   resolveWaitIfElapsed,
@@ -202,9 +204,9 @@ async function dispatchSell(ctx: TaskContext): Promise<TickResult> {
     // This market may not buy every good in the hold — find one it does before
     // dispatching a sell, instead of always trying inventory[0] and erroring
     // the moment it's a good this market doesn't carry. The ship is docked
-    // here, so this read is a genuine price refresh.
-    const market = await clients.getMarket(marketWaypoint);
-    const observations = { marketsRefreshed: [marketWaypoint] };
+    // here, so a read with prices is a genuine price refresh.
+    const market = await readMarketHere(ctx, marketWaypoint);
+    const observations = hasPrices(market) ? { marketsRefreshed: [marketWaypoint] } : undefined;
     const sellable = ship.cargo.inventory.find((i) => market.tradeGoods?.some((g) => g.symbol === i.symbol));
     if (sellable === undefined) {
       // Nothing left in the hold sells here — send the ship back to shop for a

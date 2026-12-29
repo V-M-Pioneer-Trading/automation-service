@@ -1,4 +1,5 @@
 import { scoutRoutine } from "./builtInRoutines";
+import type { ShipSnapshot } from "./gameClients";
 import { loadRoutine } from "./routine";
 import type { ShipTask } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
@@ -27,6 +28,22 @@ export const advanceScoutTask = loadRoutine("scout", scoutRoutine);
  * Takes the task it ignores, so all three predicates share one shape.
  */
 export const scoutCargoAtStake = (_task: ShipTask): boolean => false;
+
+/**
+ * The markets another ship's scout task already targets, so no second scout is sent there (meta#458). Derived from the
+ * stored rows on every decision, never kept: a task that ended or was abandoned is idle and a ship the operator took
+ * is manual, so nothing has to be released. A row of a ship not in `fleet` (left over from a universe reset) claims
+ * nothing.
+ */
+export function claimedMarkets(tasks: readonly ShipTask[], shipSymbol: string, fleet: readonly ShipSnapshot[]): Set<string> {
+  const others = new Set(fleet.map((s) => s.symbol));
+  others.delete(shipSymbol);
+  return new Set(
+    tasks.flatMap((t) =>
+      t.taskKind === "scout" && !t.manual && t.asteroidWaypoint !== null && others.has(t.shipSymbol) ? [t.asteroidWaypoint] : []
+    )
+  );
+}
 
 /**
  * The opening task for a ship the planner has sent to refresh a market.

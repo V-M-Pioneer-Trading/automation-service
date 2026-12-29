@@ -61,7 +61,7 @@ const ctx = (overrides: Partial<TaskContext>): TaskContext => ({
 });
 
 /** The stored row of a market that sells FUEL (meta#394). */
-const getStoredMarket = () => Promise.resolve({ symbol: "X1-MARKET", exchange: [{ symbol: "FUEL" }] });
+const getStoredMarket = () => Promise.resolve({ symbol: "X1-MARKET", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] });
 
 const contract: ContractRecord = {
   contractId: "C-1",
@@ -278,6 +278,7 @@ describe("mining", () => {
         task: task({ phase: "SELL", marketWaypoint: "X1-MARKET", tradeSymbol: "IRON_ORE" }),
         ship: ship({ cargo: { units: 3, capacity: 10, inventory: [{ symbol: "IRON_ORE", units: 3 }] } }),
         clients: fakeGameClients({
+          getStoredMarket,
           getMarket: jest.fn().mockResolvedValue({ symbol: "X1-MARKET", tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 30, purchasePrice: 40 }] }),
           sell,
         }),

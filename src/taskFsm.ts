@@ -1,6 +1,7 @@
 import type { Clock } from "./clock";
 import type { HandWork } from "./contractHandWork";
-import type { GameClients, NavRoute, ShipSnapshot } from "./gameClients";
+import type { GameClients, MarketData, NavRoute, ShipSnapshot } from "./gameClients";
+import { UpstreamCallError } from "./gameClients";
 import { sellsFuel } from "./refuelPoints";
 import type { ShipTask, TaskPhase } from "./shipTaskRepo";
 
@@ -34,6 +35,8 @@ export interface TickObservations {
   };
   /** Markets whose prices a docked ship read this tick — the only kind of read that actually refreshes them. */
   marketsRefreshed?: string[];
+  /** Markets that answered a ship docked there without prices (meta#460): held back from scouting for a while. */
+  marketsUnpriced?: string[];
 }
 
 export interface TickResult {
@@ -184,6 +187,27 @@ export async function dockIfNeeded(ctx: TaskContext, prefix: EventPrefix): Promi
   if (ship.nav.status === "DOCKED") return null;
   await clients.dock(task.shipSymbol);
   return { task, event: `${prefix}_dock`, detail: { shipSymbol: task.shipSymbol } };
+}
+
+export const hasPrices = (market: MarketData): boolean => (market.tradeGoods?.length ?? 0) > 0;
+
+/**
+ * The market read of a ship docked to price `waypoint`: at most one live read. navigation-service stores whatever
+ * SpaceTraders answered, so a read from afar leaves a row without prices that a plain read would be served for 60 s
+ * (meta#460). Where the stored row (no game call) shows that, the read is forced. A ship that is not there gets no
+ * prices either way, so it never forces one.
+ */
+export async function readMarketHere({ ship, clients }: TaskContext, waypoint: string): Promise<MarketData> {
+  if (ship.nav.waypointSymbol === waypoint) {
+    let stored: MarketData | null = null;
+    try {
+      stored = await clients.getStoredMarket(waypoint);
+    } catch (err) {
+      if (!(err instanceof UpstreamCallError)) throw err;
+    }
+    if (stored !== null && !hasPrices(stored)) return clients.getFreshMarket(waypoint);
+  }
+  return clients.getMarket(waypoint);
 }
 
 /** A probe's tank is 0 of 0, full by this test, so it is never refuelled (meta#198). */

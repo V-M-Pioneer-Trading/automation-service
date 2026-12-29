@@ -12,6 +12,7 @@ import { databaseUrl } from "../testSupport/databaseUrl";
 import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients } from "../testSupport/fakeGameClients";
 import { resetDatabase } from "../testSupport/resetDatabase";
+import { ShipTaskRepo } from "../shipTaskRepo";
 
 // meta#394: a route may only stop to refuel where the stored market row shows FUEL sold.
 const NOW = new Date("2026-01-01T00:00:00Z");
@@ -75,7 +76,7 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
       getAgent: () => Promise.resolve({ credits: 1_000_000 }),
       getStoredMarket,
     });
-    return new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, new FakeClock(NOW)), contracts, new MarketIntelRepo(pool, new FakeClock(NOW)));
+    return new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, new FakeClock(NOW)), contracts, new MarketIntelRepo(pool, new FakeClock(NOW)), new ShipTaskRepo(pool, new FakeClock(NOW)));
   };
   const assign = (waypoints: WaypointSummary[], ship: ShipSnapshot, pin: "mining" | "scout" | "contract") =>
     plannerOver(waypoints).assignTarget({ ship, now: NOW, fleet: [ship], pin });
@@ -122,7 +123,7 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
       const task = { asteroidWaypoint: "X1-FAR", taskKind: "scout" as const, phase: "SCOUT_TRAVEL" as const };
       const current = (waypoints: typeof context) =>
         plannerOver([]).evaluateShip({
-          ship: shipAt("X1-HOME"), task: task as never, taskContract: null, context: waypoints, accepted: [], marketIntel: [], now: NOW,
+          ship: shipAt("X1-HOME"), task: task as never, taskContract: null, context: waypoints, accepted: [], marketIntel: [], claimedMarkets: new Set(), now: NOW,
         }).current?.creditsPerHour;
       expect(current(context)).toEqual(expect.any(Number));
       expect(current(await plannerOver([HOME, GAP, FAR]).loadContext("X1", []))).toBeNull();
@@ -150,7 +151,7 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
 
   it("an error that is not an upstream failure is not taken for 'no fuel'", async () => {
     const clients = fakeGameClients({ getSystemWaypoints: () => Promise.resolve([HOME]), getAgent: () => Promise.resolve({ credits: 1 }) });
-    const planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, new FakeClock(NOW)), contracts, new MarketIntelRepo(pool, new FakeClock(NOW)));
+    const planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, new FakeClock(NOW)), contracts, new MarketIntelRepo(pool, new FakeClock(NOW)), new ShipTaskRepo(pool, new FakeClock(NOW)));
     await expect(planner.loadContext("X1", [])).rejects.toThrow("unexpected client call: getStoredMarket");
   });
 
@@ -218,7 +219,7 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
         },
         acceptContract: () => Promise.resolve({} as never),
       });
-      const planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, new FakeClock(NOW)), contracts, new MarketIntelRepo(pool, new FakeClock(NOW)));
+      const planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, new FakeClock(NOW)), contracts, new MarketIntelRepo(pool, new FakeClock(NOW)), new ShipTaskRepo(pool, new FakeClock(NOW)));
       await discoverAndEvaluateContracts({
         contracts, events: new EventLog(pool, new FakeClock(NOW)), clients, planner, ship: shipAt(at), isArmedLive: () => true,
       });

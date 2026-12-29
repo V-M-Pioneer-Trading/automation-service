@@ -180,7 +180,7 @@ describe("the scheduler branches on the verdict, not the status code", () => {
       events,
       clients,
       clock,
-      planner: new Planner(clients, knobs, observations, contracts, marketIntel),
+      planner: new Planner(clients, knobs, observations, contracts, marketIntel, new ShipTaskRepo(pool, clock)),
       knobs,
       contracts,
       marketIntel,

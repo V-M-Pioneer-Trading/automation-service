@@ -43,6 +43,16 @@ describe("getStoredMarket", () => {
     expect(tokensAsked).toBe(0);
   });
 
+  // meta#460: the other side of the pair. Signed in and past the cache, so it is a method of its own.
+  it("getFreshMarket reads signed in with forceRefresh", async () => {
+    const clients = await answering(200, { symbol: "X1-M" });
+
+    await expect(clients.getFreshMarket("X1-M")).resolves.toEqual({ symbol: "X1-M" });
+
+    expect(upstream?.calls.map((c) => `${c.method} ${c.url}`)).toEqual(["GET /waypoints/X1-M/market?forceRefresh=true"]);
+    expect(upstream?.calls[0].headers.authorization).toMatch(/^Bearer token-/);
+  });
+
   it("answers null for 401, no stored row", async () => {
     const clients = await answering(401, { error: { message: "a bearer token is required" } });
     await expect(clients.getStoredMarket("X1-M")).resolves.toBeNull();
