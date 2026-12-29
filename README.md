@@ -69,7 +69,7 @@ These rules apply before any of it matters:
 | **What a ship can do** | A kind of work the stored ship cannot do (no mining laser or surveyor for mining, no cargo hold for contracts) is never assigned to it, pinned or not (meta#198). A ship with no fuel tank (a probe) flies without fuel: no range limit, no fuel cost, never refuels. Contract discovery, which accepts contracts, runs only for an idle ship that may and can work one. |
 | **Charted systems only** | The planner runs only for a ship whose system navigation-service lists as charted (meta#198); a ship anywhere else waits without a task, logged once, until the system is opened on the map. Planning never makes navigation-service walk a system. |
 | **Reachability** | A target the ship can't route to isn't a candidate. Routing is fuel-aware: a leg costing more fuel than the tank is impossible, and an intermediate stop must sell FUEL (meta#394). The ship flies those stops, refuelling at each (meta#457). |
-| **A way out** | A target is a candidate only if the ship can leave it again (meta#456): after its last target it can still fly, on the fuel it then has, to a waypoint that sells FUEL (the target itself counts), or to a marketplace nobody has read. An unread market is never a refuel stop. Accepted risk: a ship can fly to one, find no FUEL and be stuck. A ship that stands where no such waypoint is in reach gets no target and is reported (`noExitInReach`). Ships without a tank, and ships in DRIFT or BURN, are not asked. |
+| **A way out** | A target is a candidate only if the ship can leave it again (meta#456): after its last target it can still fly, on the fuel it then has, to a waypoint that sells FUEL (the target itself counts), or to a marketplace nobody has read. An unread market is never a refuel stop. Accepted risk: a ship can fly to one, find no FUEL and be stuck. A known one is taken first. A ship that stands where no such waypoint is in reach gets no target and is reported (`noExitInReach`), and no contract is discovered or accepted through it. Ships without a tank, and ships in DRIFT or BURN, are not asked. |
 
 ```mermaid
 flowchart TD
@@ -339,7 +339,7 @@ sell market, the procurement market, the scouted market. A market that does not
 sell FUEL is left without a refuel attempt. A travel step also keeps a way out
 (meta#456): it refuels earlier or takes a better last stop. A mining or scout
 flight that has none fails without a game call, and a miner with ore aboard
-goes to sell it instead. Contract legs and the sell leg then fly without one.
+goes to sell it instead (`mining_no_way_out`). Contract legs and the sell leg then fly without one.
 
 ### Mining
 

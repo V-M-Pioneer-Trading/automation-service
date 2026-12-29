@@ -40,14 +40,14 @@ export async function advanceContractTask(ctx: TaskContext & { contract: Contrac
       // What is aboard takes room in the first load, so it saves no trip here: the planner counts the same.
       const trips = tripsFor(contract.unitsRequired - ctx.task.unitsDelivered, contractHold(ctx.ship.cargo, contract.tradeSymbol));
       const onward = roundTrips(market, destination, trips).slice(1);
-      return travelTo(ctx, market, "CONTRACT_PURCHASE", "contract", onward, [destination]);
+      return travelTo(ctx, market, "CONTRACT_PURCHASE", "contract", { onward, needed: [destination] });
     }
     case "CONTRACT_PURCHASE":
       return dispatchPurchase(ctx, contract);
     case "CONTRACT_TRAVEL_TO_DESTINATION": {
       const { procurementMarket, destinationWaypoint } = contract;
       const onward = procurementMarket === null ? [] : roundTrips(procurementMarket, destinationWaypoint, loadsToBuy(ctx, contract));
-      return travelTo(ctx, destinationWaypoint, "CONTRACT_DELIVER", "contract", onward, []);
+      return travelTo(ctx, destinationWaypoint, "CONTRACT_DELIVER", "contract", { onward, needed: [] });
     }
     case "CONTRACT_DELIVER":
       return dispatchDeliver(ctx, contract);

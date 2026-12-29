@@ -1,5 +1,5 @@
 import type { ContractRecord, ContractRepo } from "./contractRepo";
-import type { Contract, GameClients, MarketData, ShipSnapshot, WaypointSummary } from "./gameClients";
+import { UpstreamCallError, type Contract, type GameClients, type MarketData, type ShipSnapshot, type WaypointSummary } from "./gameClients";
 import type { KnobRepo, KnobValues } from "./knobs";
 import type { MarketIntel, MarketIntelRepo } from "./marketIntelRepo";
 import type { ObservationRepo, ScoringModel } from "./observations";
@@ -121,8 +121,6 @@ export interface DecisionContext {
   routeWaypoints: RouteWaypoint[];
   /** The waypoints that sell FUEL (meta#394, refuelPoints.ts). */
   refuelPoints: ReadonlySet<string>;
-  /** The marketplaces whose stored row is missing or could not be read (meta#456). */
-  unreadMarkets: ReadonlySet<string>;
   credits: number;
   /** Money already committed to assigned contracts that have not bought yet (meta#198); the floor is judged on `credits` minus this. */
   committedCredits: number;
@@ -157,17 +155,14 @@ export interface SharedContext {
 
 export const contextOf = (
   systemSymbol: string,
-  waypoints: WaypointSummary[],
-  refuelPoints: ReadonlySet<string>,
-  shared: SharedContext,
-  unreadMarkets: ReadonlySet<string> = new Set()
+  { waypoints, refuelPoints, unreadMarkets }: SystemMap,
+  shared: SharedContext
 ): DecisionContext => ({
   systemSymbol,
   waypoints,
   marketplaces: waypoints.filter(isMarketplace),
   routeWaypoints: toRouteWaypoints(waypoints, refuelPoints, unreadMarkets),
   refuelPoints,
-  unreadMarkets,
   ...shared,
 });
 
@@ -192,6 +187,10 @@ function flightTo(ship: ShipSnapshot, context: DecisionContext, to: string): Rou
   const out = routeOut(context.routeWaypoints, from, to, current, capacity);
   return typeof out === "string" ? out : out.route;
 }
+
+/** Does this ship stand where it cannot get away (meta#456)? Then nothing is offered to it, and it spends nothing. */
+const isStuck = (ship: ShipSnapshot, routeWaypoints: RouteWaypoint[]): boolean =>
+  fliesStops(ship) && !exitInReach(routeWaypoints, ship.nav.waypointSymbol, ship.fuel.current);
 
 /** The trip function for this ship, by the same rule as `flightTo`. */
 const tripFor = (ship: ShipSnapshot): typeof planTrip => (fliesStops(ship) ? planTripOut : planTrip);
@@ -260,7 +259,7 @@ export class Planner {
    */
   async loadContext(systemSymbol: string, fleet: readonly ShipSnapshot[]): Promise<DecisionContext> {
     const [system, shared] = await Promise.all([this.loadSystem(systemSymbol), this.loadShared(fleet)]);
-    return contextOf(systemSymbol, system.waypoints, system.refuelPoints, shared, system.unreadMarkets);
+    return contextOf(systemSymbol, system, shared);
   }
 
   /**
@@ -278,22 +277,45 @@ export class Planner {
     return { credits: agent.credits, committedCredits, knobs, model };
   }
 
-  /** Opens a walk (meta#198): one shared read for every decision of one fleet walk; see {@link PlannerWalk}. */
-  async openWalk(fleet: readonly ShipSnapshot[]): Promise<PlannerWalk> {
-    return { shared: await this.loadShared(fleet), systems: new Map() };
+  /**
+   * Opens a walk (meta#198): one shared read for every decision of one fleet walk; see {@link PlannerWalk}. `systems`
+   * holds what the walk has read of them already.
+   */
+  async openWalk(fleet: readonly ShipSnapshot[], systems: PlannerWalk["systems"] = new Map()): Promise<PlannerWalk> {
+    return { shared: await this.loadShared(fleet), systems };
+  }
+
+  /**
+   * Can this ship get away from where it is (meta#456)? Asked before contracts are discovered through it, because that
+   * accepts. Stored reads only, kept in `systems` for the walk's decisions. An unread system is a no.
+   */
+  async canGetAway(ship: ShipSnapshot, systems: PlannerWalk["systems"]): Promise<boolean> {
+    if (!fliesStops(ship)) return true;
+    try {
+      const { waypoints, refuelPoints, unreadMarkets } = await this.systemOf(systems, ship.nav.systemSymbol);
+      return !isStuck(ship, toRouteWaypoints(waypoints, refuelPoints, unreadMarkets));
+    } catch (err) {
+      if (err instanceof UpstreamCallError) return false;
+      throw err;
+    }
+  }
+
+  /** One system of a walk, read on first use. */
+  private systemOf(systems: PlannerWalk["systems"], systemSymbol: string): Promise<SystemMap> {
+    let system = systems.get(systemSymbol);
+    if (system === undefined) {
+      system = this.loadSystem(systemSymbol);
+      systems.set(systemSymbol, system);
+      // A failed read is not kept: the next decision of the walk may try once more.
+      system.catch(() => systems.delete(systemSymbol));
+    }
+    return system;
   }
 
   /** The decision context of one ship inside a walk: the walk's shared read and system, this decision's committed spend. */
   private async walkContext(walk: PlannerWalk, systemSymbol: string, fleet: readonly ShipSnapshot[]): Promise<DecisionContext> {
-    let system = walk.systems.get(systemSymbol);
-    if (system === undefined) {
-      system = this.loadSystem(systemSymbol);
-      walk.systems.set(systemSymbol, system);
-      // A failed read is not kept: the next decision of the walk may try once more.
-      system.catch(() => walk.systems.delete(systemSymbol));
-    }
-    const [read, committedCredits] = await Promise.all([system, this.contracts.committedSpend(fleet)]);
-    return contextOf(systemSymbol, read.waypoints, read.refuelPoints, { ...walk.shared, committedCredits }, read.unreadMarkets);
+    const [read, committedCredits] = await Promise.all([this.systemOf(walk.systems, systemSymbol), this.contracts.committedSpend(fleet)]);
+    return contextOf(systemSymbol, read, { ...walk.shared, committedCredits });
   }
 
   /**
@@ -388,9 +410,7 @@ export class Planner {
         contractsConsidered: acceptedContracts.length,
         marketsConsidered: context.marketplaces.length,
         // meta#456: the ship stands where it cannot get away, so nothing is offered until it is rescued.
-        ...(fliesStops(ship) && !exitInReach(context.routeWaypoints, ship.nav.waypointSymbol, ship.fuel.current)
-          ? { noExitInReach: true }
-          : {}),
+        ...(isStuck(ship, context.routeWaypoints) ? { noExitInReach: true } : {}),
       }),
     };
   }
@@ -613,6 +633,8 @@ export class Planner {
     context: DecisionContext
   ): { score: number; expectedProfit: number; travelDistance: number } | null {
     const { knobs, model, routeWaypoints } = context;
+    // A row that holds no route is not judged over one below, so this is asked first (meta#456).
+    if (isStuck(ship, routeWaypoints)) return null;
     let travelDistance = record.travelDistance;
     let expectedProfit = record.expectedProfit;
     let hours = record.cycleHours; // recorded before travel_distance existed: the frozen score stands

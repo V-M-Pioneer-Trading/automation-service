@@ -277,18 +277,16 @@ export function routeOut(
   const target = waypoints.find((w) => w.symbol === to);
   if (route === null || target === undefined) return "unreachable";
   if (tank === 0) return { route, fuelNeeded: 0 };
-  const exits = exitsFrom(waypoints, target);
-  const leaving = (candidate: RouteResult) => {
-    const exit = exits.find((e) => candidate.fuelLeft >= e.fuel);
-    if (exit === undefined) return null;
-    const hops = exit.fuel === 0 ? candidate.hops : [...candidate.hops, exit];
-    return { route: candidate, fuelNeeded: fuelToRefuel(waypoints, hops) };
-  };
-  const shortest = leaving(route);
-  if (shortest !== null) return shortest;
-  if (exits.length === 0) return "no-way-out";
-  const maxLastHop = tank - Math.min(...exits.map((e) => e.fuel));
-  return leaving(fullestRoute(waypoints, from, to, fuel, tank, maxLastHop) ?? route) ?? "no-way-out";
+  // The known exit first, over a better last stop if need be: an unread market may sell no FUEL.
+  for (const exit of exitsFrom(waypoints, target)) {
+    const leaves =
+      route.fuelLeft >= exit.fuel ? route : fullestRoute(waypoints, from, to, fuel, tank, tank - exit.fuel);
+    if (leaves !== null && leaves.fuelLeft >= exit.fuel) {
+      const hops = exit.fuel === 0 ? leaves.hops : [...leaves.hops, exit];
+      return { route: leaves, fuelNeeded: fuelToRefuel(waypoints, hops) };
+    }
+  }
+  return "no-way-out";
 }
 
 /**

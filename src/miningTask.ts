@@ -83,7 +83,7 @@ async function travelToAsteroid(ctx: TaskContext, asteroid: string): Promise<Tic
     return { task, event: "mining_orbit", detail: { shipSymbol: task.shipSymbol } };
   }
   try {
-    return await travelTo(ctx, asteroid, "SURVEY", "mining", [], [], "required");
+    return await travelTo(ctx, asteroid, "SURVEY", "mining", { exit: "required" });
   } catch (err) {
     // meta#456: the field cannot be left from here. Ore aboard is sold instead. With the hold emptied by hand there is
     // nothing at stake any more, so the mark of it goes and the next failure counts.
@@ -207,24 +207,28 @@ async function chooseBuyer(
       model,
     });
   if (!fliesStops(ship)) return { ...rank(buyers), fuelRateSource: model.fuelRateSource };
-  // meta#456: the first group with a buyer wins. In one flight and can be left; over stops and can be left; in one
-  // flight (the rule of meta#393); over stops. The ranking inside a group is the same.
+  // meta#456: the first group with a buyer wins, in the order written here; `oneFlight` is the rule of meta#393.
+  // The ranking inside a group is the same.
   const map = toRouteWaypoints(waypoints, refuelPoints);
-  const groups: [SellBuyer[], SellBuyer[], SellBuyer[], SellBuyer[]] = [[], [], [], []];
+  const oneFlightAndOn: SellBuyer[] = [];
+  const stopsAndOn: SellBuyer[] = [];
+  const oneFlight: SellBuyer[] = [];
+  const stops: SellBuyer[] = [];
   for (const buyer of buyers) {
     const inOneFlight = rank([buyer]).best !== null;
     const out = routeOut(map, from.symbol, buyer.waypoint, ship.fuel.current, ship.fuel.capacity);
     if (typeof out !== "string") {
-      if (inOneFlight && out.route.hops.length <= 1) groups[0].push(buyer);
-      else groups[1].push({ ...buyer, plannedDistance: out.route.distance });
+      if (inOneFlight && out.route.hops.length <= 1) oneFlightAndOn.push(buyer);
+      else stopsAndOn.push({ ...buyer, plannedDistance: out.route.distance });
     } else if (inOneFlight) {
-      groups[2].push(buyer);
+      oneFlight.push(buyer);
     } else {
       const route = fuelAwareRoute(map, from.symbol, buyer.waypoint, ship.fuel.current, ship.fuel.capacity);
-      if (route !== null) groups[3].push({ ...buyer, plannedDistance: route.distance });
+      if (route !== null) stops.push({ ...buyer, plannedDistance: route.distance });
     }
   }
-  return { ...rank(groups.find((g) => g.length > 0) ?? buyers), fuelRateSource: model.fuelRateSource };
+  const winners = [oneFlightAndOn, stopsAndOn, oneFlight, stops].find((group) => group.length > 0);
+  return { ...rank(winners ?? buyers), fuelRateSource: model.fuelRateSource };
 }
 
 async function travelToMarket(ctx: MiningContext): Promise<TickResult | null> {

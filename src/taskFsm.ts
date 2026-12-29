@@ -275,9 +275,7 @@ export async function travelTo(
   destination: string,
   arrivedPhase: TaskPhase,
   prefix: EventPrefix,
-  onward: string[] = [],
-  needed: string[] = onward,
-  exit: Exit = "preferred"
+  { onward = [], needed = onward, exit = "preferred" }: { onward?: string[]; needed?: string[]; exit?: Exit } = {}
 ): Promise<TickResult | null> {
   const { task, ship, clients, clock} = ctx;
   if (ship.nav.waypointSymbol === destination && ship.nav.status !== "IN_TRANSIT") {

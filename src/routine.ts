@@ -56,7 +56,7 @@ const BACK_TO_MARKET: Record<TaskKind, TaskPhase> = {
 
 const ACTIONS = {
   goTo: async (ctx, kind, place) => {
-    const result = await travelTo(ctx, place, ctx.task.phase, kind, [], [], "required");
+    const result = await travelTo(ctx, place, ctx.task.phase, kind, { exit: "required" });
     return result === null ? null : { result, finished: result.event === `${kind}_arrived` };
   },
   readMarket: async (ctx, kind, place) => {

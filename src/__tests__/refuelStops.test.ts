@@ -812,6 +812,7 @@ describe("only targets a ship can leave (meta#456)", () => {
     await rig.arm();
     await ticks(2);
     await rig.replan();
+    await rig.tick();
     expect(accepts()).toBe(0);
   });
 
@@ -826,6 +827,7 @@ describe("only targets a ship can leave (meta#456)", () => {
       await rig.tasks().getOrCreate(SHIP);
       await rig.tasks().getOrCreate(able.symbol);
       await rig.replan();
+      await rig.tick();
     }
     expect(accepts()).toBe(1);
   });

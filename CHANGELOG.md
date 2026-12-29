@@ -15,7 +15,8 @@ The planner asked whether a ship could reach a target, never whether it could le
 - A field, market or delivery point is offered only if the ship can still fly on to a market that sells FUEL (or a marketplace nobody has read). Travel plans the same exit, refuelling earlier or taking a better last stop. CRUISE with a tank only.
 - A miner that cannot fly back to its field sells the ore aboard (`mining_no_way_out`). A miner with no buyer in one flight flies to one over refuel stops.
 - A ship standing where no exit is in reach gets no target; `planner_no_viable_target` carries `noExitInReach: true`. A dropped field is logged with `reason: "no-way-out"`.
-- No new SpaceTraders request, migration, route, knob or schema change. Departures and contract scoring now always read the stored market rows.
+- A ship without an exit in reach discovers no contract either, so it accepts none; another idle ship that can get away does.
+- No new SpaceTraders request, migration, route, knob or schema change. Departures now always read the stored market rows.
 - Accepted risk: a ship can fly to an unread market, find no FUEL there and be stuck.
 
 ## Contracts are priced for every trip and accepting keeps the reserve floor (meta#465)

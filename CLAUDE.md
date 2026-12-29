@@ -972,7 +972,9 @@ any `detail.actor` in the body.
   flight counts in `fuelNeeded`, not in `distance`. Planner and travel share them, in CRUISE with a tank only. The
   mining field leg and the routine's `goTo` require an exit (`NoWayOutError`, no game call); contract and sell legs
   try the whole sequence with exit, the needed part with exit, the whole alone, the needed part alone. The check
-  before a purchase asks none.
+  before a purchase asks none. The known exit is tried first, over a better last stop if need be. Contract discovery
+  (it accepts) takes no ship without an exit in reach (`Planner.canGetAway`, the walk's `systems`, cleared once
+  discovery has read markets live).
 - **A task may start from any nav state** (meta#191: the operator docks or flies a ship, then hands it back; neither
   the planner nor `stepShip` looks at `nav.status`). Three rules keep that safe: a `SURVEY` or `EXTRACT` step whose
   ship is not in orbit at the field goes back through the travel step (`returnToField`, meta#453); a mining task given to a ship docked
