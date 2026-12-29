@@ -289,19 +289,25 @@ describe("the task of a ship that is gone (meta#372)", () => {
     expect(await dropped()).toHaveLength(1);
   });
 
-  it("an abort between two rows stops the release", async () => {
+  it.each([
+    ["a switch to shadow", () => { state.arm("shadow"); }],
+    ["an abort", () => { state.abort(); }],
+  ] as [string, () => void][])("%s during the contracts read releases neither that row nor a later one", async (_, change) => {
     state.arm("live");
     const s = build();
+    await assigned();
     offered = () => {
-      state.abort();
+      change();
       return Promise.resolve([gameContract()]);
     };
-    await contracts().record(record);
     await seed(GONE, working);
     await seed(GONE_TOO, mining);
 
     await s.forceTick();
 
+    expect(await tasks().get(GONE)).toMatchObject({ contractId: "C-1", unitsDelivered: 10 });
+    expect((await contracts().get("C-1"))?.status).toBe("assigned");
     expect(await tasks().get(GONE_TOO)).toMatchObject({ asteroidWaypoint: "X1-BELT" });
+    expect(await dropped()).toEqual([]);
   });
 });

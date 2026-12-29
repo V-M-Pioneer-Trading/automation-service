@@ -487,6 +487,8 @@ export class FleetScheduler {
             offered ??= clients.getContracts();
             contract = goneContract((await offered).find((c) => c.id === contractId), clock.now());
           }
+          // Read again after the await: a switch to shadow or an abort during the read writes nothing.
+          if (!this.mayGoOn(walk)) return;
           await withTransaction(pool, (client) => dropGoneShipTask(client, clock, shipSymbol, contract));
         } catch (err) {
           try {
