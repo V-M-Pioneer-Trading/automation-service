@@ -30,6 +30,25 @@ export function cycleHours(params: {
   return distance / speedUnitsPerHour + overheadHours;
 }
 
+/** The trips it takes to carry `units` in `hold` (meta#465): at least one, and one where there is no hold to judge by. */
+export function tripsFor(units: number, hold: number): number {
+  return hold > 0 ? Math.max(1, Math.ceil(units / hold)) : 1;
+}
+
+/**
+ * The room a ship has for a contract good: its capacity less the other goods aboard. Where those fill it, the capacity
+ * (meta#452).
+ */
+export function contractHold(cargo: { capacity: number; inventory: readonly { symbol: string; units: number }[] }, tradeSymbol: string): number {
+  const other = cargo.inventory.reduce((n, i) => (i.symbol === tradeSymbol ? n : n + i.units), 0);
+  return other < cargo.capacity ? cargo.capacity - other : cargo.capacity;
+}
+
+/** The waypoints of `trips` round trips of a contract, in flying order: market, delivery point, market, ... */
+export function roundTrips(market: string, destination: string, trips: number): string[] {
+  return Array.from({ length: trips }, () => [market, destination]).flat();
+}
+
 /** Credits per hour, guarding the degenerate zero/negative-duration case. */
 export function creditsPerHour(credits: number, hours: number): number {
   return hours > 0 && Number.isFinite(hours) ? credits / hours : 0;
@@ -129,7 +148,8 @@ export function breachesReserveFloor(params: {
 /**
  * What a stored contract spends before its payment lands, as the planner and the contracts read judge the reserve
  * floor (meta#193): `totalPayment - expectedProfit` is procurement plus travel combined, a conservative upper bound.
- * One function because two callers must agree: `scoreContracts` and the list's `waiting: reserve-floor`.
+ * One function because its callers must agree: `scoreContracts`, the list's `waiting: reserve-floor` and discovery
+ * before it accepts (meta#465).
  */
 export function contractBreachesReserveFloor(params: {
   contract: { totalPayment: number; expectedProfit: number };
@@ -145,6 +165,7 @@ export function contractBreachesReserveFloor(params: {
  * yet to buy. With several ships, a contract is chosen against the balance ticks before its purchase lands; without
  * this a second ship could be given a second contract the balance covers only alone. The one subtraction, so the
  * planner (mining, contract and scout floors, `assignTarget` and `evaluateShip` alike) and the Contracts read agree.
+ * Discovery alone judges more before it accepts (meta#465): the advance, and accepted rows nobody works yet.
  */
 export function floorCredits(context: { credits: number; committedCredits: number }): number {
   return context.credits - context.committedCredits;

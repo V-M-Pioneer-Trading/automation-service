@@ -75,3 +75,35 @@ describe("a contract's evaluation charges hops as the route does (meta#457)", ()
     expect(evaluate(points, MARKET, []).procurementMarket).toBe(MARKET);
   });
 });
+
+describe("planTrip over several contract trips (meta#465)", () => {
+  // MARKET and STOP sell FUEL, the delivery point does not. Market to delivery is 60, stop to delivery 50.
+  const map: RouteWaypoint[] = [
+    { symbol: "MARKET", x: 0, y: 0, hasFuelStation: true },
+    { symbol: "STOP", x: 60, y: 50, hasFuelStation: true },
+    { symbol: "DEST", x: 60, y: 0, hasFuelStation: false },
+  ];
+
+  it("takes the detour that leaves enough for the way back when the shortest legs do not", () => {
+    // Direct: 40 left at the delivery point, 60 to the market and 50 to the stop. Over the stop: 50 left.
+    const plan = planTrip(map, "MARKET", ["DEST", "MARKET", "DEST"], 100, 100);
+    const viaStop = Math.hypot(60, 50) + 50;
+    expect(plan?.nextHop).toBe("STOP");
+    // out over the stop, back over the stop, and the last delivery direct
+    expect(plan?.distance).toBeCloseTo(viaStop + viaStop + 60);
+  });
+
+  it("keeps the shortest legs when they fly the whole sequence", () => {
+    expect(planTrip(map, "MARKET", ["DEST"], 100, 100)).toEqual({ distance: 60, nextHop: "DEST", fuelNeeded: 60 });
+  });
+
+  it("stays fast over thousands of trips", () => {
+    // A full system beside the two: without reusing legs every one of the 9,999 searches it again.
+    const others = Array.from({ length: 80 }, (_, i) => at(`W${String(i)}`, -i / 100, true));
+    const near: RouteWaypoint[] = [at("MARKET", 0, true), at("DEST", 30), ...others];
+    const targets = ["DEST", ...Array.from({ length: 4999 }, () => ["MARKET", "DEST"]).flat()];
+    const started = Date.now();
+    expect(planTrip(near, "MARKET", targets, 100, 100)?.distance).toBe(30 * 9999);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+});

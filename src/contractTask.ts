@@ -1,6 +1,7 @@
 import { decideHandWork } from "./contractHandWork";
 import type { ContractRecord } from "./contractRepo";
 import type { Contract } from "./gameClients";
+import { contractHold, roundTrips, tripsFor } from "./scoring";
 import type { ContractPhase, ShipTask, TaskPhase } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
 import type {
@@ -33,18 +34,21 @@ export async function advanceContractTask(ctx: TaskContext & { contract: Contrac
 
   const { contract } = ctx;
   switch (ctx.task.phase) {
-    case "CONTRACT_TRAVEL_TO_MARKET":
-      return travelTo(
-        ctx,
-        requireTarget(contract.procurementMarket, "procurementMarket"),
-        "CONTRACT_PURCHASE",
-        "contract",
-        contract.destinationWaypoint
-      );
+    case "CONTRACT_TRAVEL_TO_MARKET": {
+      const market = requireTarget(contract.procurementMarket, "procurementMarket");
+      const destination = contract.destinationWaypoint;
+      // What is aboard takes room in the first load, so it saves no trip here: the planner counts the same.
+      const trips = tripsFor(contract.unitsRequired - ctx.task.unitsDelivered, contractHold(ctx.ship.cargo, contract.tradeSymbol));
+      const onward = roundTrips(market, destination, trips).slice(1);
+      return travelTo(ctx, market, "CONTRACT_PURCHASE", "contract", onward, [destination]);
+    }
     case "CONTRACT_PURCHASE":
       return dispatchPurchase(ctx, contract);
-    case "CONTRACT_TRAVEL_TO_DESTINATION":
-      return travelTo(ctx, contract.destinationWaypoint, "CONTRACT_DELIVER", "contract");
+    case "CONTRACT_TRAVEL_TO_DESTINATION": {
+      const { procurementMarket, destinationWaypoint } = contract;
+      const onward = procurementMarket === null ? [] : roundTrips(procurementMarket, destinationWaypoint, loadsToBuy(ctx, contract));
+      return travelTo(ctx, destinationWaypoint, "CONTRACT_DELIVER", "contract", onward, []);
+    }
     case "CONTRACT_DELIVER":
       return dispatchDeliver(ctx, contract);
     case "CONTRACT_FULFILL":
@@ -81,6 +85,15 @@ export const contractCargoAtStake = (task: ShipTask): boolean => CARGO_HELD_PHAS
 
 const heldUnits = (ctx: TaskContext, tradeSymbol: string): number =>
   ctx.ship.cargo.inventory.find((i) => i.symbol === tradeSymbol)?.units ?? 0;
+
+/**
+ * The loads still to buy after this delivery (meta#465): the delivery leg plans the refuel stops for all of them, so a
+ * ship does not leave the last refuel point with only one trip's fuel.
+ */
+function loadsToBuy(ctx: TaskContext, contract: ContractRecord): number {
+  const left = contract.unitsRequired - ctx.task.unitsDelivered - heldUnits(ctx, contract.tradeSymbol);
+  return left <= 0 ? 0 : tripsFor(left, contractHold(ctx.ship.cargo, contract.tradeSymbol));
+}
 
 async function dispatchPurchase(ctx: TaskContext, contract: ContractRecord): Promise<TickResult> {
   const { task, ship, clients} = ctx;

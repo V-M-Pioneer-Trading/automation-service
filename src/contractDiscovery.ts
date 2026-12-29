@@ -3,6 +3,15 @@ import type { EventLog } from "./eventLog";
 import type { Contract, GameClients, ShipSnapshot } from "./gameClients";
 import { contextOf, type ContractEvaluation, type Planner } from "./planner";
 import { isMarketplace, sellsFuel } from "./refuelPoints";
+import type { GoneContract } from "./manualTaskDrop";
+import { committedContractSpend, contractBreachesReserveFloor } from "./scoring";
+
+/** A contract that is not in the copy or past its deadline can no longer be delivered. */
+export const goneContract = (game: Contract | undefined, now: Date): GoneContract => {
+  if (game === undefined) return "dead";
+  if (game.fulfilled) return "fulfilled";
+  return Date.parse(game.terms.deadline) > now.getTime() ? "live" : "dead";
+};
 
 /**
  * Discovers contracts not yet seen, evaluates each deterministically
@@ -24,10 +33,11 @@ export async function discoverAndEvaluateContracts(deps: {
   clients: GameClients;
   planner: Planner;
   ship: ShipSnapshot;
+  now: Date;
   /** False once Pause, abort or shadow landed during the awaits: nothing more is accepted (meta#197). */
   isArmedLive: () => boolean;
 }): Promise<void> {
-  const { contracts, events, clients, planner, ship, isArmedLive } = deps;
+  const { contracts, events, clients, planner, ship, now, isArmedLive } = deps;
 
   const [offered, known] = await Promise.all([clients.getContracts(), contracts.knownIds()]);
 
@@ -50,9 +60,10 @@ export async function discoverAndEvaluateContracts(deps: {
   if (orphanedAccepted.length === 0 && unseen.length === 0) return;
 
   // One context and one read of every market serve every evaluation below.
-  // No fleet: `evaluateContract` judges no reserve floor, so nothing committed needs reading (meta#198).
+  // The fleet is read now, not the tick's: what a ship bought earlier in this tick is out of the balance and aboard
+  // (meta#465). A stored copy read, no game call.
   const system = ship.nav.systemSymbol;
-  const [waypoints, shared] = await Promise.all([clients.getSystemWaypoints(system), planner.loadShared([])]);
+  const [waypoints, shared] = await Promise.all([clients.getSystemWaypoints(system), clients.getShips().then((fleet) => planner.loadShared(fleet))]);
   const marketplaces = waypoints.filter(isMarketplace);
   const markets = await Promise.all(marketplaces.map((w) => clients.getMarket(w.symbol)));
   // The refuel points come from these reads, not the stored rows: on a cold store this pass is what fills it, and a
@@ -67,22 +78,46 @@ export async function discoverAndEvaluateContracts(deps: {
     await events.append("contract_reconciled", { contractId: contract.id, ...evaluation.detail });
   }
 
+  // The reserve floor (meta#465) holds back what assigned contracts, and accepted ones nobody works yet, have still to
+  // buy. An accepted row counts only while the game can still be delivered to it: the table keeps expired ones and
+  // those of an earlier universe.
+  const unworked = (await contracts.listAccepted()).filter(
+    (row) => goneContract(offered.find((c) => c.id === row.contractId), now) === "live"
+  );
+  let committed =
+    context.committedCredits +
+    committedContractSpend(unworked.map((row) => ({ ...row, unitsToBuy: row.unitsRequired })));
+  let credits = context.credits;
+
   const minProfitThreshold = context.knobs["contract.minProfitThreshold"];
   for (const contract of unseen) {
     // Pause starts nothing new, and accepting spends: contracts not reached stay unseen, evaluated again after Resume.
     if (!isArmedLive()) return;
     const evaluation = evaluate(contract);
     const profitable = evaluation.procurementMarket !== null && evaluation.expectedProfit > minProfitThreshold;
-    await events.append("contract_evaluated", { accepted: profitable, ...evaluation.detail });
+    const record = toRecord(contract, evaluation, "accepted");
+    const { onAccepted } = contract.terms.payment;
+    // The advance lands before anything is bought, so it counts toward the floor.
+    const breaches =
+      profitable &&
+      contractBreachesReserveFloor({
+        contract: record,
+        currentCredits: credits + onAccepted - committed,
+        reserveFloor: context.knobs["credit.reserveFloor"],
+      });
+    const accept = profitable && !breaches;
+    await events.append("contract_evaluated", { accepted: accept, ...evaluation.detail, ...(breaches ? { reason: "reserve-floor" } : {}) });
 
-    if (!profitable) {
-      await contracts.record(toRecord(contract, evaluation, "declined"));
+    if (!accept) {
+      await contracts.record({ ...record, status: "declined" });
       continue;
     }
     // Checked again right before the spend: the evaluation event above is an await a Pause can land in.
     if (!isArmedLive()) return;
     await clients.acceptContract(contract.id);
-    await contracts.record(toRecord(contract, evaluation, "accepted"));
+    await contracts.record(record);
+    committed += committedContractSpend([{ ...record, unitsToBuy: record.unitsRequired }]);
+    credits += onAccepted;
     // The advance is real credits arriving now, so it is logged the same way the
     // balance is at fulfilment — see fleetEvents.ts. `expectedProfit` is the
     // planner's estimate and deliberately stays beside it rather than standing
@@ -90,7 +125,7 @@ export async function discoverAndEvaluateContracts(deps: {
     await events.append("contract_accepted", {
       contractId: contract.id,
       expectedProfit: evaluation.expectedProfit,
-      payment: contract.terms.payment.onAccepted,
+      payment: onAccepted,
     });
   }
 }

@@ -213,6 +213,7 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
         getContracts: () => Promise.resolve([offer(destination)]),
         getSystemWaypoints: () => Promise.resolve(waypoints),
         getAgent: () => Promise.resolve({ credits: 1_000_000 }),
+        getShips: () => Promise.resolve([shipAt(at)]),
         getMarket: (symbol: string) => {
           marketReads.push(symbol);
           return Promise.resolve(markets.find((m) => m.symbol === symbol) ?? { symbol });
@@ -221,7 +222,7 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
       });
       const planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, new FakeClock(NOW)), contracts, new MarketIntelRepo(pool, new FakeClock(NOW)), new ShipTaskRepo(pool, new FakeClock(NOW)));
       await discoverAndEvaluateContracts({
-        contracts, events: new EventLog(pool, new FakeClock(NOW)), clients, planner, ship: shipAt(at), isArmedLive: () => true,
+        contracts, events: new EventLog(pool, new FakeClock(NOW)), clients, planner, ship: shipAt(at), now: NOW, isArmedLive: () => true,
       });
       return { marketReads, row: await contracts.get("C-1") };
     };

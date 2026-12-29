@@ -539,4 +539,76 @@ describe("planned refuel stops are flown (meta#457)", () => {
       expect(await rig.events("contract_deliver_skipped")).toHaveLength(1);
     });
   });
+
+  // meta#465: a hold of 10 and 20 units owed is two trips.
+  describe("a contract of several trips", () => {
+    const record = async (status: "accepted" | "assigned", unitsRequired = 20) => {
+      // The game owes what the row does: discovery lowers a row that says more.
+      const game = contractOf("C-1");
+      const deliver = game.terms.deliver.map((d) => ({ ...d, unitsRequired }));
+      rig.game.offered = [{ ...game, terms: { ...game.terms, deliver }, accepted: true }];
+      await new ContractRepo(rig.pool, rig.clock).record({
+        contractId: "C-1",
+        tradeSymbol: "IRON_ORE",
+        destinationWaypoint: DEST,
+        unitsRequired,
+        totalPayment: 20_000,
+        status,
+        expectedProfit: 15_000,
+        cycleHours: 1,
+        travelDistance: 40,
+        procurementMarket: MARKET,
+        operatorAccepted: false,
+      });
+    };
+    const task = (phase: "CONTRACT_TRAVEL_TO_MARKET" | "CONTRACT_TRAVEL_TO_DESTINATION") =>
+      rig.seed({ taskKind: "contract", phase, contractId: "C-1", tradeSymbol: "IRON_ORE", marketWaypoint: MARKET, destinationWaypoint: DEST });
+    const places = (dest: number) => [HOME_PLACE, { symbol: MARKET, x: 10, market: true }, { symbol: DEST, x: dest }];
+    const fulfilled = async () => (await rig.events("contract_fulfilled")).length > 0;
+
+    it("refuels before it leaves for what the later trip needs, and finishes both", async () => {
+      // 10 to the market and three legs of 30: 100. One trip alone is 40, the fuel aboard 80.
+      const game = world(rig, places(40), 80);
+      await record("accepted");
+      await rig.arm();
+      await fly(fulfilled);
+      expect(game.refused).toEqual([]);
+      expect(game.moves.slice(0, 4)).toEqual([`dock ${HOME}`, `refuel ${HOME}`, `orbit ${HOME}`, `navigate->${MARKET} from ${HOME}`]);
+      expect(game.moves.filter((m) => m === `deliver ${DEST}`)).toHaveLength(2);
+    });
+
+    it("plans a trip for every load when some of the good is already aboard", async () => {
+      // 45 to the market and three legs of 10: 75. One load too few would be 55, and 60 is aboard.
+      const game = world(rig, [HOME_PLACE, { symbol: MARKET, x: 45, market: true }, { symbol: DEST, x: 55 }], 60);
+      await record("assigned", 15);
+      rig.game.ship.cargo = { units: 5, capacity: 10, inventory: [{ symbol: "IRON_ORE", units: 5 }] };
+      await rig.arm();
+      await task("CONTRACT_TRAVEL_TO_MARKET");
+      await fly(fulfilled);
+      expect(game.refused).toEqual([]);
+      expect(game.moves.slice(0, 3)).toEqual([`dock ${HOME}`, `refuel ${HOME}`, `orbit ${HOME}`]);
+      expect(game.moves.filter((m) => m === `deliver ${DEST}`)).toHaveLength(2);
+    });
+
+    it("still delivers what it carries when the later trip cannot be flown", async () => {
+      // 10 to the market and 55 to the delivery point leave 35: too little to come back, even over the ship's start.
+      const game = world(rig, places(65));
+      await record("assigned");
+      await rig.arm();
+      await task("CONTRACT_TRAVEL_TO_MARKET");
+      await fly(async () => (await rig.events("contract_deliver")).length > 0);
+      expect(game.refused).toEqual([]);
+      expect(game.moves).toContain(`deliver ${DEST}`);
+    });
+
+    it("makes no refuel on the last delivery leg from a part-full stop", async () => {
+      const game = world(rig, places(40), 50);
+      await record("assigned", 10);
+      rig.game.ship.cargo = { units: 10, capacity: 10, inventory: [{ symbol: "IRON_ORE", units: 10 }] };
+      await rig.arm();
+      await task("CONTRACT_TRAVEL_TO_DESTINATION");
+      await fly(fulfilled);
+      expect(game.moves).toEqual([`navigate->${DEST} from ${HOME}`, `dock ${DEST}`, `deliver ${DEST}`]);
+    });
+  });
 });

@@ -6,7 +6,7 @@ import type { ObservationRepo, ScoringModel } from "./observations";
 import { priorsFromKnobs } from "./observations";
 import type { RouteWaypoint } from "./routeCost";
 import { fuelAwareRoute, hopFuel, planTrip, toRouteWaypoints } from "./routeCost";
-import { breachesReserveFloor, contractBreachesReserveFloor, cycleHours, floorCredits, contractScore, isViableCandidate, miningScore, scoutScore } from "./scoring";
+import { breachesReserveFloor, contractBreachesReserveFloor, contractHold, cycleHours, floorCredits, contractScore, isViableCandidate, miningScore, roundTrips, scoutScore, tripsFor } from "./scoring";
 import type { MiningDecisionRecord, PlannerCandidate } from "./plannerDecision";
 import { decisionDetail } from "./plannerDecision";
 import { lookup } from "./lookup";
@@ -560,14 +560,15 @@ export class Planner {
    *
    * The row freezes the discovering ship's baseline: `expectedProfit` and `travelDistance`, from that ship's position
    * (meta#321). Another ship's profit is that baseline plus the fuel difference of its own route
-   * (ship -> market -> delivery point, over the routes already loaded: no game call). The market price of the goods
+   * (ship -> market -> delivery point, then back and forth for the trips this ship's hold needs (meta#465), over the
+   * routes already loaded: no game call). The market price of the goods
    * stays frozen, since this decision has not re-read it. Cycle time is re-derived from the ship's distance under the
    * *current* model, not read back as frozen at discovery: mining is always scored on today's calibration, so a
    * contract evaluated on a cold fleet at the prior speed used to be compared against mining scores that had since
    * doubled.
    *
-   * The two legs are judged by `planTrip`, the function travel flies by (meta#457): a leg starts on a full tank only
-   * at a refuel point, the first on the fuel aboard otherwise, the second on what the first leaves.
+   * The legs are judged by `planTrip`, the function travel flies by (meta#457): a leg starts on a full tank only
+   * at a refuel point, the first on the fuel aboard otherwise, each later one on what the one before leaves.
    *
    * Fuel is priced by distance here, as the frozen baseline is, even for a fuel-free ship (meta#198): pricing only
    * this ship's legs by `fuelUsed` against a distance-priced baseline would credit it the discoverer's fuel. That
@@ -584,7 +585,8 @@ export class Planner {
     let hours = record.cycleHours; // recorded before travel_distance existed: the frozen score stands
     if (record.travelDistance > 0) {
       if (record.procurementMarket === null) return null;
-      const targets = [record.procurementMarket, record.destinationWaypoint];
+      const trips = tripsFor(record.unitsRequired, contractHold(ship.cargo, record.tradeSymbol));
+      const targets = roundTrips(record.procurementMarket, record.destinationWaypoint, trips);
       const trip = planTrip(routeWaypoints, ship.nav.waypointSymbol, targets, ship.fuel.current, ship.fuel.capacity);
       if (trip === null) return null;
       travelDistance = trip.distance;
@@ -711,16 +713,18 @@ export class Planner {
     // this ship stands. The second leg is judged on the most any ship could have left at the market (meta#394): a
     // full tank at a refuel point, else a tank minus the way there from the nearest refuel point or from this ship.
     // shortcut: no search for a better last stop before a market without FUEL; upgrade if viable contracts are declined.
+    // A hold too small for the whole load means more trips (meta#465), by the capacity: a decline is permanent, so cargo
+    // passing through does not count.
     const tank = ship.fuel.capacity;
-    const toMarket = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, cheapest.waypoint, tank, tank);
-    const toDestination =
-      toMarket === null
-        ? null
-        : fuelAwareRoute(routeWaypoints, cheapest.waypoint, deliverable.destinationSymbol, bestFuelAt(cheapest.waypoint, tank, ship, context), tank);
-    if (toMarket === null || toDestination === null) return unviable("unreachable route", { procurementMarket: cheapest.waypoint });
-
     const unitsRequired = deliverable.unitsRequired - deliverable.unitsFulfilled;
-    const travelDistance = toMarket.distance + toDestination.distance;
+    const trips = tripsFor(unitsRequired, ship.cargo.capacity);
+    const toMarket = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, cheapest.waypoint, tank, tank);
+    const onward = roundTrips(cheapest.waypoint, deliverable.destinationSymbol, trips).slice(1);
+    const fromMarket =
+      toMarket === null ? null : planTrip(routeWaypoints, cheapest.waypoint, onward, bestFuelAt(cheapest.waypoint, tank, ship, context), tank);
+    if (toMarket === null || fromMarket === null) return unviable("unreachable route", { procurementMarket: cheapest.waypoint });
+
+    const travelDistance = toMarket.distance + fromMarket.distance;
     // A contract cycle docks, buys, flies and delivers — no survey, no
     // extraction, no cooldown — so it is not charged the mining overhead.
     const hours = cycleHours({
@@ -742,6 +746,7 @@ export class Planner {
         contractId: contract.id,
         tradeSymbol: deliverable.tradeSymbol,
         unitsRequired,
+        trips,
         destinationWaypoint: deliverable.destinationSymbol,
         procurementMarket: cheapest.waypoint,
         procurementPricePerUnit: cheapest.price,
