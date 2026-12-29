@@ -8,6 +8,12 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## The evaluation says what a press could confirm (meta#484, part 1 of 3)
+
+- `GET /planner/evaluation` carries `proposal` (what the planner would assign to an idle ship now) and `offOptions` (the options of a kind switched off by a weight of 0) per ship.
+- A contract the stored copy shows missing, fulfilled or past its deadline is no longer listed. One more stored read while a contract is accepted; no game call.
+- A read only: nothing starts yet, and what Live assigns is unchanged.
+
 ## The autopilot's work is labelled, and `profit_drop` reads agent-service (meta#476)
 
 The money is counted in agent-service (meta#474, meta#475), which could not tell the autopilot's actions from hand ones.

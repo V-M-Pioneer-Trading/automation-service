@@ -396,13 +396,17 @@ for callers who look there first.
   once per request and `getSystemWaypoints` once per system that list shows as `charted: true` (served from its
   cache; an uncharted system would make it walk SpaceTraders, so a ship there answers `system-not-charted` and costs
   no read), one `getStoredMarket` per marketplace of such a system (meta#394, the stored row, no game call), plus
-  Postgres reads. It never calls `getMarket`, `getContracts`, `getShip`, `reconcileCopy`,
+  Postgres reads, plus one `getContracts` (the copy) only while a contract is accepted (meta#484): `proposal`,
+  `options` and `offOptions` leave out one `goneContract` does not call `live`; a failed read filters nothing, and
+  `assignTarget` does not filter (meta#473). It never calls `getMarket`, `getShip`, `reconcileCopy`,
   `getCopyStatus` or any action, and writes no task, pin or event; `evaluation.test.ts` pins the exact calls over the
   real client and the stub. It is public (`ignoreCredentials()`, meta#199: a signed-out visitor sees what the
   fleet is doing): it uses this service's own machine token, never the caller's header, so a visitor causes exactly the
   calls an operator does, and `evaluation.test.ts` pins that. `Planner.evaluateShip` is the same scoring step
   `assignTarget` decides by (`scoreKinds`; `contractScoreOf` and `scoutCandidate` are shared with the current-target
-  score), so the two cannot drift. `creditsPerHour` is the planner's weighted score, rounded to 2 decimals;
+  score), so the two cannot drift. **`proposal` (meta#484)** is `chooseTarget`, the one function `assignTarget`
+  chooses between kinds by (pin, `cannotDo`, ties, hand-accept), and only an idle ship has one. **`offOptions`**
+  scores a kind whose task weight is 0 again at weight 1, so every other viability rule applies unchanged. `creditsPerHour` is the planner's weighted score, rounded to 2 decimals;
   `differencePercent` to 1. The answer carries no credits, knobs, candidates or positions. `ships` is declared
   `unknown` and read by hand (at most `MAX_EVALUATED_SHIPS` = 100 distinct symbols, a fixed bound). An upstream
   failure is answered `503` (the copy's own, no copy yet) or `502`, with fixed wording and the full error in the

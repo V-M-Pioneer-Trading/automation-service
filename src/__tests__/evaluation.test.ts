@@ -14,6 +14,18 @@ import { startStub, type Recorded, type Stub } from "../testSupport/stubServers"
 // meta#192: Evaluate. A read of stores only: it must make exactly the calls it is allowed, and change nothing.
 const NOW = new Date("2026-01-01T00:00:00Z");
 const URL_EVAL = "/api/automation/v1/planner/evaluation";
+/** Added by one stored read when a contract is accepted (meta#484): which of them can still be delivered. */
+const CONTRACTS_CALL = "GET /copy/contracts";
+const withContracts = (calls: string[]) => [...calls, CONTRACTS_CALL].sort();
+
+/** The stored copy's side of a contract row. */
+const gameContract = (id: string, overrides: { fulfilled?: boolean; deadline?: string } = {}) => ({
+  id,
+  accepted: true,
+  fulfilled: overrides.fulfilled ?? false,
+  terms: { deadline: overrides.deadline ?? "2026-02-01T00:00:00Z", payment: { onAccepted: 0, onFulfilled: 0 }, deliver: [] },
+});
+
 /** The four reads, and one stored market row per marketplace (meta#394). */
 const PINNED_CALLS = [
   "GET /copy/agent", "GET /copy/ships", "GET /systems", "GET /systems/X1/waypoints", "GET /waypoints/X1-HOME/market", "GET /waypoints/X1-MARKET/market",
@@ -31,6 +43,8 @@ interface Evaluation {
   pinnedKind: string | null;
   current: { kind: string; target: string; creditsPerHour: number | null } | null;
   options: Option[];
+  offOptions: Omit<Option, "differencePercent">[];
+  proposal: { kind: string; target: string } | null;
 }
 const evaluationsOf = (res: request.Response): Evaluation[] => (res.body as { evaluations: Evaluation[] }).evaluations;
 
@@ -58,6 +72,8 @@ describe("planner evaluation (meta#192)", () => {
   let systems: { symbol: string; charted: boolean; connections: string[] }[];
   let copyStatus: number;
   let navStatus: number;
+  let gameContracts: unknown[];
+  let contractsStatus: number;
 
   beforeAll(async () => {
     pool = createPool(databaseUrl());
@@ -73,12 +89,15 @@ describe("planner evaluation (meta#192)", () => {
     systems = [{ symbol: "X1", charted: true, connections: [] }];
     copyStatus = 200;
     navStatus = 200;
+    gameContracts = [gameContract("C-1")];
+    contractsStatus = 200;
     apps = [];
     // One stub answers the three upstreams and records every call, so a test can assert exactly which were made.
     upstream = await startStub((req: Recorded) => {
       if (req.url === "/copy/ships") return copyStatus === 200 ? { status: 200, body: copyShips } : { status: copyStatus, body: "no copy yet" };
       const one = /^\/copy\/ships\/(.+)$/.exec(req.url)?.[1];
       if (one !== undefined) return { status: 200, body: copyShips.find((s) => (s as { symbol: string }).symbol === one) };
+      if (req.url === "/copy/contracts") return { status: contractsStatus, body: contractsStatus === 200 ? gameContracts : "no" };
       if (req.url === "/copy/agent") return { status: 200, body: { credits: 1_000_000 } };
       if (req.url === "/systems") return navStatus !== 200 ? { status: navStatus, body: "x" } : { status: 200, body: { data: systems, total: systems.length } };
       if (req.url === "/systems/X1/waypoints") {
@@ -173,7 +192,7 @@ describe("planner evaluation (meta#192)", () => {
   it("the three ships cost exactly one getShips, one getAgent, one getKnownSystems and one waypoint read for the charted system", async () => {
     await new ContractRepo(pool, clock).record(contract());
     expect((await evaluate(app(), "SHIP-1,SHIP-2,SHIP-3")).status).toBe(200);
-    expect(calls().sort()).toEqual(PINNED_CALLS);
+    expect(calls().sort()).toEqual(withContracts(PINNED_CALLS));
   });
 
   it("a pin costs one stored-ship read and an unpin none, and a later evaluation still costs only the four", async () => {
@@ -215,8 +234,8 @@ describe("planner evaluation (meta#192)", () => {
     await repo.takeManualControl("SHIP-1");
     const res = await evaluate(app(), "SHIP-1,NOPE-1");
     expect(evaluationsOf(res)).toEqual([
-      { shipSymbol: "SHIP-1", status: "manual", pinnedKind: null, current: null, options: [], unable: [] },
-      { shipSymbol: "NOPE-1", status: "unknown-ship", pinnedKind: null, current: null, options: [], unable: [] },
+      { shipSymbol: "SHIP-1", status: "manual", pinnedKind: null, current: null, options: [], offOptions: [], proposal: null, unable: [] },
+      { shipSymbol: "NOPE-1", status: "unknown-ship", pinnedKind: null, current: null, options: [], offOptions: [], proposal: null, unable: [] },
     ]);
     expect(calls().sort()).toEqual(["GET /copy/ships", "GET /systems"]);
   });
@@ -316,7 +335,126 @@ describe("planner evaluation (meta#192)", () => {
     const res = await evaluate(app(), "SHIP-1");
     const text = JSON.stringify(res.body);
     for (const leak of ["credits\"", "knobs", "candidates", "\"x\"", "\"y\"", "1000000", "model", "currentCredits"]) expect(text).not.toContain(leak);
-    expect(Object.keys(evaluationsOf(res)[0]).sort()).toEqual(["current", "options", "pinnedKind", "shipSymbol", "status", "unable"]);
+    expect(Object.keys(evaluationsOf(res)[0]).sort()).toEqual(["current", "offOptions", "options", "pinnedKind", "proposal", "shipSymbol", "status", "unable"]);
+  });
+
+  // meta#484: what a press can confirm. The proposal is the planner's own choice; offOptions is what a weight of 0 hides.
+  describe("proposal", () => {
+    const first = async (a: Express = app()) => evaluationsOf(await evaluate(a, "SHIP-1"))[0];
+
+    it("is the planner's choice for an idle ship, the pin included, which may not be the best option", async () => {
+      await new ContractRepo(pool, clock).record(contract());
+      const a = app();
+      expect((await first(a)).proposal).toEqual({ kind: "contract", target: "C-1" });
+
+      await new ShipTaskRepo(pool, clock).getOrCreate("SHIP-1");
+      await new ShipTaskRepo(pool, clock).setPin("SHIP-1", "scout");
+      const pinned = await first(a);
+      expect(pinned.options[0].kind).toBe("contract");
+      expect(pinned.proposal).toEqual({ kind: "scout", target: pinned.options.find((o) => o.kind === "scout")?.target });
+    });
+
+    it("names the kind as a task does (mining), and is null when the planner would assign nothing", async () => {
+      await pool.query("UPDATE knob SET value = 0 WHERE name = 'scout.creditsPerRefresh'");
+      const a = app();
+      expect((await first(a)).proposal).toEqual({ kind: "mining", target: "X1-BELT" });
+      await new ShipTaskRepo(pool, clock).getOrCreate("SHIP-1");
+      await new ShipTaskRepo(pool, clock).setPin("SHIP-1", "scout");
+      expect((await first(a)).proposal).toBeNull();
+    });
+
+    it("is null for a ship that already has a task", async () => {
+      const repo = new ShipTaskRepo(pool, clock);
+      const row = await repo.getOrCreate("SHIP-1");
+      await repo.save({ ...row, taskKind: "mining", phase: "SURVEY", asteroidWaypoint: "X1-BELT" });
+      expect((await first()).proposal).toBeNull();
+    });
+  });
+
+  describe("offOptions", () => {
+    const first = async () => evaluationsOf(await evaluate(app(), "SHIP-1"))[0];
+    const setKnob = (name: string, value: number) => pool.query("UPDATE knob SET value = $2 WHERE name = $1", [name, value]);
+
+    it("is empty while both weights are above 0", async () => {
+      await new ContractRepo(pool, clock).record(contract());
+      expect((await first()).offOptions).toEqual([]);
+    });
+
+    it("lists the kinds at weight 0, scored as at weight 1, best first, and leaves them out of options and proposal", async () => {
+      await new ContractRepo(pool, clock).record(contract());
+      await setKnob("mine.taskWeight", 1);
+      await setKnob("contract.taskWeight", 1);
+      const on = (await first()).options;
+      const scoreOf = (kind: string) => on.find((o) => o.kind === kind)?.creditsPerHour;
+      await setKnob("mine.taskWeight", 0);
+      await setKnob("contract.taskWeight", 0);
+
+      const off = await first();
+
+      expect(off.offOptions).toEqual([
+        { kind: "contract", target: "C-1", creditsPerHour: scoreOf("contract") },
+        { kind: "mining", target: "X1-BELT", creditsPerHour: scoreOf("mining") },
+      ]);
+      expect(off.options.map((o) => o.kind)).toEqual(["scout"]);
+      expect(off.proposal?.kind).toBe("scout");
+    });
+
+    it("applies every other rule: the reserve floor, the profit threshold and its hand-accept ruling, and the ship's capability", async () => {
+      const repo = new ContractRepo(pool, clock);
+      await repo.record(contract({ totalPayment: 100, expectedProfit: -5 }));
+      await setKnob("contract.taskWeight", 0);
+      await setKnob("mine.taskWeight", 0);
+      await setKnob("credit.reserveFloor", 0);
+      expect((await first()).offOptions.map((o) => o.kind)).toEqual(["mining"]); // the contract loses money and only its floor would let it in
+
+      await pool.query("UPDATE contract SET operator_accepted = TRUE");
+      expect((await first()).offOptions.map((o) => o.target).sort()).toEqual(["C-1", "X1-BELT"]);
+
+      copyShips = [{ ...copyShip("SHIP-1"), mounts: [] }];
+      expect((await first()).offOptions.map((o) => o.kind)).toEqual(["contract"]);
+
+      await pool.query("UPDATE contract SET total_payment = 100000000");
+      expect((await first()).offOptions).toEqual([]); // spends more than the agent has
+    });
+  });
+
+  describe("a contract that can no longer be delivered (meta#484)", () => {
+    const CASES: [string, unknown[]][] = [
+      ["missing from the stored copy", []],
+      ["fulfilled", [gameContract("C-1", { fulfilled: true })]],
+      ["past its deadline", [gameContract("C-1", { deadline: "2025-12-31T00:00:00Z" })]],
+    ];
+
+    it.each(CASES)("%s: left out of proposal and options, so the next best work is proposed", async (_name, stored) => {
+      await new ContractRepo(pool, clock).record(contract());
+      gameContracts = stored;
+      const [e] = evaluationsOf(await evaluate(app(), "SHIP-1"));
+      expect(e.options.map((o) => o.kind)).not.toContain("contract");
+      expect(e.proposal?.target).toBe(e.options[0].target);
+    });
+
+    it.each(CASES)("%s: left out of offOptions", async (_name, stored) => {
+      await new ContractRepo(pool, clock).record(contract());
+      await pool.query("UPDATE knob SET value = 0 WHERE name = 'contract.taskWeight'");
+      gameContracts = stored;
+      expect(evaluationsOf(await evaluate(app(), "SHIP-1"))[0].offOptions).toEqual([]);
+    });
+
+    it("filters nothing when the stored contracts cannot be read", async () => {
+      jest.spyOn(console, "error").mockImplementation(() => undefined);
+      await new ContractRepo(pool, clock).record(contract());
+      contractsStatus = 500;
+      const res = await evaluate(app(), "SHIP-1");
+      jest.restoreAllMocks();
+      expect(res.status).toBe(200);
+      expect(evaluationsOf(res)[0].proposal).toEqual({ kind: "contract", target: "C-1" });
+    });
+
+    it("reads no contracts when none is accepted", async () => {
+      await new ContractRepo(pool, clock).record(contract({ status: "assigned" }));
+      await evaluate(app(), "SHIP-1");
+      expect(calls()).not.toContain(CONTRACTS_CALL);
+    });
   });
 
   describe("input", () => {

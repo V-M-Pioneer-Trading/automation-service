@@ -295,6 +295,47 @@
         "type": "object",
         "additionalProperties": true
       },
+      "EvaluationOffOption": {
+        "description": "An option of a kind switched off by a weight of 0 (meta#484): an operator may still confirm it.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/TaskKind"
+          },
+          "target": {
+            "type": "string",
+            "description": "The field or the contract id."
+          },
+          "creditsPerHour": {
+            "type": "number",
+            "format": "double",
+            "description": "Scored as at weight 1."
+          }
+        },
+        "required": [
+          "kind",
+          "target",
+          "creditsPerHour"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "EvaluationProposal": {
+        "description": "What the planner would assign to the ship now (meta#484), in the words of an option.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/TaskKind"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "target"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
       "UnableKind": {
         "description": "A kind of work the stored ship cannot do (meta#320), and why, in the words the pin refusal uses.",
         "properties": {
@@ -344,6 +385,22 @@
             },
             "type": "array",
             "description": "One per kind of work with something worthwhile, best first, at most three."
+          },
+          "offOptions": {
+            "items": {
+              "$ref": "#/components/schemas/EvaluationOffOption"
+            },
+            "type": "array",
+            "description": "The options of the kinds switched off by a task weight of 0 (meta#484), best first; not part of `options` or its percentages. Always sent."
+          },
+          "proposal": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EvaluationProposal"
+              }
+            ],
+            "nullable": true,
+            "description": "What the planner would assign to the ship now (meta#484); null when nothing, and for a ship that has a task or was not evaluated. Always sent."
           },
           "unable": {
             "items": {
