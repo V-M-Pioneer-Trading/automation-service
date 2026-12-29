@@ -1,4 +1,5 @@
-import type { GameClients } from "./gameClients";
+import type { ShipSnapshot, WaypointSummary } from "./gameClients";
+import { rankSellMarkets, type SellBuyer, type SellModel } from "./scoring";
 import type { ShipTask } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
 import type {
@@ -17,6 +18,9 @@ import {
   withWait,
 } from "./taskFsm";
 
+/** What the mining FSM needs beyond the other kinds: the figures the sell ranking uses, read only when it ranks. */
+export type MiningContext = TaskContext & { sellModel: (ship: ShipSnapshot) => Promise<SellModel> };
+
 /**
  * TRAVEL_TO_ASTEROID → SURVEY → EXTRACT → TRAVEL_TO_MARKET → SELL → (refuel) → idle
  *
@@ -27,7 +31,7 @@ import {
  * takings become one mining observation and the ship hands itself back to the
  * planner.
  */
-export async function advanceMiningTask(ctx: TaskContext): Promise<TickResult | null> {
+export async function advanceMiningTask(ctx: MiningContext): Promise<TickResult | null> {
   const waiting = resolveWaitIfElapsed(ctx, "mining");
   if (waiting !== undefined) return waiting;
 
@@ -146,33 +150,44 @@ async function dispatchExtract(ctx: TaskContext, asteroid: string): Promise<Tick
 }
 
 /**
- * The best in-system price for `tradeSymbol`, read from navigation-service's
- * cache. These reads happen from wherever the ship is, so they don't refresh
- * anything — that's what `market_intel` and the `market_stale` check track.
+ * The in-system markets that buy `tradeSymbol`, with their price from navigation-service's cache. These reads happen
+ * from wherever the ship is, so they don't refresh anything: that's what `market_intel` and `market_stale` track.
  */
-async function findBestMarket(
-  systemSymbol: string,
-  tradeSymbol: string,
-  clients: GameClients
-): Promise<{ waypoint: string | null; checked: string[] }> {
-  const waypoints = await clients.getSystemWaypoints(systemSymbol);
-  const marketplaces = waypoints.filter((w) => w.traits.some((t) => t.symbol === "MARKETPLACE"));
-
-  let best: { waypoint: string; price: number } | null = null;
+async function findBuyers(tradeSymbol: string, { ship, clients }: TaskContext) {
+  const waypoints = await clients.getSystemWaypoints(ship.nav.systemSymbol);
+  const buyers: SellBuyer[] = [];
   const checked: string[] = [];
-  for (const w of marketplaces) {
+  for (const w of waypoints.filter((w) => w.traits.some((t) => t.symbol === "MARKETPLACE"))) {
     const market = await clients.getMarket(w.symbol);
     checked.push(w.symbol);
     const good = market.tradeGoods?.find((g) => g.symbol === tradeSymbol);
-    if (good !== undefined && (best === null || good.sellPrice > best.price)) {
-      best = { waypoint: w.symbol, price: good.sellPrice };
-    }
+    if (good !== undefined) buyers.push({ waypoint: w.symbol, x: w.x, y: w.y, unitPrice: good.sellPrice });
   }
-  return { waypoint: best?.waypoint ?? null, checked };
+  return { waypoints, buyers, checked };
 }
 
-async function travelToMarket(ctx: TaskContext): Promise<TickResult | null> {
-  const { task, ship, clients} = ctx;
+/** The buyer for the units held of one good, and the numbers it won with. The model is read only here. */
+async function chooseBuyer(ctx: MiningContext, waypoints: WaypointSummary[], buyers: SellBuyer[], units: number) {
+  const { task, ship, clock } = ctx;
+  const from = waypoints.find((w) => w.symbol === ship.nav.waypointSymbol);
+  if (from === undefined) throw new Error(`waypoint ${ship.nav.waypointSymbol} is not in its system's waypoint list`);
+  const model = await ctx.sellModel(ship);
+  const elapsedHours =
+    task.cycleStartedAt === null ? 0 : (clock.now().getTime() - task.cycleStartedAt.getTime()) / 3_600_000;
+  const ranked = rankSellMarkets({
+    from: { waypoint: from.symbol, x: from.x, y: from.y },
+    buyers,
+    units,
+    fuel: ship.fuel,
+    cycleRevenue: task.cycleRevenue,
+    elapsedHours,
+    model,
+  });
+  return { ...ranked, fuelRateSource: model.fuelRateSource };
+}
+
+async function travelToMarket(ctx: MiningContext): Promise<TickResult | null> {
+  const { task, ship } = ctx;
   if (task.marketWaypoint !== null) return travelTo(ctx, task.marketWaypoint, "SELL", "mining");
 
   // A survey can yield more than one resource type before cargo fills, but
@@ -181,16 +196,32 @@ async function travelToMarket(ctx: TaskContext): Promise<TickResult | null> {
   // marketWaypoint reset) for each distinct good the chosen market doesn't
   // buy, so every stop picks the best market for whatever's left.
   const remaining = ship.cargo.inventory.at(0)?.symbol ?? task.tradeSymbol ?? "";
-  const { waypoint: market, checked } = await findBestMarket(ship.nav.systemSymbol, remaining, clients);
-  if (market === null) {
-    return { task, event: "mining_no_market_found", detail: { shipSymbol: task.shipSymbol, tradeSymbol: remaining } };
+  const { waypoints, buyers, checked } = await findBuyers(remaining, ctx);
+  const units = ship.cargo.inventory.find((i) => i.symbol === remaining)?.units ?? 0;
+  const ranked = buyers.length > 0 ? await chooseBuyer(ctx, waypoints, buyers, units) : null;
+  if (!ranked?.best) {
+    return {
+      task,
+      event: "mining_no_market_found",
+      detail: { shipSymbol: task.shipSymbol, tradeSymbol: remaining, outOfRange: ranked?.outOfRange ?? 0 },
+      stalled: true,
+    };
   }
+  const { waypoint: market, ...numbers } = ranked.best;
   return {
     task: { ...task, marketWaypoint: market },
     event: "mining_market_selected",
     // marketsChecked is what the market_stale anomaly treats as "markets the
     // planner is deciding on" — every marketplace priced, not just the winner.
-    detail: { shipSymbol: task.shipSymbol, market, tradeSymbol: remaining, marketsChecked: checked },
+    detail: {
+      shipSymbol: task.shipSymbol,
+      market,
+      tradeSymbol: remaining,
+      units,
+      ...numbers,
+      fuelRateSource: ranked.fuelRateSource,
+      marketsChecked: checked,
+    },
   };
 }
 

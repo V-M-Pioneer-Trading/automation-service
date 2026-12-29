@@ -40,6 +40,8 @@ export interface ShipSnapshot {
     waypointSymbol: string;
     status: "DOCKED" | "IN_ORBIT" | "IN_TRANSIT";
     route: NavRoute;
+    /** Absent in older stubs, hence optional. */
+    flightMode?: string;
   };
   cooldown: { expiration: string | null };
   fuel: { current: number; capacity: number };

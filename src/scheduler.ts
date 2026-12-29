@@ -19,10 +19,11 @@ import type { KnobRepo } from "./knobs";
 import { dropGoneShipTask, dropManualTask, type GoneContract } from "./manualTaskDrop";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import { advanceMiningTask, miningCargoAtStake, startMiningTask } from "./miningTask";
-import type { ObservationRepo } from "./observations";
+import { priorsFromKnobs, type ObservationRepo } from "./observations";
 import type { Planner, PlannerWalk, TargetAssignment } from "./planner";
 import { taskKindOf } from "./planner";
 import { advanceScoutTask, scoutCargoAtStake, startScoutTask } from "./scoutTask";
+import type { SellModel } from "./scoring";
 import { cannotDo } from "./shipCapability";
 import type { ShipTask, TaskKind } from "./shipTaskRepo";
 import { hasPendingWait, idleTask, isIdle, mayTakeContract, ShipTaskRepo } from "./shipTaskRepo";
@@ -112,6 +113,16 @@ const mayDiscoverWith = (row: ShipTask, ship: ShipSnapshot): boolean => mayTakeC
 const FLEET_STREAK = "";
 // The replan source's one run, in the same map as the tick source's runs; no ship symbol contains a space.
 const REPLAN_STREAK = " replan";
+
+/**
+ * How long a stalled ship waits before it picks again (meta#393), fixed. A pick reads every market of the system, so one
+ * per 10 minutes, the usual `ship_idle` threshold, keeps a waiting ship cheap and still reported.
+ */
+export const STALLED_REPICK_WAIT_MS = 10 * 60_000;
+
+/** What a sell-market pick depends on: a change to any of it ends a stalled ship's wait at once. */
+const stallKey = (task: ShipTask, ship: ShipSnapshot): string =>
+  JSON.stringify([task.updatedAt, ship.nav.waypointSymbol, ship.nav.flightMode, ship.fuel.current, ship.cargo.inventory]);
 
 /** `reportedNoTarget`'s spell key for an unpinned ship (meta#198 W7). */
 const NO_PIN = "none";
@@ -221,6 +232,9 @@ export class FleetScheduler {
   // not two events every tick; an assignment or a changed pin ends the spell. In memory on purpose, like the denied
   // streaks: a restart reports once more.
   private readonly reportedNoTarget = new Map<string, string>();
+  // Ships whose step is stalled (meta#393: no sell market): what the last pick saw and when. An entry is also the spell:
+  // its event is logged only when there is none. In memory, like the above.
+  private readonly stalls = new Map<string, { key: string; triedAt: number }>();
   // Ships already reported as sitting in an uncharted system, ship -> that system (meta#198): one event per spell.
   private readonly reportedUncharted = new Map<string, string>();
   /**
@@ -593,6 +607,17 @@ export class FleetScheduler {
     // happens and the result is discarded below. The FSM's own awaits before its game call (a market read before a
     // sale) remain "the step in flight".
     if (this.deps.state.getStatus() === "paused" && !hasPendingWait(task)) return;
+    // The wait holds back a sell-market pick only. An entry left in any other state is from a task that is over.
+    if (!(task.taskKind === "mining" && task.phase === "TRAVEL_TO_MARKET" && task.marketWaypoint === null)) {
+      this.stalls.delete(shipSymbol);
+    }
+    const stall = this.stalls.get(shipSymbol);
+    if (stall !== undefined) {
+      const now = this.deps.clock.now().getTime();
+      const key = stallKey(task, ship);
+      if (stall.key === key && now - stall.triedAt < STALLED_REPICK_WAIT_MS) return;
+      this.stalls.set(shipSymbol, { key, triedAt: now }); // before the step, so a pick that throws waits too
+    }
     let result: TickResult | null;
     try {
       result = await this.advance(task, ship);
@@ -629,6 +654,14 @@ export class FleetScheduler {
       }
       return;
     }
+
+    // Nothing was done and nothing is saved: the row stays as old as it is, and no failure count is reset (meta#393).
+    if (result.stalled === true) {
+      if (!this.stalls.has(shipSymbol)) await events.append(result.event, result.detail);
+      this.stalls.set(shipSymbol, { key: stallKey(task, ship), triedAt: this.deps.clock.now().getTime() });
+      return;
+    }
+    this.stalls.delete(shipSymbol);
 
     if (result.event === "contract_fulfilled" && task.contractId !== null) {
       await this.deps.contracts.setStatus(task.contractId, "fulfilled");
@@ -672,7 +705,7 @@ export class FleetScheduler {
     const ctx = { task, ship, clients, clock};
     switch (task.taskKind) {
       case "mining":
-        return advanceMiningTask(ctx);
+        return advanceMiningTask({ ...ctx, sellModel: (s) => this.sellModel(s) });
       case "scout":
         return advanceScoutTask(ctx);
       case "contract": {
@@ -681,6 +714,23 @@ export class FleetScheduler {
         return advanceContractTask({ ...ctx, contract });
       }
     }
+  }
+
+  /** The sell ranking's figures (meta#393): calibrated speed and fuel price, the dock time knob, the ship's fuel rate. */
+  private async sellModel(ship: ShipSnapshot): Promise<SellModel> {
+    const { knobs, observations } = this.deps;
+    const priors = priorsFromKnobs(await knobs.getValues());
+    const [model, fuel] = await Promise.all([
+      observations.calibrate(priors),
+      observations.fuelPerDistance(ship.symbol, ship.nav.flightMode),
+    ]);
+    return {
+      speedUnitsPerHour: model.speedUnitsPerHour,
+      fuelCreditsPerUnitDistance: model.fuelCreditsPerUnitDistance,
+      overheadHours: priors.transactOverheadHoursPrior,
+      fuelPerDistance: fuel.rate,
+      fuelRateSource: fuel.source,
+    };
   }
 
   /**

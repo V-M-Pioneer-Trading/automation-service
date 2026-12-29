@@ -137,9 +137,9 @@ flowchart LR
 Every flight of the autopilot is also stored in `flight_observation` (meta#392),
 from the navigate answer the tick already gets: ship, frame, engine, flight mode,
 origin, destination, distance, fuel consumed and flight time, empty where the
-answer or the stored ship does not say (a ship with no tank burns 0). Nothing
-here reads it yet; meta#393 will, for fuel per distance per ship and flight
-mode. Hand flights through fleet-service are not in it. Rows are kept 30 days
+answer or the stored ship does not say (a ship with no tank burns 0). The sell leg
+reads it for fuel per distance per ship and flight mode ([Mining](#mining)).
+Hand flights through fleet-service are not in it. Rows are kept 30 days
 ([Retention](#retention)) and go with a [game reset](#after-a-game-reset-meta352).
 An older image, after a rollback, leaves the table alone at a reset.
 
@@ -350,8 +350,30 @@ stateDiagram-v2
     SELL --> [*]: hold empty → refuel → cycle recorded, ship idle
 ```
 
-The sell leg queries every in-system marketplace and picks the best price for
-what's in the hold. A survey can yield several goods before cargo fills, so
+The sell leg queries every in-system marketplace and picks, for the good it is
+selling, the buyer after which the cycle has earned the most per hour (meta#393):
+
+```
+  what this cycle already sold + price × units held − fuel units × fuel price
+  ──────────────────────────────────────────────────────────────────────────
+  hours since the cycle started + distance ÷ speed + dock time
+```
+
+- Speed and fuel price are the calibrated figures; dock time is the knob
+  `cycle.transactOverheadHoursPrior`.
+- Fuel units are the rounded distance (at least 1) times this ship's measured
+  fuel per distance in its current flight mode, else every ship's in that mode,
+  else 1. A ship without a tank burns none.
+- Only a direct flight on the fuel aboard counts.
+- If no buyer comes out above 0, the largest amount wins instead of the best rate.
+- With no buyer in range the ship waits where it is, logs
+  `mining_no_market_found` once (`outOfRange` says how many were too far) and
+  `ship_idle` fires after its usual threshold.
+- A waiting ship picks again after 10 minutes (fixed), so it does not read every
+  market every tick. A change of its fuel, position, cargo, flight mode or task
+  row ends the wait at once.
+
+`mining_market_selected` carries the numbers the market won with. A survey can yield several goods before cargo fills, so
 `SELL` sells whatever the current market buys and then re-shops for a market
 that takes the rest, repeating until the hold is empty. Each extra stop costs a
 real trip.
@@ -1027,8 +1049,9 @@ Everything the implementation deliberately doesn't do yet, in one place.
   see `GET /autopilot/contracts`, where an offer can still be accepted by hand.
 - **Fuel cost is measured only from refuels that report their transaction**
   (units and price). A response without one still refuels the ship and teaches
-  nothing; `fuel.creditsPerUnitDistancePrior` stands until one does. It affects
-  the reserve-floor safety margin, not scoring order.
+  nothing; `fuel.creditsPerUnitDistancePrior` stands until one does. Until then
+  it is what reserve-floor checks, contract profit estimates and the sell-market
+  choice use.
 - **Fuel units are taken to equal distance**, which holds in cruise flight, the
   mode every navigate here uses. A fleet flown in burn or drift would measure
   fuel cost per unit of distance wrongly by a constant factor.
@@ -1040,8 +1063,11 @@ Everything the implementation deliberately doesn't do yet, in one place.
   confirming the market actually stocks fuel. Routing and the
   refuel-at-every-market rule both lean on it: a marketplace that doesn't sell
   fuel makes the refuel there fail, which counts against the task's retry budget.
-- **The mining sell leg has no route-cost awareness.** "Best market" means best
-  price in the same system, not best price net of getting there.
+- **The mining sell leg flies one hop** (meta#393). A buyer that needs a refuel
+  stop is out of range, because no stop is flown (meta#457), and a ship docked at
+  a fuel market is not refuelled before it picks again. DRIFT burns a flat amount
+  per flight, so a measured rate per distance is rough there. The fuel price is
+  the prior until the first refuel.
 - **A field's revenue is measured, not predicted.** The model learns what a
   field *has* paid; it doesn't model deposit types, market depth, or the price
   impact of selling into the same market repeatedly.

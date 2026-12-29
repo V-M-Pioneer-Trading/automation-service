@@ -69,7 +69,13 @@ const world = (phase: TaskPhase, nav: Partial<ShipSnapshot["nav"]>) => {
   const advance = async (calls = 1) => {
     for (let i = 0; i < calls; i++) {
       const before = writes.length;
-      const result = await advanceMiningTask({ task, ship, clients, clock: { now: () => new Date(now) } });
+      const result = await advanceMiningTask({
+        task,
+        ship,
+        clients,
+        clock: { now: () => new Date(now) },
+        sellModel: () => Promise.reject(new Error("not selecting")),
+      });
       expect(writes.length - before).toBeLessThanOrEqual(1); // one game write per tick per ship
       if (result !== null) task = result.task;
     }

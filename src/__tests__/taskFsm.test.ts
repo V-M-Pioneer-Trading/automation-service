@@ -2,7 +2,7 @@ import type { Clock } from "../clock";
 import type { ContractRecord } from "../contractRepo";
 import { advanceContractTask, startContractTask } from "../contractTask";
 import { CopyNotFilledError, type Contract, type ShipSnapshot } from "../gameClients";
-import { advanceMiningTask, startMiningTask } from "../miningTask";
+import { advanceMiningTask, type MiningContext, startMiningTask } from "../miningTask";
 import { advanceScoutTask, startScoutTask } from "../scoutTask";
 import type { ShipTask } from "../shipTaskRepo";
 import type { TaskContext } from "../taskFsm";
@@ -52,10 +52,11 @@ const ship = (overrides: Partial<ShipSnapshot> = {}): ShipSnapshot => ({
   ...overrides,
 });
 
-const ctx = (overrides: Partial<TaskContext>): TaskContext => ({
+const ctx = (overrides: Partial<MiningContext>): MiningContext => ({
   task: task(),
   ship: ship(),
   clients: fakeGameClients({}),
+  sellModel: () => Promise.reject(new Error("not selecting")),
   clock,
   ...overrides,
 });

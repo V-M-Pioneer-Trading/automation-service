@@ -202,7 +202,7 @@ export class ObservationRepo {
     );
   }
 
-  /** One flight of the autopilot (meta#392). Nothing here reads it yet; meta#393 will: fuel per distance, by ship and mode. */
+  /** One flight of the autopilot (meta#392). Read by `fuelPerDistance`. */
   async recordFlight(flight: FlightRecord): Promise<void> {
     await this.pool.query(
       `INSERT INTO flight_observation
@@ -222,6 +222,29 @@ export class ObservationRepo {
         flight.hours,
       ]
     );
+  }
+
+  /**
+   * Ship fuel burnt per unit of distance in `flightMode` (meta#393): this ship's flights, else every ship's, else 1
+   * (CRUISE). Each hop counts its rounded distance, at least 1, as the game charges, so a short one teaches no rate
+   * below 1. Flights that burnt nothing (no tank) are left out.
+   */
+  async fuelPerDistance(
+    shipSymbol: string,
+    flightMode: string | undefined
+  ): Promise<{ rate: number; source: "ship" | "mode" | "assumed" }> {
+    const { rows } = await this.pool.query<{ own: number | null; fleet: number | null }>(
+      `SELECT sum(fuel_consumed) FILTER (WHERE ship_symbol = $1)
+                / sum(greatest(1, round(distance::numeric))::float8) FILTER (WHERE ship_symbol = $1) AS own,
+              sum(fuel_consumed) / sum(greatest(1, round(distance::numeric))::float8) AS fleet
+         FROM flight_observation
+        WHERE flight_mode = $2 AND distance IS NOT NULL AND fuel_consumed > 0`,
+      [shipSymbol, flightMode ?? null]
+    );
+    const { own, fleet } = rows[0];
+    if (own !== null) return { rate: own, source: "ship" };
+    if (fleet !== null) return { rate: fleet, source: "mode" };
+    return { rate: 1, source: "assumed" };
   }
 
   async pruneFlightsBefore(cutoff: Date, limit: number): Promise<number> {
