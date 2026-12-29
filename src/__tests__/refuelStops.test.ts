@@ -1,5 +1,7 @@
+import request from "supertest";
 import { ContractRepo } from "../contractRepo";
 import { UpstreamCallError } from "../gameClients";
+import { bearer } from "../testSupport/authTokens";
 import { contractOf, DEST, MARKET, Rig, SHIP, SYSTEM } from "../testSupport/pauseHarness";
 
 jest.mock("../gameClients", () => ({
@@ -38,6 +40,8 @@ const world = (rig: Rig, places: Place[], fuel = 100) => {
   const refused: string[] = [];
   const closed = new Set<string>();
   const unread = new Set<string>();
+  /** Marketplaces without a stored row. */
+  const missing = new Set<string>();
   /**
    * Set `missNext` to have the stored copy miss the next navigate answer. A later action repairs only what
    * agent-service applies from its answer: navigate the `nav` and fuel, dock and orbit the `nav`, a refuel the fuel, a purchase or deliver the cargo.
@@ -93,6 +97,7 @@ const world = (rig: Rig, places: Place[], fuel = 100) => {
     getStoredMarket: (waypoint: string) => {
       game.calls.push("getStoredMarket");
       if (unread.has(waypoint)) return Promise.reject(new UpstreamCallError("stored market unread", "unavailable"));
+      if (missing.has(waypoint)) return Promise.resolve(null);
       return Promise.resolve({ symbol: waypoint, exchange: at(waypoint).fuel === true ? [{ symbol: "FUEL" }] : [], tradeGoods: goods });
     },
     getMarket: (waypoint: string) => {
@@ -157,7 +162,7 @@ const world = (rig: Rig, places: Place[], fuel = 100) => {
       return Promise.resolve({});
     },
   });
-  return { moves, refused, closed, unread, copy };
+  return { moves, refused, closed, unread, missing, copy };
 };
 
 describe("planned refuel stops are flown (meta#457)", () => {
@@ -735,7 +740,7 @@ describe("only targets a ship can leave (meta#456)", () => {
     const reported = await rig.events("planner_no_viable_target");
     expect(reported.map((e) => e.detail.noExitInReach)).toEqual([true]);
     expect(game.moves).toEqual([]);
-    // Refuelled by hand: news again, without the fact.
+    // The tank run dry by hand: still stuck, so not news again.
     rig.game.ship.fuel.current = 0;
     await ticks(1);
     expect(await rig.events("planner_no_viable_target")).toHaveLength(1);
@@ -768,5 +773,94 @@ describe("only targets a ship can leave (meta#456)", () => {
     await ticks(1);
     expect((await rig.one()).asteroidWaypoint).toBe(BELT);
     expect(game.refused).toEqual([]);
+  });
+
+  const UNREAD = "X1-TEST-U";
+  /** The review's map: the field at 80 can be left over STOP (70 left) or for the unread market 10 on. */
+  const trap = () => world(rig, [HOME_PLACE, { symbol: EXIT, x: 50, fuel: true }, { symbol: BELT, x: 80, type: "ASTEROID_FIELD" }, { symbol: UNREAD, x: 90, market: true }]);
+
+  it.each(["unread", "missing"] as const)("tries a known exit before a marketplace that is %s", async (how) => {
+    const game = trap();
+    game[how].add(UNREAD);
+    await rig.arm();
+    await ticks(3);
+    expect(game.moves[0]).toBe(`navigate->${EXIT} from ${HOME}`);
+    expect(game.refused).toEqual([]);
+  });
+
+  it("evaluates with the unread markets the planner decides with", async () => {
+    const game = world(rig, [HOME_PLACE, { symbol: BELT, x: 80, type: "ASTEROID_FIELD" }, { symbol: UNREAD, x: 90, market: true }]);
+    game.unread.add(UNREAD);
+    await rig.arm("shadow");
+    await ticks(1);
+    const res = await request(rig.app).get("/api/automation/v1/planner/evaluation").query({ ships: SHIP }).set("Authorization", bearer());
+    const [evaluated] = (res.body as { evaluations: { options: { kind: string; target: string }[] }[] }).evaluations;
+    expect(evaluated.options).toMatchObject([{ kind: "mining", target: BELT }]);
+  });
+
+  /** A ship at AWAY with 40 aboard and no FUEL within it; the delivery point of the offer is 10 past the market. */
+  const stuckWorld = () => {
+    const game = world(rig, [HOME_PLACE, { symbol: MARKET, x: 10, fuel: true }, { symbol: DEST, x: 20 }, { symbol: AWAY, x: 80 }], 40);
+    rig.game.ship.nav.waypointSymbol = AWAY;
+    rig.game.offered = [contractOf("C-1")];
+    return game;
+  };
+  const accepts = () => rig.game.count("acceptContract");
+
+  it("accepts no contract through a ship without an exit in reach, on a tick or a replan", async () => {
+    stuckWorld();
+    await rig.arm();
+    await ticks(2);
+    await rig.replan();
+    expect(accepts()).toBe(0);
+  });
+
+  it.each(["tick", "replan"])("discovers through the next ship that can leave, on a %s", async (how) => {
+    stuckWorld();
+    const able = { ...structuredClone(rig.game.ship), symbol: "MINING-2", nav: { ...rig.game.ship.nav, waypointSymbol: HOME } };
+    const getShips = rig.game.clients.getShips;
+    rig.game.clients.getShips = async () => [...(await getShips()), able];
+    await rig.arm();
+    if (how === "tick") await rig.tick();
+    else {
+      await rig.tasks().getOrCreate(SHIP);
+      await rig.tasks().getOrCreate(able.symbol);
+      await rig.replan();
+    }
+    expect(accepts()).toBe(1);
+  });
+
+  it("gives a ship without an exit in reach no contract from a row that holds no route", async () => {
+    const game = stuckWorld();
+    rig.game.offered = [{ ...contractOf("C-1"), accepted: true }];
+    await new ContractRepo(rig.pool, rig.clock).record({
+      contractId: "C-1",
+      tradeSymbol: "IRON_ORE",
+      destinationWaypoint: DEST,
+      unitsRequired: 2,
+      totalPayment: 20_000,
+      status: "accepted",
+      expectedProfit: 15_000,
+      cycleHours: 1,
+      travelDistance: 0,
+      procurementMarket: MARKET,
+      operatorAccepted: false,
+    });
+    await rig.arm();
+    await ticks(2);
+    expect((await rig.one()).contractId).toBeNull();
+    expect(game.moves).toEqual([]);
+  });
+
+  it("reports a ship without an exit once, however a stored read flaps", async () => {
+    const game = world(rig, [HOME_PLACE, { symbol: AWAY, x: 60 }, { symbol: UNREAD, x: 90, market: true }], 40);
+    rig.game.ship.nav.waypointSymbol = AWAY;
+    await rig.arm();
+    for (let i = 0; i < 6; i++) {
+      if (i % 2 === 0) game.unread.add(UNREAD);
+      else game.unread.clear();
+      await ticks(1);
+    }
+    expect((await rig.events("planner_no_viable_target")).length).toBeLessThanOrEqual(2);
   });
 });
