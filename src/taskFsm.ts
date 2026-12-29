@@ -2,7 +2,8 @@ import type { Clock } from "./clock";
 import type { HandWork } from "./contractHandWork";
 import type { GameClients, MarketData, NavRoute, ShipSnapshot } from "./gameClients";
 import { UpstreamCallError } from "./gameClients";
-import { sellsFuel } from "./refuelPoints";
+import { sellsFuel, storedRefuelPoints } from "./refuelPoints";
+import { planTrip, toRouteWaypoints, type TripPlan } from "./routeCost";
 import type { ShipTask, TaskPhase } from "./shipTaskRepo";
 
 /**
@@ -104,6 +105,31 @@ const PHASE_AFTER_WAIT: Partial<Record<TaskPhase, TaskPhase>> = {
   SCOUT_TRAVEL: "SCOUT_REFRESH",
 };
 
+/** The waypoint a travel phase is on its way to; null for a phase that is not travel. */
+function travelTarget(task: ShipTask): string | null {
+  switch (task.phase) {
+    case "TRAVEL_TO_ASTEROID":
+    case "SCOUT_TRAVEL":
+      return task.asteroidWaypoint;
+    case "TRAVEL_TO_MARKET":
+    case "CONTRACT_TRAVEL_TO_MARKET":
+      return task.marketWaypoint;
+    case "CONTRACT_TRAVEL_TO_DESTINATION":
+      return task.destinationWaypoint;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Did the flight just waited for end at a stop on the way (meta#457)? Only a stored copy that knows the flight
+ * (its route arrives no earlier than the wait) can say the ship is elsewhere; one that missed it advances as before.
+ */
+function landedAtStop({ task, ship }: TaskContext, waitedUntil: Date): boolean {
+  const target = travelTarget(task);
+  return target !== null && ship.nav.waypointSymbol !== target && new Date(ship.nav.route.arrival) >= waitedUntil;
+}
+
 /**
  * The wait check every FSM starts with: null while the wait is still pending
  * (nothing to do this tick), otherwise the phase transition the elapsed wait
@@ -113,7 +139,8 @@ export function resolveWaitIfElapsed(ctx: TaskContext, prefix: EventPrefix): Tic
   const { task, clock } = ctx;
   if (task.waitingUntil === null) return undefined;
   if (clock.now() < task.waitingUntil) return null;
-  const next = PHASE_AFTER_WAIT[task.phase] ?? task.phase;
+  // At a stop the phase stays, and the travel step flies on.
+  const next = landedAtStop(ctx, task.waitingUntil) ? task.phase : (PHASE_AFTER_WAIT[task.phase] ?? task.phase);
   return {
     task: withPhase(task, next),
     event: `${prefix}_wait_resolved`,
@@ -174,14 +201,43 @@ function flightRecord(
 }
 
 /**
+ * Does this ship fly refuel stops? Not without a tank, and only in CRUISE, where one fuel is one distance. Travel and
+ * the guard before a purchase both judge by it.
+ */
+const fliesStops = ({ fuel, nav }: ShipSnapshot): boolean => fuel.capacity !== 0 && (nav.flightMode ?? "CRUISE") === "CRUISE";
+
+/**
+ * The trip from where the ship is through `targets`, with the refuel stops it takes (meta#457). Stored reads only: the
+ * system's waypoints, and the marketplaces' rows when the fuel aboard alone does not do. No route throws, before any
+ * game call; where a row could not be read it throws that read's error, so an outage is not blamed on the target.
+ */
+export async function plannedTrip({ ship, clients }: TaskContext, targets: string[]): Promise<TripPlan> {
+  const waypoints = await clients.getSystemWaypoints(ship.nav.systemSymbol);
+  const plan = (refuelPoints: ReadonlySet<string>): TripPlan | null =>
+    planTrip(toRouteWaypoints(waypoints, refuelPoints), ship.nav.waypointSymbol, targets, ship.fuel.current, ship.fuel.capacity);
+  const direct = plan(new Set());
+  if (direct !== null) return direct;
+  const unread: UpstreamCallError[] = [];
+  if (fliesStops(ship)) {
+    const viaStops = plan(await storedRefuelPoints(clients, waypoints, (err) => unread.push(err)));
+    if (viaStops !== null) return viaStops;
+  }
+  throw unread.at(0) ?? new Error(`no route to ${targets.join(" then ")} with ${String(ship.fuel.current)} fuel aboard`);
+}
+
+/**
  * Moves the ship toward `destination` one action at a time: orbit if docked, then navigate, then wait for arrival.
+ * A destination further than the fuel reaches is flown in hops over refuel points (meta#457), one action at a time
+ * too: dock, refuel, orbit, navigate to the next one. `onward` is where the ship goes after this flight, so the stops
+ * leave it able to. Only CRUISE plans stops: the trip function counts one fuel per distance.
  * Null while the ship is in flight to somewhere other than `destination`: nothing to do until it lands.
  */
 export async function travelTo(
   ctx: TaskContext,
   destination: string,
   arrivedPhase: TaskPhase,
-  prefix: EventPrefix
+  prefix: EventPrefix,
+  onward?: string
 ): Promise<TickResult | null> {
   const { task, ship, clients, clock} = ctx;
   if (ship.nav.waypointSymbol === destination && ship.nav.status !== "IN_TRANSIT") {
@@ -204,11 +260,17 @@ export async function travelTo(
       detail: { shipSymbol: task.shipSymbol, arrival: ship.nav.route.arrival },
     };
   }
+  let hop = destination;
+  if (fliesStops(ship)) {
+    const trip = await plannedTrip(ctx, onward === undefined ? [destination] : [destination, onward]);
+    if (trip.fuelNeeded > ship.fuel.current) return (await dockIfNeeded(ctx, prefix)) ?? refuelShip(ctx, prefix);
+    hop = trip.nextHop ?? destination;
+  }
   if (ship.nav.status === "DOCKED") {
     await clients.orbit(task.shipSymbol);
     return { task, event: `${prefix}_orbit`, detail: { shipSymbol: task.shipSymbol } };
   }
-  const res = await clients.navigate(task.shipSymbol, destination);
+  const res = await clients.navigate(task.shipSymbol, hop);
   const flight = measureFlight(res.data.nav.route);
 
   // A cycle's clock starts at its first real movement, not at assignment — a
@@ -226,12 +288,13 @@ export async function travelTo(
     event: `${prefix}_navigate`,
     detail: {
       shipSymbol: task.shipSymbol,
-      destination,
+      destination: hop,
+      ...(hop !== destination ? { finalDestination: destination } : {}),
       arrival: res.data.nav.route.arrival,
       ...(flight !== null ? { distance: flight.distance, hours: flight.hours } : {}),
     },
     ...(flight !== null ? { observations: { travel: flight } } : {}),
-    flight: flightRecord(ship, destination, res.data),
+    flight: flightRecord(ship, hop, res.data),
   };
 }
 
@@ -304,4 +367,34 @@ export async function refuelShip(ctx: TaskContext, prefix: EventPrefix): Promise
     detail: { shipSymbol: task.shipSymbol, ...(measurable ? { fuelUnits: units, fuelCredits } : {}) },
     ...(measurable ? { observations: { refuel: { distance: units, fuelCredits } } } : {}),
   };
+}
+
+/**
+ * Back to `travelPhase` when the ship is not at the waypoint its step is for, or null when it is. For a step that
+ * still has something to do there, after its dock. A copy that missed a hop's navigate answer ends that flight's wait
+ * in the next phase with the ship at the stop (meta#457); the dock repairs its `nav`, not its fuel, which still reads
+ * as before the hop. So where FUEL is sold this tick refuels too, however full the tank looks: the refuel's answer is
+ * what writes the fuel into the copy. A game that refuses it (the tank was full) does not keep the ship here.
+ */
+export async function backToTravel(
+  ctx: TaskContext,
+  target: string | null,
+  travelPhase: TaskPhase,
+  prefix: EventPrefix
+): Promise<TickResult | null> {
+  const { task, ship, clients } = ctx;
+  if (target === null || ship.nav.waypointSymbol === target) return null;
+  const back: TickResult = {
+    task: withPhase(task, travelPhase),
+    event: `${prefix}_not_at_target`,
+    detail: { shipSymbol: task.shipSymbol, waypoint: ship.nav.waypointSymbol, target },
+  };
+  if (ship.fuel.capacity === 0 || !sellsFuel(await clients.getStoredMarket(ship.nav.waypointSymbol))) return back;
+  try {
+    const { detail, observations } = await refuelShip(ctx, prefix);
+    return { ...back, detail: { ...back.detail, ...detail }, observations };
+  } catch (err) {
+    if (err instanceof UpstreamCallError && err.kind === "rejected") return back;
+    throw err;
+  }
 }

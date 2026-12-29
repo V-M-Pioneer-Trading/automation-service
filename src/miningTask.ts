@@ -7,6 +7,7 @@ import type {
   TickResult,
 } from "./taskFsm";
 import {
+  backToTravel,
   dockIfNeeded,
   hasPrices,
   readMarketHere,
@@ -232,6 +233,9 @@ async function dispatchSell(ctx: TaskContext): Promise<TickResult> {
 
   if (ship.cargo.inventory.length > 0) {
     const marketWaypoint = requireTarget(task.marketWaypoint, "marketWaypoint");
+    // With the hold empty the cycle completes from anywhere; a sale has to be made at the market (meta#457).
+    const elsewhere = await backToTravel(ctx, marketWaypoint, "TRAVEL_TO_MARKET", "mining");
+    if (elsewhere !== null) return elsewhere;
     // This market may not buy every good in the hold — find one it does before
     // dispatching a sell, instead of always trying inventory[0] and erroring
     // the moment it's a good this market doesn't carry. The ship is docked

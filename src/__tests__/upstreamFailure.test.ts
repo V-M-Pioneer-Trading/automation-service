@@ -127,9 +127,9 @@ describe("the scheduler branches on the verdict, not the status code", () => {
     await scheduler?.stop();
   });
 
-  const ship = (inventory: { symbol: string; units: number }[] = []): ShipSnapshot => ({
+  const ship = (inventory: { symbol: string; units: number }[] = [], waypointSymbol = "X1-MARKET"): ShipSnapshot => ({
     symbol: SHIP,
-    nav: { systemSymbol: "X1", waypointSymbol: "X1-MARKET", status: "DOCKED", route: { arrival: NOW.toISOString() } },
+    nav: { systemSymbol: "X1", waypointSymbol, status: "DOCKED", route: { arrival: NOW.toISOString() } },
     cooldown: { expiration: null },
     fuel: { current: 100, capacity: 100 },
     cargo: { units: inventory.reduce((n, i) => n + i.units, 0), capacity: 10, inventory },
@@ -154,7 +154,7 @@ describe("the scheduler branches on the verdict, not the status code", () => {
    * contract at CONTRACT_DELIVER never orbits, so an orbit-only stub let it
    * succeed and made the test about something else entirely.
    */
-  const arrange = (err: unknown, override?: GameClients, hold: { symbol: string; units: number }[] = []) => {
+  const arrange = (err: unknown, override?: GameClients, hold: { symbol: string; units: number }[] = [], at?: string) => {
     let n = 0;
     const nextError = () => (typeof err === "function" ? (err as (tick: number) => unknown)(n++) : err);
     const clients =
@@ -162,7 +162,7 @@ describe("the scheduler branches on the verdict, not the status code", () => {
       (new Proxy({} as GameClients, {
         get: (_target, prop: string) =>
           prop === "getShips"
-            ? () => Promise.resolve([ship(hold)])
+            ? () => Promise.resolve([ship(hold, at)])
             // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the rejection reason is the test input (deliberately not always an Error)
             : () => Promise.reject(nextError()),
       }));
@@ -439,7 +439,8 @@ describe("the scheduler branches on the verdict, not the status code", () => {
       const { tasks, contracts, events, scheduler: s } = arrange(
         new UpstreamCallError("POST /ships/MINING-1/deliver: 400 Ship is in transit.", "rejected"),
         undefined,
-        [{ symbol: "IRON_ORE", units: 10 }]
+        [{ symbol: "IRON_ORE", units: 10 }],
+        phase === "CONTRACT_DELIVER" ? "X1-DEST" : undefined // a deliver is only tried at the delivery point (meta#457)
       );
       await seedContract(contracts);
       await seedTask(tasks, { taskKind: "contract", phase, contractId: CONTRACT, tradeSymbol: "IRON_ORE" });

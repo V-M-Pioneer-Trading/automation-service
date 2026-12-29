@@ -68,7 +68,7 @@ These rules apply before any of it matters:
 | **Cash floor** | Work whose estimated cost would drop credits below `credit.reserveFloor` is removed from consideration, not scored against. If everything reachable would breach it, the ship deliberately idles. Running out of money for fuel is not recoverable in SpaceTraders, so the floor defaults to a real reserve rather than zero. The floor is judged on the balance minus what contracts already assigned to a ship still have to buy (meta#198), so two ships are never given two contracts the balance covers only one at a time. Fuel for mining and scouting already under way is not held back. |
 | **What a ship can do** | A kind of work the stored ship cannot do (no mining laser or surveyor for mining, no cargo hold for contracts) is never assigned to it, pinned or not (meta#198). A ship with no fuel tank (a probe) flies without fuel: no range limit, no fuel cost, never refuels. Contract discovery, which accepts contracts, runs only for an idle ship that may and can work one. |
 | **Charted systems only** | The planner runs only for a ship whose system navigation-service lists as charted (meta#198); a ship anywhere else waits without a task, logged once, until the system is opened on the map. Planning never makes navigation-service walk a system. |
-| **Reachability** | A target the ship can't route to isn't a candidate. Routing is fuel-aware: a leg longer than the tank is impossible, and an intermediate stop must sell FUEL (meta#394). |
+| **Reachability** | A target the ship can't route to isn't a candidate. Routing is fuel-aware: a leg costing more fuel than the tank is impossible, and an intermediate stop must sell FUEL (meta#394). The ship flies those stops, refuelling at each (meta#457). |
 
 ```mermaid
 flowchart TD
@@ -350,6 +350,7 @@ stateDiagram-v2
     EXTRACT --> SURVEY: survey expired
     EXTRACT --> TRAVEL_TO_MARKET: cargo full
     TRAVEL_TO_MARKET --> SELL: best market chosen, arrived
+    SELL --> TRAVEL_TO_MARKET: goods aboard, ship not at the market
     SELL --> SELL: sell each good this market buys
     SELL --> TRAVEL_TO_MARKET: hold still has goods this market won't buy
     SELL --> [*]: hold empty → refuel → cycle recorded, ship idle
@@ -395,6 +396,8 @@ stateDiagram-v2
     CONTRACT_TRAVEL_TO_MARKET --> CONTRACT_PURCHASE: arrived
     CONTRACT_PURCHASE --> CONTRACT_TRAVEL_TO_DESTINATION: refuelled, bought what fits
     CONTRACT_TRAVEL_TO_DESTINATION --> CONTRACT_DELIVER: arrived
+    CONTRACT_PURCHASE --> CONTRACT_TRAVEL_TO_MARKET: something to buy, ship not at the market
+    CONTRACT_DELIVER --> CONTRACT_TRAVEL_TO_DESTINATION: goods aboard, ship not at the delivery point
     CONTRACT_DELIVER --> CONTRACT_TRAVEL_TO_MARKET: units still owed, or hold empty
     CONTRACT_DELIVER --> CONTRACT_FULFILL: everything delivered
     CONTRACT_FULFILL --> [*]: fulfilled, ship idle
@@ -444,6 +447,7 @@ that table exists.
 stateDiagram-v2
     [*] --> SCOUT_TRAVEL: planner assigns a market
     SCOUT_TRAVEL --> SCOUT_REFRESH: arrived
+    SCOUT_REFRESH --> SCOUT_TRAVEL: ship not at the market
     SCOUT_REFRESH --> [*]: docked, refuelled, prices read in person, ship idle
 ```
 
@@ -518,7 +522,10 @@ on that one waypoint for the rest of the run.
 Reassignment resets the ship for a fresh assignment, **unless it's holding
 cargo it hasn't disposed of**, in which case it keeps retrying rather than
 stranding it — true whichever verdict applies. An abandoned contract is
-released back to the pool rather than left claimed by a ship that gave up.
+released back to the pool rather than left claimed by a ship that gave up. A
+target abandoned on refusals, or on errors of this service's own (not on an
+outage or a `404`), is not offered to that
+ship again for one hour (meta#457).
 
 Every failure is logged as `mining_tick_error` carrying its verdict, and a
 failed tick no longer touches the task's `updated_at` — a failure is the
@@ -1086,15 +1093,16 @@ Everything the implementation deliberately doesn't do yet, in one place.
 - **Routing is really a reachability check.** Every waypoint is directly
   reachable from every other and legs cost Euclidean distance, so the direct hop
   is always shortest. The search only does interesting work when the direct hop
-  is out of fuel range.
+  is out of fuel range. The stops it finds are flown, one action per tick
+  (meta#457), by a ship in CRUISE; in another flight mode it flies straight. A
+  stop can bring a ship somewhere it has no fuel to leave from (meta#456).
 - **Refuel points come from the market rows** (meta#394). The planner counts a
   marketplace only when navigation-service's stored row for it sells FUEL, so one
   nobody has read yet is not a refuel point, and a target may look out of range
-  until then. A route that needs a stop is counted but the stop is not flown
-  (meta#457): the ship is sent straight to the target and the game refuses.
-- **The mining sell leg flies one hop** (meta#393). A buyer that needs a refuel
-  stop is out of range, because no stop is flown (meta#457), and a ship docked at
-  a fuel market is not refuelled before it picks again. DRIFT burns a flat amount
+  until then.
+- **The mining sell leg flies one hop** (meta#393). The ranking compares
+  direct flights only, so a buyer that needs a refuel stop is out of range, and a
+  ship docked at a fuel market is not refuelled before it picks again. DRIFT burns a flat amount
   per flight, so a measured rate per distance is rough there. The fuel price is
   the prior until the first refuel.
 - **A field's revenue is measured, not predicted.** The model learns what a

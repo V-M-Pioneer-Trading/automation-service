@@ -71,9 +71,17 @@ describe("flight observations (meta#392)", () => {
     jest.restoreAllMocks();
   });
 
+  // The stored waypoints travel judges fuel over (meta#457): no game call, so not recorded.
+  const getSystemWaypoints: GameClients["getSystemWaypoints"] = () =>
+    Promise.resolve([
+      { symbol: "X1-A", type: "PLANET", x: 0, y: 0, traits: [] },
+      { symbol: "X1-B", type: "PLANET", x: 3, y: 4, traits: [] },
+    ]);
+
   // Every call is recorded; an unstubbed one rejects.
   const clients = (): GameClients =>
     fakeGameClients({
+      getSystemWaypoints,
       getShips: () => {
         calls.push("getShips");
         return Promise.resolve([fleet]);
@@ -217,7 +225,7 @@ describe("flight observations (meta#392)", () => {
         {
           task: { ...idleTask({ shipSymbol: SHIP } as ShipTask), taskKind: "scout", phase: "SCOUT_TRAVEL" },
           ship: snapshot,
-          clients: fakeGameClients({ navigate: () => Promise.resolve({ data }) as ReturnType<GameClients["navigate"]> }),
+          clients: fakeGameClients({ getSystemWaypoints, navigate: () => Promise.resolve({ data }) as ReturnType<GameClients["navigate"]> }),
           clock,
         },
         "X1-B",

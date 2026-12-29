@@ -152,9 +152,9 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
         { symbol: "A", x: 0, y: 0, hasFuelStation: false },
         { symbol: "B", x: 500, y: 0, hasFuelStation: false },
       ];
-      expect(fuelAwareRoute(routeWaypoints, "A", "B", 0, 0)).toEqual({ distance: 500, fuelUsed: 0, fuelLeft: 0 });
+      expect(fuelAwareRoute(routeWaypoints, "A", "B", 0, 0)).toEqual({ distance: 500, fuelUsed: 0, fuelLeft: 0, hops: [{ symbol: "B", fuel: 0 }] });
       // A fuelled ship still pays by distance and is still bound by its tank.
-      expect(fuelAwareRoute(routeWaypoints, "A", "B", 600, 600)).toEqual({ distance: 500, fuelUsed: 500, fuelLeft: 100 });
+      expect(fuelAwareRoute(routeWaypoints, "A", "B", 600, 600)).toEqual({ distance: 500, fuelUsed: 500, fuelLeft: 100, hops: [{ symbol: "B", fuel: 500 }] });
       expect(fuelAwareRoute(routeWaypoints, "A", "B", 100, 100)).toBeNull();
     });
 

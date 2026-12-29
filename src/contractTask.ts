@@ -8,7 +8,9 @@ import type {
   TickResult,
 } from "./taskFsm";
 import {
+  backToTravel,
   dockIfNeeded,
+  plannedTrip,
   refuelIfNeeded,
   requireTarget,
   resolveWaitIfElapsed,
@@ -32,7 +34,13 @@ export async function advanceContractTask(ctx: TaskContext & { contract: Contrac
   const { contract } = ctx;
   switch (ctx.task.phase) {
     case "CONTRACT_TRAVEL_TO_MARKET":
-      return travelTo(ctx, requireTarget(contract.procurementMarket, "procurementMarket"), "CONTRACT_PURCHASE", "contract");
+      return travelTo(
+        ctx,
+        requireTarget(contract.procurementMarket, "procurementMarket"),
+        "CONTRACT_PURCHASE",
+        "contract",
+        contract.destinationWaypoint
+      );
     case "CONTRACT_PURCHASE":
       return dispatchPurchase(ctx, contract);
     case "CONTRACT_TRAVEL_TO_DESTINATION":
@@ -78,15 +86,20 @@ async function dispatchPurchase(ctx: TaskContext, contract: ContractRecord): Pro
   const { task, ship, clients} = ctx;
   const docking = await dockIfNeeded(ctx, "contract");
   if (docking !== null) return docking;
-  // Top up before the delivery leg, where the procurement market sells FUEL (meta#394).
-  const refuel = await refuelIfNeeded(ctx, "contract");
-  if (refuel !== null) return refuel;
-
   const { tradeSymbol } = contract;
   // Only the contract's own good counts toward what's owed; unrelated cargo
   // merely takes up room in the hold.
   const owed = contract.unitsRequired - task.unitsDelivered - heldUnits(ctx, tradeSymbol);
   const units = Math.min(owed, ship.cargo.capacity - ship.cargo.units);
+  // Only a purchase has to be made at the market; with nothing to buy the step moves on from anywhere (meta#457).
+  if (units > 0) {
+    const elsewhere = await backToTravel(ctx, contract.procurementMarket, "CONTRACT_TRAVEL_TO_MARKET", "contract");
+    if (elsewhere !== null) return elsewhere;
+  }
+  // Top up before the delivery leg, where the procurement market sells FUEL (meta#394).
+  const refuel = await refuelIfNeeded(ctx, "contract");
+  if (refuel !== null) return refuel;
+
   if (units <= 0) {
     return {
       task: { ...withPhase(task, "CONTRACT_TRAVEL_TO_DESTINATION"), tradeSymbol },
@@ -96,7 +109,7 @@ async function dispatchPurchase(ctx: TaskContext, contract: ContractRecord): Pro
   }
   // Not full, so nothing was sold here: buy only what this ship can still fly to the delivery point (meta#394), or
   // the goods are stuck aboard. The throw counts against the target, which releases the contract.
-  if (!tankIsFull(ship)) await requireDeliveryInRange(ctx, contract.destinationWaypoint);
+  if (!tankIsFull(ship)) await plannedTrip(ctx, [contract.destinationWaypoint]);
   // The operator may have settled the contract by hand while the ship travelled (meta#353): one read of the stored
   // copy (no game call) before the only call that spends credits. An unreadable copy or a contract missing from it
   // says nothing, so the ship buys as before; only the read is guarded, so a bug in the rule stays loud.
@@ -118,16 +131,6 @@ async function dispatchPurchase(ctx: TaskContext, contract: ContractRecord): Pro
   };
 }
 
-/** Throws unless the fuel aboard covers the direct flight from here to `destination`. */
-async function requireDeliveryInRange({ ship, clients }: TaskContext, destination: string): Promise<void> {
-  const waypoints = await clients.getSystemWaypoints(ship.nav.systemSymbol);
-  const here = waypoints.find((w) => w.symbol === ship.nav.waypointSymbol);
-  const there = waypoints.find((w) => w.symbol === destination);
-  if (here === undefined || there === undefined || ship.fuel.current < Math.hypot(there.x - here.x, there.y - here.y)) {
-    throw new Error(`not enough fuel to deliver to ${destination}: ${String(ship.fuel.current)} aboard`);
-  }
-}
-
 async function dispatchDeliver(ctx: TaskContext, contract: ContractRecord): Promise<TickResult> {
   const { task, clients} = ctx;
   const docking = await dockIfNeeded(ctx, "contract");
@@ -146,6 +149,8 @@ async function dispatchDeliver(ctx: TaskContext, contract: ContractRecord): Prom
       detail: { shipSymbol: task.shipSymbol, contractId, tradeSymbol, reason: "cargo hold has none of the contract good" },
     };
   }
+  const elsewhere = await backToTravel(ctx, contract.destinationWaypoint, "CONTRACT_TRAVEL_TO_DESTINATION", "contract");
+  if (elsewhere !== null) return elsewhere;
   await clients.deliverContract(contractId, task.shipSymbol, tradeSymbol, units);
 
   const unitsDelivered = task.unitsDelivered + units;

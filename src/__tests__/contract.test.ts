@@ -729,13 +729,15 @@ describe("automation-service contract loop (meta#11)", () => {
         [unitsRequired]
       );
     };
-    const seedTask = (phase: string, unitsDelivered: number) =>
-      pool.query(
+    const seedTask = (phase: string, unitsDelivered: number) => {
+      if (phase === "CONTRACT_DELIVER" || phase === "CONTRACT_FULFILL") ship.nav.waypointSymbol = "X1-TEST-DEST"; // where they work (meta#457)
+      return pool.query(
         `INSERT INTO ship_task (ship_symbol, task_kind, phase, contract_id, trade_symbol, market_waypoint,
                                 destination_waypoint, units_delivered, updated_at)
          VALUES ('MINING-1', 'contract', $1, 'C-1', 'IRON_ORE', 'X1-TEST-MARKET', 'X1-TEST-DEST', $2, now())`,
         [phase, unitsDelivered]
       );
+    };
     const contractRow = async () =>
       (await pool.query<{ status: string; units_required: number }>("SELECT status, units_required FROM contract WHERE contract_id = 'C-1'")).rows[0];
     const taskRow = async () =>

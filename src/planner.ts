@@ -5,7 +5,7 @@ import type { MarketIntel, MarketIntelRepo } from "./marketIntelRepo";
 import type { ObservationRepo, ScoringModel } from "./observations";
 import { priorsFromKnobs } from "./observations";
 import type { RouteWaypoint } from "./routeCost";
-import { fuelAwareRoute } from "./routeCost";
+import { fuelAwareRoute, hopFuel, planTrip, toRouteWaypoints } from "./routeCost";
 import { breachesReserveFloor, contractBreachesReserveFloor, cycleHours, floorCredits, contractScore, isViableCandidate, miningScore, scoutScore } from "./scoring";
 import type { MiningDecisionRecord, PlannerCandidate } from "./plannerDecision";
 import { decisionDetail } from "./plannerDecision";
@@ -151,9 +151,6 @@ export interface SharedContext {
   model: ScoringModel;
 }
 
-const toRouteWaypoints = (waypoints: WaypointSummary[], refuelPoints: ReadonlySet<string>): RouteWaypoint[] =>
-  waypoints.map((w) => ({ symbol: w.symbol, x: w.x, y: w.y, hasFuelStation: refuelPoints.has(w.symbol) }));
-
 export const contextOf = (
   systemSymbol: string,
   waypoints: WaypointSummary[],
@@ -189,13 +186,22 @@ function bestFuelAt(market: string, tank: number, ship: ShipSnapshot, context: D
   if (to === undefined) return 0;
   if (to.hasFuelStation) return tank;
   const starts = context.routeWaypoints.filter((w) => w.hasFuelStation || w.symbol === ship.nav.waypointSymbol);
-  return tank - Math.min(...starts.map((w) => Math.hypot(w.x - to.x, w.y - to.y)));
+  // Charged as the route charges it; a ship already there flies nothing.
+  return tank - Math.min(...starts.map((w) => (w.symbol === market ? 0 : hopFuel(Math.hypot(w.x - to.x, w.y - to.y)))));
 }
 
 /** How long a market that answered a docked ship without prices is no scout target (meta#460). Fixed, not a knob. */
 const UNPRICED_HOLD_MS = 3_600_000;
 
+/** How long a target abandoned on refusals is not offered to that ship again (meta#457). Fixed, not a knob. */
+const REFUSED_HOLD_MS = 3_600_000;
+
+const holdKey = (shipSymbol: string, target: string): string => `${shipSymbol}\n${target}`;
+
 export class Planner {
+  /** When each (ship, target) was abandoned on refusals; in memory, so a restart forgets. */
+  private refused = new Map<string, Date>();
+
   constructor(
     private clients: GameClients,
     private knobs: KnobRepo,
@@ -204,6 +210,16 @@ export class Planner {
     private marketIntel: MarketIntelRepo,
     private tasks: ShipTaskRepo
   ) {}
+
+  /** The scheduler abandoned `target` (a waypoint or a contract id) for this ship after refusals: see `REFUSED_HOLD_MS`. */
+  holdRefused(shipSymbol: string, target: string, at: Date): void {
+    this.refused.set(holdKey(shipSymbol, target), at);
+  }
+
+  private isHeld(ship: ShipSnapshot, target: string, now: Date): boolean {
+    const at = this.refused.get(holdKey(ship.symbol, target));
+    return at !== undefined && now.getTime() - at.getTime() < REFUSED_HOLD_MS;
+  }
 
   /** One system's waypoints, then one stored market read per marketplace (meta#394). */
   async loadSystem(systemSymbol: string): Promise<SystemMap> {
@@ -424,8 +440,8 @@ export class Planner {
     claimed: ReadonlySet<string>
   ): { mining: MiningScoring; contract: ScoredContract | null; scout: { waypoint: string; score: number; elapsedHours: number } | null } {
     return {
-      mining: this.scoreMining(ship, context),
-      contract: this.scoreContracts(accepted, ship, context),
+      mining: this.scoreMining(ship, now, context),
+      contract: this.scoreContracts(accepted, ship, now, context),
       scout: this.scoreScouting(ship, marketIntel, now, context, claimed),
     };
   }
@@ -438,14 +454,14 @@ export class Planner {
    * prior only when nothing has been mined at all — so a rich field beats a
    * closer poor one once the fleet has flown enough to know the difference.
    */
-  private scoreMining(ship: ShipSnapshot, context: DecisionContext): MiningScoring {
+  private scoreMining(ship: ShipSnapshot, now: Date, context: DecisionContext): MiningScoring {
     const { model, knobs, routeWaypoints, credits } = context;
     const available = floorCredits(context);
     const taskWeight = knobs["mine.taskWeight"];
     const reserveFloor = knobs["credit.reserveFloor"];
 
     const candidates: PlannerCandidate[] = context.waypoints
-      .filter((w) => w.type === "ASTEROID_FIELD")
+      .filter((w) => w.type === "ASTEROID_FIELD" && !this.isHeld(ship, w.symbol, now))
       .map((asteroid) => {
         // fuel.current bounds the first leg: a fresh assignment can land on a
         // ship that isn't at full tank. fuel.capacity bounds every leg after a
@@ -516,7 +532,7 @@ export class Planner {
    * judged on the row (the discovery route), not per ship, so this and the
    * contracts read agree (meta#321). Scored from `ship`'s own position.
    */
-  private scoreContracts(accepted: ContractRecord[], ship: ShipSnapshot, context: DecisionContext): ScoredContract | null {
+  private scoreContracts(accepted: ContractRecord[], ship: ShipSnapshot, now: Date, context: DecisionContext): ScoredContract | null {
     const { knobs } = context;
     const credits = floorCredits(context);
     // The operator's ruling (meta#193) bypasses the profit threshold only: with the contract weight at 0 contracts are off.
@@ -524,6 +540,7 @@ export class Planner {
     let best: ScoredContract | null = null;
     for (const record of accepted) {
       if (record.procurementMarket === null) continue; // evaluated as unworkable — nowhere to buy the good
+      if (this.isHeld(ship, record.contractId, now)) continue;
       // The one floor rule, shared with the contracts read's `waiting: reserve-floor`. A hand-accepted contract waits here too.
       if (contractBreachesReserveFloor({ contract: record, currentCredits: credits, reserveFloor: knobs["credit.reserveFloor"] })) continue;
       const scored = this.contractScoreOf(record, ship, context);
@@ -549,9 +566,8 @@ export class Planner {
    * contract evaluated on a cold fleet at the prior speed used to be compared against mining scores that had since
    * doubled.
    *
-   * A leg starts on a full tank only at a refuel point (meta#394): the first on the fuel aboard otherwise, the second
-   * on what the first leaves. `fuelAwareRoute` flies a first leg on its initial fuel even at a refuel point, so the
-   * full tank is passed in here.
+   * The two legs are judged by `planTrip`, the function travel flies by (meta#457): a leg starts on a full tank only
+   * at a refuel point, the first on the fuel aboard otherwise, the second on what the first leaves.
    *
    * Fuel is priced by distance here, as the frozen baseline is, even for a fuel-free ship (meta#198): pricing only
    * this ship's legs by `fuelUsed` against a distance-priced baseline would credit it the discoverer's fuel. That
@@ -568,22 +584,10 @@ export class Planner {
     let hours = record.cycleHours; // recorded before travel_distance existed: the frozen score stands
     if (record.travelDistance > 0) {
       if (record.procurementMarket === null) return null;
-      const tank = ship.fuel.capacity;
-      const { refuelPoints } = context;
-      const startFuel = refuelPoints.has(ship.nav.waypointSymbol) ? tank : ship.fuel.current;
-      const toMarket = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, record.procurementMarket, startFuel, tank);
-      const toDestination =
-        toMarket === null
-          ? null
-          : fuelAwareRoute(
-              routeWaypoints,
-              record.procurementMarket,
-              record.destinationWaypoint,
-              refuelPoints.has(record.procurementMarket) ? tank : toMarket.fuelLeft,
-              tank
-            );
-      if (toMarket === null || toDestination === null) return null;
-      travelDistance = toMarket.distance + toDestination.distance;
+      const targets = [record.procurementMarket, record.destinationWaypoint];
+      const trip = planTrip(routeWaypoints, ship.nav.waypointSymbol, targets, ship.fuel.current, ship.fuel.capacity);
+      if (trip === null) return null;
+      travelDistance = trip.distance;
       expectedProfit = record.expectedProfit - (travelDistance - record.travelDistance) * model.fuelCreditsPerUnitDistance;
       hours = cycleHours({
         distance: travelDistance,
@@ -609,7 +613,7 @@ export class Planner {
   ): { waypoint: string; score: number; elapsedHours: number } | null {
     let best: { waypoint: string; score: number; elapsedHours: number } | null = null;
     for (const marketplace of context.marketplaces) {
-      if (claimed.has(marketplace.symbol)) continue;
+      if (claimed.has(marketplace.symbol) || this.isHeld(ship, marketplace.symbol, now)) continue;
       const scored = this.scoutCandidate(ship, marketplace.symbol, marketIntel, now, context);
       if (scored !== null && scored.score > 0 && (best === null || scored.score > best.score)) {
         best = { waypoint: marketplace.symbol, ...scored };

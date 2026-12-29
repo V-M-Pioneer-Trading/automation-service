@@ -3,7 +3,7 @@ import type { ContractPhase, MiningPhase, ScoutPhase, ShipTask, TaskKind, TaskPh
 import { idleTask } from "./shipTaskRepo";
 import type { TaskContext, TickResult } from "./taskFsm";
 import { sellsFuel, storedSellsFuel } from "./refuelPoints";
-import { dockIfNeeded, hasPrices, readMarketHere, refuelShip, requireTarget, resolveWaitIfElapsed, tankIsFull, travelTo, withPhase } from "./taskFsm";
+import { backToTravel, dockIfNeeded, hasPrices, readMarketHere, refuelShip, requireTarget, resolveWaitIfElapsed, tankIsFull, travelTo, withPhase } from "./taskFsm";
 
 /**
  * The routine interpreter (meta#425): a routine is a flat list of named tasks, run one game action per tick.
@@ -47,6 +47,13 @@ type Action = (ctx: TaskContext, kind: TaskKind, place: string) => Promise<Outco
 
 const stay = (result: TickResult): Outcome => ({ result, finished: false });
 
+/** The phase that flies a ship back to the market its read is for. */
+const BACK_TO_MARKET: Record<TaskKind, TaskPhase> = {
+  mining: "TRAVEL_TO_MARKET",
+  contract: "CONTRACT_TRAVEL_TO_MARKET",
+  scout: "SCOUT_TRAVEL",
+};
+
 const ACTIONS = {
   goTo: async (ctx, kind, place) => {
     const result = await travelTo(ctx, place, ctx.task.phase, kind);
@@ -56,6 +63,8 @@ const ACTIONS = {
     const { task, ship, clients } = ctx;
     const docking = await dockIfNeeded(ctx, kind);
     if (docking !== null) return stay(docking);
+    const elsewhere = await backToTravel(ctx, place, BACK_TO_MARKET[kind], kind);
+    if (elsewhere !== null) return stay(elsewhere);
     // Already docked at a marketplace: the cheapest possible moment to top up, where the stored row shows FUEL.
     // A failed stored read is no reason to wait, unlike in `refuelIfNeeded`: the read below decides (meta#394).
     const short = !tankIsFull(ship);
