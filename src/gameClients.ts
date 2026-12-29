@@ -6,7 +6,7 @@
  * Every action that can move credits says what work it was for (meta#474, meta#476): it exists only on a client made by
  * `forWork(label)`, so one without a label does not compile.
  *
- * One header per call, per auth-design.md decisions 5 and 22: `Authorization`
+ * One credential header per call (actions add the work label), per auth-design.md decisions 5 and 22: `Authorization`
  * carries automation-service's own machine token (minted by auth-service), proving *this service* is
  * authorized to act (the same way a human operator's session would from
  * command-interface). No game credential travels: st-gateway injects the

@@ -169,8 +169,8 @@ interface Reason { reason: string; detail: Record<string, unknown> }
  * webhook delivery are the caller's (AnomalyScheduler's) job, so these checks
  * stay simple functions of "what does the data say right now."
  *
- * It has no `Pool` and no `KnobRepo`. The earnings, which agent-service counts, arrive through a function it is given. It used to have both, and used them to run
- * six queries against `event_log`, two against `metrics_rollup`, and eight
+ * It has no `Pool` and no `KnobRepo`. The earnings, which agent-service counts, arrive through a function it is given. It used to have a pool and a knob repo,
+ * and used them to run six queries against `event_log`, two against `metrics_rollup`, and eight
  * separate reads of the knob table — tables owned by `EventLog`, `MetricsRepo`
  * and `KnobRepo`, whose vocabulary it therefore had to know and keep in step by
  * hand. Those modules answer the questions instead, and the thresholds arrive as

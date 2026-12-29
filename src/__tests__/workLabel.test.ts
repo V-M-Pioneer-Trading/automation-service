@@ -52,9 +52,6 @@ class World {
     expiration: "2027-07-01T00:00:00Z",
     deadlineToAccept: "2027-02-01T00:00:00Z",
   };
-  /** Paths whose next request is answered only after the returned release. */
-  private readonly holds = new Map<string, { entered: () => void; gate: Promise<void> }>();
-
   constructor(private readonly clock: FakeClock) {}
 
   private hold(units: number): void {
@@ -62,7 +59,7 @@ class World {
     this.ship.cargo.inventory = units > 0 ? [{ symbol: "IRON_ORE", units }] : [];
   }
 
-  answer = (req: Recorded): { status: number; body: unknown } => {
+  answer = (req: Recorded): { status: number; body: unknown; until?: Promise<void> } => {
     const ok = (body: unknown) => ({ status: 200, body });
     const url = req.url.split("?")[0];
     const sent = (req.body.length > 0 ? JSON.parse(req.body) : {}) as { units?: number; waypointSymbol?: string };
@@ -236,6 +233,12 @@ describe("the work label (meta#476)", () => {
       await tick(app);
     }
     throw new Error("never done");
+  };
+  /** Resolves when a sale has reached the stub, or the tick is over. */
+  const soldOrDone = async (ticking: Promise<unknown>): Promise<void> => {
+    const state = { done: false };
+    void ticking.finally(() => (state.done = true));
+    while (!state.done && sent("sell").length === 0) await new Promise((resolve) => setImmediate(resolve));
   };
   const toIdle = (app: Express) => until(app, async () => isIdle(await row()));
 
@@ -431,16 +434,33 @@ describe("the work label (meta#476)", () => {
       await tasks().save({ ...(await row()), phase: "SELL", marketWaypoint: MARKET, tradeSymbol: "IRON_ORE" });
       world.ship.cargo = { units: 40, capacity: 40, inventory: [{ symbol: "IRON_ORE", units: 40 }] };
       const answer = world.answer;
-      let lost = true;
+      let release = (): void => undefined;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let holding = true;
       world.answer = (req) => {
-        if (req.url.endsWith("/sell") && lost) {
-          lost = false;
-          return { status: 503, body: {} }; // the sale's answer is lost
-        }
-        return answer(req);
+        if (!req.url.endsWith("/sell") || !holding) return answer(req);
+        holding = false;
+        return { ...answer(req), until: gate };
       };
-      await until(app, () => sent("sell").length === 1);
-      await request(app).post(`${BASE}/abort`).set("Authorization", bearer());
+      let ticking = Promise.resolve();
+      for (let i = 0; i < 20 && sent("sell").length === 0; i++) {
+        ticking = tick(app);
+        await soldOrDone(ticking);
+      }
+      expect(sent("sell")).toHaveLength(1);
+
+      const aborting = request(app).post(`${BASE}/abort`).set("Authorization", bearer()).then((r) => r);
+      for (let i = 0; i < 200; i++) {
+        const status = await request(app).get(`${BASE}/status`);
+        if ((status.body as { status: string }).status === "aborted") break;
+      }
+      release();
+      expect((await aborting).status).toBe(200);
+      await ticking;
+      // Discarded, and the trade volume left some aboard: the same run goes on.
+      expect(await row()).toMatchObject({ phase: "SELL", cycleId: labelOf(sent("sell")[0]).cycle });
+      world.ship.cargo = { units: 20, capacity: 40, inventory: [{ symbol: "IRON_ORE", units: 20 }] };
+
       await request(app).post(`${BASE}/arm`).set("Authorization", bearer()).send({ mode: "live" });
       await until(app, () => sent("sell").length === 2);
       const [first, second] = sent("sell").map((c) => labelOf(c).cycle);

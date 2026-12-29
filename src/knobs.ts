@@ -215,7 +215,7 @@ export const KNOB_DEFINITIONS = [
     default: 0.5,
     min: 0,
     max: 1,
-    description: "Earnings are stalled if the latest hour's rate falls below this fraction of the trailing 6h average.",
+    description: "Earnings are stalled if the autopilot's earnings of the newest hour fall below this fraction of the mean of the earlier hours of the last 6.",
   },
   {
     name: "anomaly.noEarningsMinutes",

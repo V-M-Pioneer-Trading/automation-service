@@ -445,6 +445,8 @@ for callers who look there first.
 - **One cycle** is a mining run, a contract trip with its delivery (the last includes the fulfil) or a scout assignment.
   It ends where the task goes idle (`idleTask`) and, in `dispatchDeliver`, when units are still owed or the delivery is
   skipped. Restart, pause, abort, a step back to travel and hand work that keeps the task keep it.
+  **Known limit:** after a lost answer to the last delivery with a lagging copy, the fulfil can carry an identity of its
+  own; the contract id still ties it to its contract.
 - **An accept** is one send with no ship task: cycle `accept-<contractId>` (`acceptLabel`).
 - **Roll forward only.** An older image sends no labels, so its money is booked as by hand, and it leaves identities on
   the rows that a later cycle would reuse. If it was rolled back anyway, run `UPDATE ship_task SET cycle_id = NULL` with

@@ -335,7 +335,8 @@ describe("automation-service anomaly detection (meta#15)", () => {
       ["drops `net`", { body: { buckets: [{ covered: true, money: { byHandNet: 0, unattributedNet: 0 } }, hour(1000), hour(1000)] } }],
       ["sends `net` as a string", { body: { buckets: [hour(1, { net: "0" }), hour(1000), hour(1000)] } }],
       ["drops `covered`", { body: { buckets: [{ money: {} }, hour(1000), hour(1000)] } }],
-      ["does not answer in time", { delayMs: 6000 }],
+      // A body that would fire: only giving up after 5 s keeps it quiet.
+      ["does not answer in time", { delayMs: 6000, body: { buckets: [hour(0), hour(1000), hour(1000)] } }],
     ])("says nothing, logs one line and judges the rest when agent-service %s", async (_name, answer) => {
       const log = jest.spyOn(console, "error").mockImplementation(() => undefined);
       await pool.query(

@@ -14,7 +14,7 @@ flowchart LR
     AS[automation-service] -->|ship state, agent, contracts,<br/>buy / sell| AG[agent-service]
     AS -->|orbit, dock, navigate,<br/>survey, extract, refuel, deliver| FL[fleet-service]
     AS -->|waypoints, markets| NAV[navigation-service]
-    AS -.->|every outbound call carries one header:<br/>its own machine token| AG
+    AS -.->|every outbound call carries<br/>its own machine token, actions also their work label| AG
     AS -.->|what does this caller's bearer carry?<br/>guarded routes only| AUTH[auth-service]
     AS --- DB[(Postgres<br/>tasks, knobs, events,<br/>observations, anomalies)]
     AS -->|anomaly webhook| WH[operator webhook]
@@ -778,9 +778,8 @@ than the **horizon**: 30 days ago, or the oldest row of the newest page if that
 is older.
 
 - 30 days is far behind the longest window read from either of those two tables (the
-  digest's 7 days; every anomaly window, whose knobs top out at 48 hours; the
-  profit-drop check's 6 hours), and a test fails if a reader's window outgrows
-  it;
+  digest's 7 days; every anomaly window, whose knobs top out at 48 hours), and
+  a test fails if a reader's window outgrows it;
 - the newest page — 1,000 events and 200 rollups, the most
   `GET /autopilot/events` and `GET /metrics/context` serve, and the rollup a
   restart resumes from — stays whatever its age;
@@ -1020,7 +1019,7 @@ retuned or logged an `ai_` event.
 
 The sibling services gate their own routes the same way, so this service is
 itself a caller that has to prove who it is. Every outbound call carries one
-header:
+credential header:
 
 | Header | Carries | Answers |
 |---|---|---|
