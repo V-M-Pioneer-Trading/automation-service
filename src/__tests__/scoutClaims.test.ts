@@ -138,10 +138,11 @@ describe("one market, one scout (meta#458)", () => {
     await enRoute("GONE-9");
     await idle(OTHER);
     ships = [ships[1]];
-    await arm();
+    // Shadow: a live tick would end that task (meta#372), so only the claim rule frees the market here.
+    expect((await rig.arm("shadow")).status).toBe(200);
     await rig.tick();
 
-    expect(await targetOf(OTHER)).toBe(STALEST);
+    expect((await rig.events("planner_shadow_assignment")).map((e) => e.detail.scoutWaypoint)).toEqual([STALEST]);
   });
 
   it("tells a pinned scout with every market claimed `none`, once", async () => {

@@ -237,8 +237,9 @@ describe("pause finishes the step (meta#197)", () => {
       const state: ShipTaskBody["pauseState"] = states[SHIP] ?? null;
       // meta#198: no per-ship read is left to count, so "took a step" is "changed the phase or wait of a seeded row" (a
       // resolved wait is saved; a row the tick creates for a ship with none is not a step).
-      // A manual row is left out: its task is dropped by the live backstop, which is no step.
-      const stepped = async () => new Map((await rig.list()).filter((r) => !r.manual).map((r) => [r.shipSymbol, `${r.phase} ${String(r.waitingUntil)}`]));
+      // A manual row and the row of a ship not in the fleet are left out: the live tick drops their task (meta#372),
+      // which is no step.
+      const stepped = async () => new Map((await rig.list()).filter((r) => !r.manual && r.shipSymbol === SHIP).map((r) => [r.shipSymbol, `${r.phase} ${String(r.waitingUntil)}`]));
       const seeded = await stepped();
       await rig.tick();
       const firstTickDispatched = rig.game.dispatches().length;
@@ -248,6 +249,12 @@ describe("pause finishes the step (meta#197)", () => {
       const tookStep = [...seeded].some(([ship, was]) => after.get(ship) !== was);
       expect({ name, tookStep }).toEqual({ name, tookStep: state === "finishing" });
       if (name === "future wait") expect(firstTickDispatched).toBe(0); // the wait had not elapsed: no step
+      if (name === "other ship with wait") {
+        // The leftover row is dropped whole (meta#372): its wait is never resolved and nothing is dispatched.
+        expect(rig.game.dispatches()).toEqual([]);
+        expect(await rig.events("mining_wait_resolved")).toEqual([]);
+        expect(await rig.events("gone_ship_task_dropped")).toHaveLength(1);
+      }
     }
   });
 

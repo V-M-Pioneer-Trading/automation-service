@@ -191,7 +191,7 @@ export class ContractRepo {
    * the task counts what it delivered against them), held is the contract good in that ship's cargo from its snapshot,
    * capped at owed (bought and paid for, so already out of the copy's balance). So this trip's purchase and every later
    * trip stay reserved, also while trip 1 travels and delivers, and goods already aboard do not count twice. A row whose
-   * ship is not in `fleet` (a scrapped ship's orphan) reserves nothing.
+   * ship is not in `fleet` (a scrapped ship's orphan, whose task the next live tick ends, meta#372) reserves nothing.
    * shortcut: the fuel and refuel spends of mining and scout tasks in flight are not reserved (accepted on meta#198: small,
    * judged per target, no stored per-task cost); upgrade if the floor is ever breached by them.
    */
