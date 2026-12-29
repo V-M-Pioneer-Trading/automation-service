@@ -375,6 +375,7 @@ describe("introspection wiring", () => {
       `${V1}/autopilot/ships/SHIP-1/autopilot`,
       `${V1}/autopilot/ships/SHIP-1/pin`,
       `${V1}/autopilot/ships/SHIP-1/unpin`,
+      `${V1}/autopilot/ships/SHIP-1/cycle`,
     ])(
       "refuses POST %s without a header, and to a session without fleet:control",
       async (path) => {

@@ -70,6 +70,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `autopilotLifecycle.ts` | `AutopilotLifecycle`: every arm/pause/abort and the boot restore, serialized and persisted; `AutopilotStateRepo` (owns `autopilot_state`); the pure restart rule `restoredAfterRestart` | autopilotState, eventLog, anomaly (repo), transaction |
 | `handControl.ts` | `handControlVerdict`: the one copy of the hand-control rule (meta#191). `GET .../autopilot/ships/:s/hand-control` answers it; fleet-service and agent-service refuse an operator's hand action by that answer instead of restating the rule. Pure | autopilotState (types only) |
 | `confirmedCycles.ts` | Confirmed cycles (meta#484): the in-memory register of running ones, every write of the row's three columns, `cycle_confirmed`, `cycle_ended`, the evaluation's stamp. See "Confirmed cycles" | eventLog, clock |
+| `press.ts` | The press (meta#484): `createPress`, the route's only logic. Judges by `evaluateShips`, writes task and confirmation in one bounded transaction on the lifecycle queue, sends nothing | evaluation, confirmedCycles, autopilotLifecycle, repos, the `start*Task`s |
 | `manualTaskDrop.ts` | `dropManualTask`: drops the task of a manual ship on the caller's transaction and releases its contract (`ContractRepo.release`: `accepted`, owing `unitsDelivered` fewer). Used by the take route (after `settled()`, meta#289), by the tick as a backstop and by the back route (meta#191) | shipTaskRepo, contractRepo, eventLog |
 | `shutdown.ts` | `shutdownGracefully` (the four steps, in order, under a deadline) and `installShutdownHandlers` (SIGTERM/SIGINT → exit code) | nothing |
 | `auth.ts` | `SCOPE_FLEET_CONTROL`, `SCOPE_EVENTS_WRITE`, `SCOPE_PLANNER_ADVISE`: the three scopes this service declares, one literal per route (decisions 20, 22). No verification: auth-service does that (decision 21) | nothing |
@@ -397,7 +398,7 @@ for callers who look there first.
   once per request and `getSystemWaypoints` once per system that list shows as `charted: true` (served from its
   cache; an uncharted system would make it walk SpaceTraders, so a ship there answers `system-not-charted` and costs
   no read), one `getStoredMarket` per marketplace of such a system (meta#394, the stored row, no game call), plus
-  Postgres reads, plus one `getContracts` (the copy) only while a contract is accepted (meta#484): `proposal`,
+  Postgres reads, plus one `getContracts` (the copy) only while a contract is accepted or an asked ship has an interrupted contract task (meta#484): `proposal`,
   `options` and `offOptions` leave out one `goneContract` does not call `live`; a failed read filters nothing, and
   `assignTarget` does not filter (meta#473). It never calls `getMarket`, `getShip`, `reconcileCopy`,
   `getCopyStatus` or any action, and writes no task, pin or event; `evaluation.test.ts` pins the exact calls over the
@@ -406,7 +407,7 @@ for callers who look there first.
   calls an operator does, and `evaluation.test.ts` pins that. `Planner.evaluateShip` is the same scoring step
   `assignTarget` decides by (`scoreKinds`; `contractScoreOf` and `scoutCandidate` are shared with the current-target
   score), so the two cannot drift. **`proposal` (meta#484)** is `chooseTarget`, the one function `assignTarget`
-  chooses between kinds by (pin, `cannotDo`, ties, hand-accept), and only an idle ship has one. **`offOptions`**
+  chooses between kinds by (pin, `cannotDo`, ties, hand-accept). A ship with a running cycle or a Live task has none; an interrupted one has its own task if it can go on, else that choice. **`offOptions`**
   scores a kind whose task weight is 0 again at weight 1, so every other viability rule applies unchanged. `creditsPerHour` is the planner's weighted score, rounded to 2 decimals;
   `differencePercent` to 1. The answer carries no credits, knobs, candidates or positions. `ships` is declared
   `unknown` and read by hand (at most `MAX_EVALUATED_SHIPS` = 100 distinct symbols, a fixed bound). An upstream
@@ -452,6 +453,13 @@ for callers who look there first.
   cleared only on `rejected`, `denied`, `malformed`, `credentials`. A running cycle with the mark delivers the goods if
   aboard, else sends nothing and counts a slow failure.
 - **Stamp** = `confirm_stamp`, plus `r` while running. The evaluation reads it first.
+- **The press** (`press.ts`) has no offer rules of its own beyond c6a: it compares with `evaluateShips`, so change the
+  evaluation and the press follows. It reads the contracts itself, because the evaluation swallows that failure. Its
+  write is one lifecycle-queue entry with `lock_timeout`/`statement_timeout` 2 s and the pool connection checked out
+  before it (an abort waits behind it); under the row lock it rechecks mode, stamp, manual, pin and that the row did
+  not move (`outdated`). Presses run one at a time, so two cannot both pass the reserve floor.
+- **Continuing** keeps identity and phase (`continuation`); **replacing** ends the old cycle `replaced` and lets the
+  contract go by `goneContract`.
 - In shadow, `releaseGoneShips` and the manual-task backstop touch confirmed rows only.
 - Hand-control and `pauseStateOf` take `runs`: a running cycle reads as live.
 
@@ -927,7 +935,7 @@ any `detail.actor` in the body.
   JSON 404 is `notFound()`, last before the error handler.
 - **tsoa routes are declared from a table.** Every route of the service is in `src/controllers/` and is registered through `declaring()` in `auth.ts`, which gives each the declaration its `routePolicy` entry
   names (`"ignore"` or one of the three scope constants). A tsoa route with no entry, an unknown tier or `"ignore"` on a
-  mutation refuses startup. `GET .../autopilot/ships`, `GET .../autopilot/ships/:shipSymbol`, its `/hand-control` read and the `POST .../ships/:shipSymbol/manual|autopilot|pin|unpin` routes are registered only with a fleet scheduler, as is `POST .../planner/replan`; `GET .../planner/evaluation`, `GET .../autopilot/contracts` and `POST .../autopilot/contracts/:c/accept` only with a fleet scheduler too (they need the game clients); `GET .../metrics/context` only with metrics, `GET .../anomalies/digest` only with anomaly detection (`omit` in `createApp`; the policy entry is still required).
+  mutation refuses startup. `GET .../autopilot/ships`, `GET .../autopilot/ships/:shipSymbol`, its `/hand-control` read and the `POST .../ships/:shipSymbol/manual|autopilot|pin|unpin|cycle` routes are registered only with a fleet scheduler, as is `POST .../planner/replan`; `GET .../planner/evaluation`, `GET .../autopilot/contracts` and `POST .../autopilot/contracts/:c/accept` only with a fleet scheduler too (they need the game clients); `GET .../metrics/context` only with metrics, `GET .../anomalies/digest` only with anomaly detection (`omit` in `createApp`; the policy entry is still required).
   Every controller route also states its requirement in `openapi.json` (`x-auth`: `public` or the scope), and a test
   holds the two sources equal. `npm run openapi` derives each operation's `security` (`[{clerk:[scope]}]`, none for a public read) from its `x-auth` and takes the `clerk` http-bearer scheme from `tsoa.json`; never use tsoa's `@Security`, which switches on a generated authentication hook (a second auth path, and a process crash without a module). Method names are the operationIds and must stay unique across controllers. Generated code (`src/generated/`, gitignored) is built by `npm run codegen`, which
   `lint`, `test`, `typecheck` and `build` run first. Controllers read body and query themselves (bodies are documented through `tsoa.json`'s spec merge; query parameters are declared `@Query() x?: unknown`): tsoa's typed binding
@@ -935,7 +943,7 @@ any `detail.actor` in the body.
 - **Messages are the package's** (`MESSAGES`): `401` `a bearer token is
   required` / `invalid or expired session`, `403` generic without the scope
   name, `503` `the authentication service could not process this request`.
-  Take and back (`POST .../ships/:s/manual|autopilot`, meta#191), pin and unpin (`.../pin|unpin`, meta#192) and the hand accept (`POST .../contracts/:c/accept`, meta#193) answer a `403` of their own to any kind but `operator`: this service's machine token holds `fleet:control` too. The other `403` of our own is `KnobClassForbiddenError`, which is a refusal
+  Take and back (`POST .../ships/:s/manual|autopilot`, meta#191), the press (`.../cycle`, meta#484), pin and unpin (`.../pin|unpin`, meta#192) and the hand accept (`POST .../contracts/:c/accept`, meta#193) answer a `403` of their own to any kind but `operator`: this service's machine token holds `fleet:control` too. The other `403` of our own is `KnobClassForbiddenError`, which is a refusal
   after a valid credential, not the contract's scope `403`.
 - **The pin is a release tarball URL** in `package.json`, integrity-hashed in
   the lockfile; it is 2.0.1, and never below 1.1.3: 1.1.2 was the first to read two `Authorization`

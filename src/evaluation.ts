@@ -1,20 +1,23 @@
 import type { Clock } from "./clock";
+import type { ConfirmedCycleState } from "./pauseState";
 import { goneContract } from "./contractDiscovery";
 import type { ContractRecord, ContractRepo } from "./contractRepo";
 import { logFailure } from "./failureDetail";
-import type { GameReads } from "./gameClients";
+import type { Contract, GameReads, ShipSnapshot } from "./gameClients";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import type { EvaluationCurrent, EvaluationOffOption, EvaluationOption, EvaluationProposal, Planner } from "./planner";
-import { contextOf } from "./planner";
+import { contextOf, type DecisionContext } from "./planner";
+import { breachesReserveFloor, floorCredits } from "./scoring";
 import { claimedMarkets } from "./scoutTask";
-import { unableOf } from "./shipCapability";
+import { cannotDo, unableOf } from "./shipCapability";
 import type { ShipTask, ShipTaskRepo, TaskKind } from "./shipTaskRepo";
 import type { UnableKind } from "./shipCapability";
 
 /**
  * Evaluate (meta#192): for the ships an operator names, what each kind of work
  * is worth to each ship now, and what the ship is doing, in the planner's own
- * currency. A read: it changes nothing, writes nothing and logs nothing.
+ * currency. A read: it changes nothing and writes nothing; only a failed contracts read is logged. The press
+ * (press.ts, meta#484) judges by the same answer.
  *
  * **It makes no game call.** Every read it makes is answered from a store: the
  * ships from agent-service's copy (`getShips`), the systems from
@@ -23,7 +26,7 @@ import type { UnableKind } from "./shipCapability";
  * from its cache (an uncharted one would make it walk SpaceTraders). Each
  * marketplace of such a system is asked for its stored market row, without a
  * token, so it cannot reach the game (meta#394). While a contract is accepted,
- * one read of the copy's contracts (meta#484). Nothing else is ever called:
+ * or an asked ship has an interrupted contract task, one read of the copy's contracts (meta#484). Nothing else is ever called:
  * no signed-in market read, no ship read, no action.
  * A ship in a system that is not charted answers "system-not-charted", with no
  * options, rather than costing a walk. The call counts are pinned in the test.
@@ -47,7 +50,7 @@ export interface ShipEvaluation {
   offOptions?: EvaluationOffOption[];
   /** Opaque; changes whenever a confirmed cycle of the ship is started, continued, interrupted or ended (meta#484). Always sent. */
   stamp?: string;
-  /** What the planner would assign to the ship now (meta#484); null when nothing, and for a ship that has a task or was not evaluated. Always sent. */
+  /** What a press would start as the proposal (meta#484): the interrupted task where a press for it would be accepted, else what the planner would assign to an idle or interrupted ship; null when nothing, for a ship with a running cycle or a Live task, and for one not evaluated. Always sent. */
   proposal?: EvaluationProposal | null;
   /** The kinds the stored ship cannot do, with the reason; their options are left out. Empty for a ship that can do all and for an unknown ship; set for every ship in the copy, whatever the status. */
   unable: UnableKind[];
@@ -62,30 +65,66 @@ export interface EvaluationDeps {
   clock: Clock;
   /** Every ship's `stamp` (confirmedCycles.ts). */
   stamps: () => Promise<(shipSymbol: string) => string>;
+  /** Whether a row's task is running, interrupted or neither (`confirmedCycleOf`). */
+  cycleState: (task: ShipTask) => ConfirmedCycleState;
+  /** Whether a purchase was sent for this cycle identity (`bought_cycle`). */
+  purchaseSent: (shipSymbol: string, cycle: string | null) => Promise<boolean>;
 }
 
-/**
- * The accepted contracts that can still be delivered (meta#484): one the stored copy shows missing, fulfilled or past its
- * deadline is not offered. A failed read filters nothing, so the rest of the answer survives it.
- * The planner's own assignment does not filter (meta#473).
- */
-async function deliverable(clients: GameReads, accepted: ContractRecord[], now: Date): Promise<ContractRecord[]> {
-  if (accepted.length === 0) return accepted;
+/** What a caller that already read the copy hands in, so that a failed read is its own answer (the press: 502/503). */
+export interface CopyReads {
+  ships: ShipSnapshot[];
+  contracts: Contract[];
+}
+
+/** The stored contracts by id, or null when they cannot be read, so the rest of the answer survives it. */
+async function storedContracts(clients: GameReads): Promise<Map<string, Contract> | null> {
   try {
-    const stored = new Map((await clients.getContracts()).map((c) => [c.id, c]));
-    return accepted.filter((r) => goneContract(stored.get(r.contractId), now) === "live");
+    return new Map((await clients.getContracts()).map((c) => [c.id, c]));
   } catch (err) {
     logFailure("planner_evaluation_contracts_error", err);
-    return accepted;
+    return null;
   }
 }
 
+/** Contract phases before the purchase is confirmed: a continuation from here may still buy. */
+export const UNBOUGHT_PHASES: ReadonlySet<string> = new Set(["CONTRACT_TRAVEL_TO_MARKET", "CONTRACT_PURCHASE"]);
+
+/** Units of the contract good aboard. */
+export const heldOf = (ship: ShipSnapshot, good: string | null): number => ship.cargo.inventory.find((i) => i.symbol === good)?.units ?? 0;
+
+/**
+ * Whether a press for the interrupted task itself is accepted (meta#484, c6a and c6b): the target still stands, and a
+ * contract that has not bought yet has room for the good and passes the reserve floor, its own committed spend counted
+ * once. The pin and `cannotDo` are the caller's.
+ */
+async function continuable(
+  deps: EvaluationDeps,
+  ship: ShipSnapshot,
+  task: ShipTask,
+  contract: ContractRecord | null,
+  context: DecisionContext,
+  stored: Map<string, Contract> | null
+): Promise<boolean> {
+  if (task.taskKind !== "contract") return context.routeWaypoints.some((w) => w.symbol === task.asteroidWaypoint);
+  const game = task.contractId === null ? undefined : stored?.get(task.contractId);
+  if (contract?.status !== "assigned" || stored === null || goneContract(game, deps.clock.now()) !== "live") return false;
+  const delivery = game?.terms.deliver.at(0);
+  const owed = delivery === undefined ? 0 : delivery.unitsRequired - delivery.unitsFulfilled;
+  if (!UNBOUGHT_PHASES.has(task.phase) || owed <= 0 || heldOf(ship, task.tradeSymbol) > 0) return true;
+  if (await deps.purchaseSent(task.shipSymbol, task.cycleId)) return true; // it delivers or ends; nothing is bought
+  return (
+    ship.cargo.capacity > ship.cargo.units &&
+    !breachesReserveFloor({ currentCredits: floorCredits(context), estimatedCost: 0, reserveFloor: context.knobs["credit.reserveFloor"] })
+  );
+}
+
 /** `symbols` are distinct and already validated; the answer is in their order. */
-export async function evaluateShips(deps: EvaluationDeps, symbols: string[]): Promise<ShipEvaluation[]> {
+export async function evaluateShips(deps: EvaluationDeps, symbols: string[], reads?: CopyReads): Promise<ShipEvaluation[]> {
   const { clients, planner, tasks, contracts, marketIntel, clock } = deps;
   // First, so a cycle that changes during the reads below leaves an old stamp on the answer, never a new one on old data.
   const stampOf = await deps.stamps();
-  const [copy, systems, rows] = await Promise.all([clients.getShips(), clients.getKnownSystems(), tasks.listAll()]);
+  const [copy, systems, rows] = await Promise.all([reads?.ships ?? clients.getShips(), clients.getKnownSystems(), tasks.listAll()]);
   const ships = new Map(copy.map((s) => [s.symbol, s]));
   const taskOf = new Map<string, ShipTask>(rows.map((t) => [t.shipSymbol, t]));
   const charted = new Set(systems.filter((s) => s.charted).map((s) => s.symbol));
@@ -121,7 +160,18 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[]): Pr
   ]);
   const contexts = new Map(systemsNeeded.map((system, i) => [system, contextOf(system, walks[i], shared)]));
   const now = clock.now();
-  const offered = await deliverable(clients, accepted, now);
+  const interrupted = new Set(
+    known.flatMap((s) => {
+      const task = taskOf.get(s);
+      return task !== undefined && deps.cycleState(task) === "interrupted" ? [s] : [];
+    })
+  );
+  // One read, and only when something is judged by it.
+  const needed = accepted.length > 0 || [...interrupted].some((s) => taskOf.get(s)?.taskKind === "contract");
+  const stored = !needed ? null : reads !== undefined ? new Map(reads.contracts.map((c) => [c.id, c])) : await storedContracts(clients);
+  // One the copy shows missing, fulfilled or past its deadline is not offered; a failed read filters nothing.
+  // The planner's own assignment does not filter (meta#473).
+  const offered = stored === null ? accepted : accepted.filter((r) => goneContract(stored.get(r.contractId), now) === "live");
 
   const out: ShipEvaluation[] = [];
   for (const symbol of symbols) {
@@ -143,7 +193,15 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[]): Pr
     // The contract the task works, by id and whatever its status: a working contract is `assigned`, which `listAccepted` leaves out.
     const taskContract = task?.taskKind === "contract" && task.contractId !== null ? await contracts.get(task.contractId) : null;
     // `evaluateShip` drops the kinds `cannotDo` refuses itself, by the rule `assignTarget` masks them with (meta#198).
-    const { current, options, offOptions, proposal } = planner.evaluateShip({ ship, task, taskContract, context, accepted: offered, marketIntel: intel, claimedMarkets: claimedMarkets(rows, symbol, copy), now });
+    const { current, options, offOptions, proposal: planned } = planner.evaluateShip({ ship, task, taskContract, context, accepted: offered, marketIntel: intel, claimedMarkets: claimedMarkets(rows, symbol, copy), now, interrupted: interrupted.has(symbol) });
+    let proposal = planned;
+    if (task !== null && interrupted.has(symbol)) {
+      const target = task.taskKind === "contract" ? task.contractId : task.asteroidWaypoint;
+      const allowed = cannotDo(ship, task.taskKind) === null && (task.pinnedKind === null || task.pinnedKind === task.taskKind);
+      // Without the contracts there is no telling which of the two it would be.
+      if (task.taskKind === "contract" && stored === null) proposal = null;
+      else if (target !== null && allowed && (await continuable(deps, ship, task, taskContract, context, stored))) proposal = { kind: task.taskKind, target };
+    }
     out.push({ shipSymbol: symbol, status: "evaluated", pinnedKind: task?.pinnedKind ?? null, current, options, offOptions, stamp: stampOf(symbol), proposal, unable: unableOf(ship) });
   }
   return out;

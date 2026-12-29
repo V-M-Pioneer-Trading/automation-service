@@ -363,11 +363,11 @@ describe("planner evaluation (meta#192)", () => {
       expect((await first(a)).proposal).toBeNull();
     });
 
-    it("is null for a ship that already has a task", async () => {
+    it("is the task itself for a ship whose task nothing drives (interrupted)", async () => {
       const repo = new ShipTaskRepo(pool, clock);
       const row = await repo.getOrCreate("SHIP-1");
       await repo.save({ ...row, taskKind: "mining", phase: "SURVEY", asteroidWaypoint: "X1-BELT" });
-      expect((await first()).proposal).toBeNull();
+      expect((await first()).proposal).toEqual({ kind: "mining", target: "X1-BELT" });
     });
   });
 

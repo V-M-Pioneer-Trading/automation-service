@@ -230,6 +230,14 @@ export class AutopilotLifecycle {
     });
   }
 
+  /**
+   * Runs `fn` as one entry of the queue (meta#484, the press): wholly before or wholly after every arm, pause, abort
+   * and the restore. It holds them all up, so `fn` must be bounded.
+   */
+  exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    return this.serialize(fn);
+  }
+
   /** Refuses further changes and resolves once every accepted one is persisted. */
   async close(): Promise<void> {
     this.closed = true;

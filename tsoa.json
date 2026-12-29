@@ -64,6 +64,45 @@
             }
           }
         },
+        "/api/automation/v1/autopilot/ships/{shipSymbol}/cycle": {
+          "post": {
+            "requestBody": {
+              "required": true,
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "required": [
+                      "kind",
+                      "target",
+                      "proposal",
+                      "stamp"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "mining",
+                          "contract",
+                          "scout"
+                        ]
+                      },
+                      "target": {
+                        "type": "string"
+                      },
+                      "proposal": {
+                        "type": "boolean"
+                      },
+                      "stamp": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "/api/automation/v1/events": {
           "post": {
             "requestBody": {
