@@ -1,4 +1,6 @@
+import { contextOf, Planner, type SharedContext } from "../planner";
 import { fuelAwareRoute, planTrip, type RouteWaypoint } from "../routeCost";
+import { contractOf, DEST, MARKET } from "../testSupport/pauseHarness";
 
 /** meta#457: the one fuel judgement of planner and travel. */
 
@@ -30,5 +32,46 @@ describe("planTrip (meta#457)", () => {
     expect(fuelAwareRoute([at("A", 0), at("B", 100.4)], "A", "B", 100)).toMatchObject({ distance: 100.4, fuelLeft: 0 });
     expect(fuelAwareRoute([at("A", 0), at("B", 100.5)], "A", "B", 100)).toBeNull();
     expect(fuelAwareRoute([at("A", 0), at("B", 0)], "A", "B", 0, 100)).toBeNull();
+  });
+});
+
+describe("a contract's evaluation charges hops as the route does (meta#457)", () => {
+  const none = undefined as never;
+  const planner = new Planner(none, none, none, none, none, none);
+  const shared = {
+    credits: 100_000,
+    committedCredits: 0,
+    knobs: {},
+    model: { speedUnitsPerHour: 100, transactOverheadHours: 0.1, fuelCreditsPerUnitDistance: 1, provenance: {} },
+  } as unknown as SharedContext;
+  const evaluate = (points: { symbol: string; x: number; y: number }[], from: string, sellsFuel: string[]) =>
+    planner.evaluateContract({
+      contract: contractOf("C-1"),
+      ship: {
+        symbol: "S",
+        nav: { systemSymbol: "X1", waypointSymbol: from, status: "DOCKED", route: { arrival: "" } },
+        cooldown: { expiration: null },
+        fuel: { current: 100, capacity: 100 },
+        cargo: { units: 0, capacity: 10, inventory: [] },
+      },
+      context: contextOf("X1", points.map((p) => ({ ...p, type: "PLANET", traits: [] })), new Set(sellsFuel), shared),
+      markets: [{ symbol: MARKET, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] }],
+    });
+
+  it("accepts legs of 52 and 48 on a tank of 100", () => {
+    const points = [
+      { symbol: "HOME", x: 0, y: 0 },
+      { symbol: MARKET, x: 27, y: -45 },
+      { symbol: DEST, x: -14, y: -21 },
+    ];
+    expect(evaluate(points, "HOME", ["HOME"]).procurementMarket).toBe(MARKET);
+  });
+
+  it("charges nothing for the way to a market the ship is already at", () => {
+    const points = [
+      { symbol: MARKET, x: 0, y: 0 },
+      { symbol: DEST, x: 100, y: 0 },
+    ];
+    expect(evaluate(points, MARKET, []).procurementMarket).toBe(MARKET);
   });
 });
