@@ -612,3 +612,59 @@ describe("planned refuel stops are flown (meta#457)", () => {
     });
   });
 });
+
+describe("only targets a ship can leave (meta#456)", () => {
+  const rig = new Rig();
+  beforeAll(() => rig.start());
+  afterAll(() => rig.stop());
+  beforeEach(() => rig.reset());
+  afterEach(() => rig.close());
+
+  const BELT = "X1-TEST-BELT";
+  const EXIT = "X1-TEST-EXIT";
+  const AWAY = "X1-TEST-AWAY";
+  const ticks = async (n: number) => {
+    for (let i = 0; i < n; i++) {
+      await rig.tick();
+      rig.clock.advance(STEP_MS);
+    }
+  };
+
+  it("does not send a ship to a field it cannot leave again", async () => {
+    const game = world(rig, [HOME_PLACE, { symbol: BELT, x: 90, type: "ASTEROID_FIELD" }]);
+    await rig.arm();
+    await ticks(12);
+    expect(game.moves.filter((m) => m.startsWith("navigate"))).toEqual([]);
+    expect(game.refused).toEqual([]);
+  });
+
+  it("does not send a ship to scout a market it cannot leave again", async () => {
+    const game = world(rig, [{ symbol: AWAY, x: 0 }, { symbol: FAR, x: 90, market: true }]);
+    rig.game.ship.nav.waypointSymbol = AWAY;
+    await rig.pool.query("UPDATE knob SET value = 5000 WHERE name = 'scout.creditsPerRefresh'");
+    await rig.arm();
+    await ticks(12);
+    expect(game.moves.filter((m) => m.startsWith("navigate"))).toEqual([]);
+    expect(game.refused).toEqual([]);
+  });
+
+  it("refuels at a refuel point before a flight that would leave it unable to go on", async () => {
+    const game = world(rig, [HOME_PLACE, { symbol: FAR, x: 50, market: true }, { symbol: EXIT, x: 70, fuel: true }], 60);
+    await rig.arm();
+    await rig.seed({ taskKind: "scout", phase: "SCOUT_TRAVEL", asteroidWaypoint: FAR });
+    await ticks(4);
+    expect(game.refused).toEqual([]);
+    expect(game.moves.slice(0, 4)).toEqual([`dock ${HOME}`, `refuel ${HOME}`, `orbit ${HOME}`, `navigate->${FAR} from ${HOME}`]);
+  });
+
+  it("sells the ore aboard instead of flying back to a field it cannot leave", async () => {
+    const game = world(rig, [HOME_PLACE, { symbol: AWAY, x: 30 }, { symbol: BELT, x: 60, type: "ASTEROID_FIELD" }], 35);
+    rig.game.ship.nav.waypointSymbol = AWAY;
+    rig.game.ship.cargo = { units: 3, capacity: 10, inventory: [{ symbol: "IRON_ORE", units: 3 }] };
+    await rig.arm();
+    await rig.seed({ taskKind: "mining", phase: "TRAVEL_TO_ASTEROID", asteroidWaypoint: BELT, tradeSymbol: "IRON_ORE" });
+    await ticks(6);
+    expect(game.refused).toEqual([]);
+    expect(game.moves.filter((m) => m.startsWith("navigate"))).toEqual([`navigate->${HOME} from ${AWAY}`]);
+  });
+});
