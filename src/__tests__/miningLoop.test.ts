@@ -259,7 +259,7 @@ describe("automation-service mining loop", () => {
         }
         respondJson(res, 200, { data: waypoints });
       } else if (req.url === "/waypoints/X1-TEST-MARKET/market") {
-        respondJson(res, 200, { symbol: "X1-TEST-MARKET", tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 50 }] });
+        respondJson(res, 200, { symbol: "X1-TEST-MARKET", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 50 }] });
       } else if (req.url === "/waypoints/X1-TEST-MARKET-2/market") {
         respondJson(res, 200, { symbol: "X1-TEST-MARKET-2", tradeGoods: [{ symbol: "COPPER_ORE", sellPrice: 40 }] });
       } else {

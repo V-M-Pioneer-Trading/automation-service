@@ -141,7 +141,7 @@ describe("scout ticks", () => {
   it("tops the tank up before reading the market", async () => {
     const refuel = jest.fn().mockResolvedValue({ data: { transaction: { units: 60, totalPrice: 120 } } });
 
-    const result = await tick(task({ phase: "SCOUT_REFRESH" }), ship("X1-MARKET", "DOCKED", 40), { refuel });
+    const result = await tick(task({ phase: "SCOUT_REFRESH" }), ship("X1-MARKET", "DOCKED", 40), { refuel, getStoredMarket: () => Promise.resolve({ symbol: "X1-MARKET", exchange: [{ symbol: "FUEL" }] }) });
 
     expect(result).toEqual({
       task: task({ phase: "SCOUT_REFRESH" }),

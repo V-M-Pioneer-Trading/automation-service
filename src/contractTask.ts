@@ -12,6 +12,7 @@ import {
   refuelIfNeeded,
   requireTarget,
   resolveWaitIfElapsed,
+  tankIsFull,
   travelTo,
   withPhase,
 } from "./taskFsm";
@@ -77,8 +78,7 @@ async function dispatchPurchase(ctx: TaskContext, contract: ContractRecord): Pro
   const { task, ship, clients} = ctx;
   const docking = await dockIfNeeded(ctx, "contract");
   if (docking !== null) return docking;
-  // The procurement market is the one guaranteed fuel stop on this loop; leave
-  // it full so the delivery leg can't strand the ship somewhere without fuel.
+  // Top up before the delivery leg, where the procurement market sells FUEL (meta#394).
   const refuel = await refuelIfNeeded(ctx, "contract");
   if (refuel !== null) return refuel;
 
@@ -94,6 +94,9 @@ async function dispatchPurchase(ctx: TaskContext, contract: ContractRecord): Pro
       detail: { shipSymbol: task.shipSymbol, reason: owed <= 0 ? "cargo already holds what's owed" : "cargo full" },
     };
   }
+  // Not full, so nothing was sold here: buy only what this ship can still fly to the delivery point (meta#394), or
+  // the goods are stuck aboard. The throw counts against the target, which releases the contract.
+  if (!tankIsFull(ship)) await requireDeliveryInRange(ctx, contract.destinationWaypoint);
   // The operator may have settled the contract by hand while the ship travelled (meta#353): one read of the stored
   // copy (no game call) before the only call that spends credits. An unreadable copy or a contract missing from it
   // says nothing, so the ship buys as before; only the read is guarded, so a bug in the rule stays loud.
@@ -113,6 +116,16 @@ async function dispatchPurchase(ctx: TaskContext, contract: ContractRecord): Pro
     event: "contract_purchase",
     detail: { shipSymbol: task.shipSymbol, tradeSymbol, units, totalPrice: res.data.transaction.totalPrice },
   };
+}
+
+/** Throws unless the fuel aboard covers the direct flight from here to `destination`. */
+async function requireDeliveryInRange({ ship, clients }: TaskContext, destination: string): Promise<void> {
+  const waypoints = await clients.getSystemWaypoints(ship.nav.systemSymbol);
+  const here = waypoints.find((w) => w.symbol === ship.nav.waypointSymbol);
+  const there = waypoints.find((w) => w.symbol === destination);
+  if (here === undefined || there === undefined || ship.fuel.current < Math.hypot(there.x - here.x, there.y - here.y)) {
+    throw new Error(`not enough fuel to deliver to ${destination}: ${String(ship.fuel.current)} aboard`);
+  }
 }
 
 async function dispatchDeliver(ctx: TaskContext, contract: ContractRecord): Promise<TickResult> {

@@ -11,7 +11,7 @@ import type { Express } from "express";
 import type { Pool } from "pg";
 import request from "supertest";
 import { createPool, migrate } from "../db";
-import type { Contract, GameClients, ShipSnapshot, SurveyData } from "../gameClients";
+import { UpstreamCallError, type Contract, type GameClients, type MarketData, type ShipSnapshot, type SurveyData } from "../gameClients";
 import type { PauseState } from "../pauseState";
 import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
 import { bearer, machineBearer } from "./authTokens";
@@ -32,7 +32,7 @@ export const T0 = new Date("2026-01-01T00:00:00Z");
 export const BASE = "/api/automation/v1/autopilot";
 
 /** Every GameClients method that reads and nothing else; the rest of a call log is a dispatch. */
-const READS = new Set(["getShip", "getShips", "getKnownSystems", "getContracts", "getMarket", "getSystemWaypoints", "getAgent", "getCopyStatus", "getCopyDifferences"]);
+const READS = new Set(["getShip", "getShips", "getKnownSystems", "getContracts", "getMarket", "getStoredMarket", "getSystemWaypoints", "getAgent", "getCopyStatus", "getCopyDifferences"]);
 
 export const contractOf = (id: string): Contract => ({
   id,
@@ -70,6 +70,8 @@ export class FakeGame {
     cargo: { units: 0, capacity: 10, inventory: [] },
   };
   offered: Contract[] = [];
+  /** navigation-service's stored row of a market (meta#394): null is no row (401), "failed" a read that fails. */
+  stored: MarketData | null | "failed" = { symbol: MARKET, exchange: [{ symbol: "FUEL" }] };
   /** What navigate answers as arrival, and what survey/extract answer as cooldown expiration. */
   arrival = new Date(T0.getTime() + 600_000);
   cooldownEnds = new Date(T0.getTime() + 60_000);
@@ -140,6 +142,11 @@ export class FakeGame {
         await this.record("getMarket");
         return { symbol: waypoint, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
       }),
+      getStoredMarket: async () => {
+        await this.record("getStoredMarket");
+        if (this.stored === "failed") throw new UpstreamCallError("stored market unread", "unavailable");
+        return this.stored;
+      },
       orbit: counted("orbit"),
       dock: counted("dock"),
       navigate: counted("navigate", () => ({ data: { nav: { status: "IN_TRANSIT", route: { arrival: this.arrival.toISOString() } } } })),

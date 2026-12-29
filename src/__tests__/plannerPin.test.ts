@@ -51,6 +51,7 @@ describe("planner with a pin (meta#192)", () => {
     knobs = new KnobRepo(pool);
     contracts = new ContractRepo(pool, clock);
     const clients: GameClients = fakeGameClients({
+      getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
       getSystemWaypoints: () =>
         Promise.resolve([waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]), waypoint("X1-BELT", "ASTEROID_FIELD", 20), waypoint("X1-MARKET", "PLANET", 10, ["MARKETPLACE"])]),
       getAgent: () => Promise.resolve({ credits: 1_000_000 }),

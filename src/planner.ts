@@ -10,6 +10,7 @@ import { breachesReserveFloor, contractBreachesReserveFloor, cycleHours, floorCr
 import type { MiningDecisionRecord, PlannerCandidate } from "./plannerDecision";
 import { decisionDetail } from "./plannerDecision";
 import { lookup } from "./lookup";
+import { isMarketplace, storedRefuelPoints } from "./refuelPoints";
 import { cannotDo } from "./shipCapability";
 import type { ShipTask, TaskKind } from "./shipTaskRepo";
 import { isIdle } from "./shipTaskRepo";
@@ -116,6 +117,8 @@ export interface DecisionContext {
   waypoints: WaypointSummary[];
   marketplaces: WaypointSummary[];
   routeWaypoints: RouteWaypoint[];
+  /** The waypoints that sell FUEL (meta#394, refuelPoints.ts). */
+  refuelPoints: ReadonlySet<string>;
   credits: number;
   /** Money already committed to assigned contracts that have not bought yet (meta#198); the floor is judged on `credits` minus this. */
   committedCredits: number;
@@ -125,12 +128,18 @@ export interface DecisionContext {
 
 /**
  * What one walk of the fleet reads once and every decision of that walk shares (meta#198): the balance, knobs and
- * calibration, and each system's waypoints, fetched on first use. The committed spend is not shared: a claim made
+ * calibration, and each system's waypoints and refuel points, fetched on first use. The committed spend is not shared: a claim made
  * earlier in the walk must count for the next decision, so `assignTarget` reads it per decision.
  */
 export interface PlannerWalk {
   shared: SharedContext;
-  waypoints: Map<string, Promise<WaypointSummary[]>>;
+  systems: Map<string, Promise<SystemMap>>;
+}
+
+/** What a decision reads about one system. */
+export interface SystemMap {
+  waypoints: WaypointSummary[];
+  refuelPoints: ReadonlySet<string>;
 }
 
 /** The part of a {@link DecisionContext} that is the same in every system. */
@@ -141,16 +150,20 @@ export interface SharedContext {
   model: CalibratedModel;
 }
 
-const isMarketplace = (w: WaypointSummary): boolean => w.traits.some((t) => t.symbol === "MARKETPLACE");
+const toRouteWaypoints = (waypoints: WaypointSummary[], refuelPoints: ReadonlySet<string>): RouteWaypoint[] =>
+  waypoints.map((w) => ({ symbol: w.symbol, x: w.x, y: w.y, hasFuelStation: refuelPoints.has(w.symbol) }));
 
-const toRouteWaypoints = (waypoints: WaypointSummary[]): RouteWaypoint[] =>
-  waypoints.map((w) => ({ symbol: w.symbol, x: w.x, y: w.y, hasFuelStation: isMarketplace(w) }));
-
-export const contextOf = (systemSymbol: string, waypoints: WaypointSummary[], shared: SharedContext): DecisionContext => ({
+export const contextOf = (
+  systemSymbol: string,
+  waypoints: WaypointSummary[],
+  refuelPoints: ReadonlySet<string>,
+  shared: SharedContext
+): DecisionContext => ({
   systemSymbol,
   waypoints,
   marketplaces: waypoints.filter(isMarketplace),
-  routeWaypoints: toRouteWaypoints(waypoints),
+  routeWaypoints: toRouteWaypoints(waypoints, refuelPoints),
+  refuelPoints,
   ...shared,
 });
 
@@ -168,6 +181,15 @@ interface MiningScoring {
   detail: MiningDecisionRecord;
 }
 
+/** The most fuel a ship could have left on reaching `market` without refuelling there; see `evaluateContract`. */
+function bestFuelAt(market: string, tank: number, ship: ShipSnapshot, context: DecisionContext): number {
+  const to = context.routeWaypoints.find((w) => w.symbol === market);
+  if (to === undefined) return 0;
+  if (to.hasFuelStation) return tank;
+  const starts = context.routeWaypoints.filter((w) => w.hasFuelStation || w.symbol === ship.nav.waypointSymbol);
+  return tank - Math.min(...starts.map((w) => Math.hypot(w.x - to.x, w.y - to.y)));
+}
+
 export class Planner {
   constructor(
     private clients: GameClients,
@@ -177,13 +199,19 @@ export class Planner {
     private marketIntel: MarketIntelRepo
   ) {}
 
+  /** One system's waypoints, then one stored market read per marketplace (meta#394). */
+  async loadSystem(systemSymbol: string): Promise<SystemMap> {
+    const waypoints = await this.clients.getSystemWaypoints(systemSymbol);
+    return { waypoints, refuelPoints: await storedRefuelPoints(this.clients, waypoints) };
+  }
+
   /**
-   * One fetch of everything a decision depends on: one waypoint lookup, one credit balance, one calibration, one read
+   * One fetch of everything a decision depends on: one waypoint lookup and its stored market rows, one credit balance, one calibration, one read
    * of the spend committed by the contract tasks of `fleet` (see `loadShared`).
    */
   async loadContext(systemSymbol: string, fleet: readonly ShipSnapshot[]): Promise<DecisionContext> {
-    const [waypoints, shared] = await Promise.all([this.clients.getSystemWaypoints(systemSymbol), this.loadShared(fleet)]);
-    return contextOf(systemSymbol, waypoints, shared);
+    const [system, shared] = await Promise.all([this.loadSystem(systemSymbol), this.loadShared(fleet)]);
+    return contextOf(systemSymbol, system.waypoints, system.refuelPoints, shared);
   }
 
   /**
@@ -203,20 +231,20 @@ export class Planner {
 
   /** Opens a walk (meta#198): one shared read for every decision of one fleet walk; see {@link PlannerWalk}. */
   async openWalk(fleet: readonly ShipSnapshot[]): Promise<PlannerWalk> {
-    return { shared: await this.loadShared(fleet), waypoints: new Map() };
+    return { shared: await this.loadShared(fleet), systems: new Map() };
   }
 
-  /** The decision context of one ship inside a walk: the walk's shared read and waypoints, this decision's committed spend. */
+  /** The decision context of one ship inside a walk: the walk's shared read and system, this decision's committed spend. */
   private async walkContext(walk: PlannerWalk, systemSymbol: string, fleet: readonly ShipSnapshot[]): Promise<DecisionContext> {
-    let waypoints = walk.waypoints.get(systemSymbol);
-    if (waypoints === undefined) {
-      waypoints = this.clients.getSystemWaypoints(systemSymbol);
-      walk.waypoints.set(systemSymbol, waypoints);
+    let system = walk.systems.get(systemSymbol);
+    if (system === undefined) {
+      system = this.loadSystem(systemSymbol);
+      walk.systems.set(systemSymbol, system);
       // A failed read is not kept: the next decision of the walk may try once more.
-      waypoints.catch(() => walk.waypoints.delete(systemSymbol));
+      system.catch(() => walk.systems.delete(systemSymbol));
     }
-    const [read, committedCredits] = await Promise.all([waypoints, this.contracts.committedSpend(fleet)]);
-    return contextOf(systemSymbol, read, { ...walk.shared, committedCredits });
+    const [read, committedCredits] = await Promise.all([system, this.contracts.committedSpend(fleet)]);
+    return contextOf(systemSymbol, read.waypoints, read.refuelPoints, { ...walk.shared, committedCredits });
   }
 
   /**
@@ -510,8 +538,9 @@ export class Planner {
    * contract evaluated on a cold fleet at the prior speed used to be compared against mining scores that had since
    * doubled.
    *
-   * Both legs fly on a full tank, as `evaluateContract` does: `fuelAwareRoute` flies the first leg on its initial
-   * fuel even at a fuel station, so a low-tank ship would otherwise lose every contract.
+   * A leg starts on a full tank only at a refuel point (meta#394): the first on the fuel aboard otherwise, the second
+   * on what the first leaves. `fuelAwareRoute` flies a first leg on its initial fuel even at a refuel point, so the
+   * full tank is passed in here.
    *
    * Fuel is priced by distance here, as the frozen baseline is, even for a fuel-free ship (meta#198): pricing only
    * this ship's legs by `fuelUsed` against a distance-priced baseline would credit it the discoverer's fuel. That
@@ -529,9 +558,19 @@ export class Planner {
     if (record.travelDistance > 0) {
       if (record.procurementMarket === null) return null;
       const tank = ship.fuel.capacity;
-      const toMarket = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, record.procurementMarket, tank, tank);
+      const { refuelPoints } = context;
+      const startFuel = refuelPoints.has(ship.nav.waypointSymbol) ? tank : ship.fuel.current;
+      const toMarket = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, record.procurementMarket, startFuel, tank);
       const toDestination =
-        toMarket === null ? null : fuelAwareRoute(routeWaypoints, record.procurementMarket, record.destinationWaypoint, tank, tank);
+        toMarket === null
+          ? null
+          : fuelAwareRoute(
+              routeWaypoints,
+              record.procurementMarket,
+              record.destinationWaypoint,
+              refuelPoints.has(record.procurementMarket) ? tank : toMarket.fuelLeft,
+              tank
+            );
       if (toMarket === null || toDestination === null) return null;
       travelDistance = toMarket.distance + toDestination.distance;
       expectedProfit = record.expectedProfit - (travelDistance - record.travelDistance) * model.fuelCreditsPerUnitDistance;
@@ -647,12 +686,16 @@ export class Planner {
     }
     if (cheapest === null) return unviable(`no market in ${context.systemSymbol} sells ${deliverable.tradeSymbol}`);
 
-    // fuel.capacity, not fuel.current: a full tank is the right assumption for
-    // the baseline, and `contractScoreOf` flies every other ship the same way.
+    // fuel.capacity, not fuel.current: a decline is permanent, so the first leg is judged on a full tank wherever
+    // this ship stands. The second leg is judged on the most any ship could have left at the market (meta#394): a
+    // full tank at a refuel point, else a tank minus the way there from the nearest refuel point or from this ship.
+    // shortcut: no search for a better last stop before a market without FUEL; upgrade if viable contracts are declined.
     const tank = ship.fuel.capacity;
     const toMarket = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, cheapest.waypoint, tank, tank);
     const toDestination =
-      toMarket === null ? null : fuelAwareRoute(routeWaypoints, cheapest.waypoint, deliverable.destinationSymbol, tank, tank);
+      toMarket === null
+        ? null
+        : fuelAwareRoute(routeWaypoints, cheapest.waypoint, deliverable.destinationSymbol, bestFuelAt(cheapest.waypoint, tank, ship, context), tank);
     if (toMarket === null || toDestination === null) return unviable("unreachable route", { procurementMarket: cheapest.waypoint });
 
     const unitsRequired = deliverable.unitsRequired - deliverable.unitsFulfilled;

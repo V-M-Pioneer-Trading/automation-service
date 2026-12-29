@@ -17,8 +17,10 @@ import type { UnableKind } from "./shipCapability";
  * ships from agent-service's copy (`getShips`), the systems from
  * navigation-service's list (`getKnownSystems`), and a system's waypoints only
  * for a system that list shows as charted, which navigation-service serves
- * from its cache (an uncharted one would make it walk SpaceTraders). Nothing
- * else is ever called: no market read, no contract read, no ship read, no action.
+ * from its cache (an uncharted one would make it walk SpaceTraders). Each
+ * marketplace of such a system is asked for its stored market row, without a
+ * token, so it cannot reach the game (meta#394). Nothing else is ever called:
+ * no signed-in market read, no contract read, no ship read, no action.
  * A ship in a system that is not charted answers "system-not-charted", with no
  * options, rather than costing a walk. The call counts are pinned in the test.
  */
@@ -82,9 +84,9 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[]): Pr
     planner.loadShared(copy),
     contracts.listAccepted(),
     marketIntel.getAll(),
-    ...systemsNeeded.map((system) => clients.getSystemWaypoints(system)),
+    ...systemsNeeded.map((system) => planner.loadSystem(system)),
   ]);
-  const contexts = new Map(systemsNeeded.map((system, i) => [system, contextOf(system, walks[i], shared)]));
+  const contexts = new Map(systemsNeeded.map((system, i) => [system, contextOf(system, walks[i].waypoints, walks[i].refuelPoints, shared)]));
   const now = clock.now();
 
   const out: ShipEvaluation[] = [];

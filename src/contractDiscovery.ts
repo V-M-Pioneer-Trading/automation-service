@@ -1,7 +1,8 @@
 import type { ContractRecord, ContractRepo, ContractStatus } from "./contractRepo";
 import type { EventLog } from "./eventLog";
 import type { Contract, GameClients, ShipSnapshot } from "./gameClients";
-import type { ContractEvaluation, Planner } from "./planner";
+import { contextOf, type ContractEvaluation, type Planner } from "./planner";
+import { isMarketplace, sellsFuel } from "./refuelPoints";
 
 /**
  * Discovers contracts not yet seen, evaluates each deterministically
@@ -50,8 +51,14 @@ export async function discoverAndEvaluateContracts(deps: {
 
   // One context and one read of every market serve every evaluation below.
   // No fleet: `evaluateContract` judges no reserve floor, so nothing committed needs reading (meta#198).
-  const context = await planner.loadContext(ship.nav.systemSymbol, []);
-  const markets = await Promise.all(context.marketplaces.map((w) => clients.getMarket(w.symbol)));
+  const system = ship.nav.systemSymbol;
+  const [waypoints, shared] = await Promise.all([clients.getSystemWaypoints(system), planner.loadShared([])]);
+  const marketplaces = waypoints.filter(isMarketplace);
+  const markets = await Promise.all(marketplaces.map((w) => clients.getMarket(w.symbol)));
+  // The refuel points come from these reads, not the stored rows: on a cold store this pass is what fills it, and a
+  // decline is permanent (meta#394).
+  const refuelPoints = new Set(marketplaces.filter((_, i) => sellsFuel(markets[i])).map((w) => w.symbol));
+  const context = contextOf(system, waypoints, refuelPoints, shared);
   const evaluate = (contract: Contract) => planner.evaluateContract({ contract, ship, context, markets });
 
   for (const contract of orphanedAccepted) {

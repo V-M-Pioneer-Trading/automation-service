@@ -942,4 +942,4 @@ describe("automation-service contract loop (meta#11)", () => {
 });
 
 /** What one idle tick with nothing new to discover requests, pinned on main before meta#279: the refresh adds none. */
-const EXPECTED_IDLE_TICK_REQUESTS = ["agent GET /copy/agent", "agent GET /copy/contracts", "agent GET /copy/ships", "nav GET /systems", "nav GET /systems/X1-TEST/waypoints"]; // meta#198: the store-only known-systems read
+const EXPECTED_IDLE_TICK_REQUESTS = ["agent GET /copy/agent", "agent GET /copy/contracts", "agent GET /copy/ships", "nav GET /systems", "nav GET /systems/X1-TEST/waypoints", "nav GET /waypoints/X1-TEST-MARKET/market"]; // meta#198: the store-only known-systems read; meta#394: one stored market row per marketplace, no token

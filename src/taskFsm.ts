@@ -1,6 +1,7 @@
 import type { Clock } from "./clock";
 import type { HandWork } from "./contractHandWork";
 import type { GameClients, NavRoute, ShipSnapshot } from "./gameClients";
+import { sellsFuel } from "./refuelPoints";
 import type { ShipTask, TaskPhase } from "./shipTaskRepo";
 
 /**
@@ -185,20 +186,34 @@ export async function dockIfNeeded(ctx: TaskContext, prefix: EventPrefix): Promi
   return { task, event: `${prefix}_dock`, detail: { shipSymbol: task.shipSymbol } };
 }
 
+/** A probe's tank is 0 of 0, full by this test, so it is never refuelled (meta#198). */
+export const tankIsFull = ({ fuel }: ShipSnapshot): boolean => fuel.current >= fuel.capacity;
+
 /**
  * Tops the tank up as this tick's action, or returns null when it's already
- * full. Every task passes through a marketplace — the sell leg, the
- * procurement market, the scouted market — and refuelling at each one is what
- * keeps a ship from being handed back to the planner too dry to reach anything.
+ * full or the market here does not sell FUEL (meta#394). The sell leg and the
+ * procurement market are where a ship tops up, so it is not handed back to the
+ * planner too dry to reach anything.
+ *
+ * A failed stored read throws, so the ship stays on its step and asks again:
+ * going on would fly off dry from a market that may well sell FUEL.
+ */
+export async function refuelIfNeeded(ctx: TaskContext, prefix: EventPrefix): Promise<TickResult | null> {
+  const { ship, clients } = ctx;
+  if (tankIsFull(ship)) return null;
+  if (!sellsFuel(await clients.getStoredMarket(ship.nav.waypointSymbol))) return null;
+  return refuelShip(ctx, prefix);
+}
+
+/**
+ * The refuel itself, for a caller that already knows FUEL is sold here.
  *
  * The purchase itself is the fuel-cost observation: the units bought are the
  * distance they cover (in cruise flight), so credits per unit is measured
  * directly rather than inferred from how far the ship happened to fly.
  */
-export async function refuelIfNeeded(ctx: TaskContext, prefix: EventPrefix): Promise<TickResult | null> {
-  const { task, ship, clients} = ctx;
-  // Also the fuel-free ship's rule (meta#198): a probe's tank is 0 of 0, full by this test, so it is never refuelled.
-  if (ship.fuel.current >= ship.fuel.capacity) return null;
+export async function refuelShip(ctx: TaskContext, prefix: EventPrefix): Promise<TickResult> {
+  const { task, clients } = ctx;
   const res = await clients.refuel(task.shipSymbol);
   const transaction = res?.data?.transaction;
   const units = transaction?.units;
