@@ -59,3 +59,6 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-29 CLAUDE.md:159: was (no entry) → now the sell model seam and the stalled result, see src/scheduler.ts; why: meta#393
 - 2026-12-29 CLAUDE.md:565: was "meta#393 will" read flights, `distance > 0` → now what `fuelPerDistance` does, see src/observations.ts; why: meta#393
 - 2026-12-29 CHANGELOG.md:11: was (no entry) → now the meta#393 entry; why: CLAUDE.md Conventions ask for an entry
+- 2026-12-29 README.md:372: was (no line) → now the 10 minute wait of a stalled ship, see src/scheduler.ts `STALLED_REPICK_WAIT_MS`; why: meta#393
+- 2026-12-29 README.md:1052: was "the reserve-floor safety margin, not scoring order" → now every use of the fuel price prior, see src/scoring.ts `rankSellMarkets`; why: meta#393
+- 2026-12-29 CLAUDE.md:167: was (no line) → now the wait and `stallKey`, see src/scheduler.ts; why: meta#393

@@ -114,6 +114,16 @@ const FLEET_STREAK = "";
 // The replan source's one run, in the same map as the tick source's runs; no ship symbol contains a space.
 const REPLAN_STREAK = " replan";
 
+/**
+ * How long a stalled ship waits before it picks again (meta#393), fixed. A pick reads every market of the system, so one
+ * per 10 minutes, the usual `ship_idle` threshold, keeps a waiting ship cheap and still reported.
+ */
+export const STALLED_REPICK_WAIT_MS = 10 * 60_000;
+
+/** What a sell-market pick depends on: a change to any of it ends a stalled ship's wait at once. */
+const stallKey = (task: ShipTask, ship: ShipSnapshot): string =>
+  JSON.stringify([task.updatedAt, ship.nav.waypointSymbol, ship.nav.flightMode, ship.fuel.current, ship.cargo.inventory]);
+
 /** `reportedNoTarget`'s spell key for an unpinned ship (meta#198 W7). */
 const NO_PIN = "none";
 
@@ -222,8 +232,9 @@ export class FleetScheduler {
   // not two events every tick; an assignment or a changed pin ends the spell. In memory on purpose, like the denied
   // streaks: a restart reports once more.
   private readonly reportedNoTarget = new Map<string, string>();
-  // Ships whose step is stalled (meta#393: no sell market), reported once per spell. In memory, like the above.
-  private readonly reportedStalled = new Set<string>();
+  // Ships whose step is stalled (meta#393: no sell market): what the last pick saw and when. An entry is also the spell:
+  // its event is logged only when there is none. In memory, like the above.
+  private readonly stalls = new Map<string, { key: string; triedAt: number }>();
   // Ships already reported as sitting in an uncharted system, ship -> that system (meta#198): one event per spell.
   private readonly reportedUncharted = new Map<string, string>();
   /**
@@ -596,6 +607,13 @@ export class FleetScheduler {
     // happens and the result is discarded below. The FSM's own awaits before its game call (a market read before a
     // sale) remain "the step in flight".
     if (this.deps.state.getStatus() === "paused" && !hasPendingWait(task)) return;
+    const stall = this.stalls.get(shipSymbol);
+    if (stall !== undefined) {
+      const now = this.deps.clock.now().getTime();
+      const key = stallKey(task, ship);
+      if (stall.key === key && now - stall.triedAt < STALLED_REPICK_WAIT_MS) return;
+      this.stalls.set(shipSymbol, { key, triedAt: now }); // before the step, so a pick that throws waits too
+    }
     let result: TickResult | null;
     try {
       result = await this.advance(task, ship);
@@ -604,6 +622,7 @@ export class FleetScheduler {
       // A refusal the stored copy explains (meta#304) is applied, not counted.
       if (await this.reconcileHandWork(task)) return;
       await this.handleTickFailure(task, err);
+      await this.rekeyStall(ship);
       return;
     }
     if (result === null) return; // still waiting
@@ -635,11 +654,11 @@ export class FleetScheduler {
 
     // Nothing was done and nothing is saved: the row stays as old as it is, and no failure count is reset (meta#393).
     if (result.stalled === true) {
-      if (!this.reportedStalled.has(shipSymbol)) await events.append(result.event, result.detail);
-      this.reportedStalled.add(shipSymbol);
+      if (!this.stalls.has(shipSymbol)) await events.append(result.event, result.detail);
+      this.stalls.set(shipSymbol, { key: stallKey(task, ship), triedAt: this.deps.clock.now().getTime() });
       return;
     }
-    this.reportedStalled.delete(shipSymbol);
+    this.stalls.delete(shipSymbol);
 
     if (result.event === "contract_fulfilled" && task.contractId !== null) {
       await this.deps.contracts.setStatus(task.contractId, "fulfilled");
@@ -652,6 +671,14 @@ export class FleetScheduler {
     await this.recordObservations(result.observations, shipSymbol);
     if (!isIdle(task) && isIdle(result.task)) await this.recordDwell(task);
     await events.append(result.event, result.detail);
+  }
+
+  /** A failed re-pick writes its failure count to the row; that write is ours and must not end the wait. */
+  private async rekeyStall(ship: ShipSnapshot): Promise<void> {
+    const stall = this.stalls.get(ship.symbol);
+    if (stall === undefined) return;
+    const row = await this.deps.tasks.get(ship.symbol);
+    if (row !== null) this.stalls.set(ship.symbol, { ...stall, key: stallKey(row, ship) });
   }
 
   /**

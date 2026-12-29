@@ -164,7 +164,9 @@ for callers who look there first.
 - **A `stalled` result is not saved** (meta#393: no sell market in range). The
   row keeps its age so `ship_idle` fires, the failure counts stay, and the event
   is logged once per spell, from memory like `reportedNoTarget`; the ship's next
-  other result ends the spell.
+  other result ends the spell. The entry (`stalls`) also holds the step back for
+  `STALLED_REPICK_WAIT_MS` (10 min) unless its `stallKey` changed, because a
+  pick reads every market. A failed re-pick re-keys on the row it just wrote.
 - **Persist order: task → observations → event.** Readers of an event can
   trust the state it describes is already visible. Observation writes are
   best-effort (caught, logged as `observation_write_error`); the task save is

@@ -4,6 +4,7 @@ import { EventLog } from "../eventLog";
 import { KnobRepo, type KnobValues } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
 import { MetricsRepo } from "../metrics";
+import { STALLED_REPICK_WAIT_MS } from "../scheduler";
 import type { ShipTask } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
 import { BELT, MARKET, Rig, SHIP, T0 } from "../testSupport/pauseHarness";
@@ -136,5 +137,77 @@ describe("the sell market tick (meta#393)", () => {
     await rig.seed({ phase: "TRAVEL_TO_MARKET", marketWaypoint: null });
     await rig.tick(2);
     expect(await rig.events("mining_no_market_found")).toHaveLength(2);
+  });
+
+  /** Meta#393 fix 1: a stalled ship picks again only after a wait, so it does not read every market every tick. */
+  describe("a stalled ship", () => {
+    const reads = () => rig.game.calls.filter((c) => c.startsWith("getMarket")).length;
+    const step = async (ticks = 1) => {
+      for (let i = 0; i < ticks; i++) {
+        await rig.tick();
+        rig.clock.advance(5000);
+      }
+    };
+    const many = Array.from({ length: 25 }, (_, i) => ({ symbol: `X1-TEST-M${String(i)}`, x: 30 + i, price: 500 }));
+
+    it.each([
+      ["every buyer is out of range", "IRON_ORE"],
+      ["nothing buys the good", "COPPER_ORE"],
+    ])("reads 25 markets once per wait while %s", async (_name, sold) => {
+      world(many, { current: 29, capacity: 100 });
+      const priced = rig.game.clients.getMarket;
+      rig.game.clients.getMarket = async (waypoint) => {
+        const market = await priced(waypoint);
+        return { ...market, tradeGoods: [{ symbol: sold, sellPrice: 500, purchasePrice: 500 }] };
+      };
+      await selecting();
+      await step(STALLED_REPICK_WAIT_MS / 5000);
+      expect(reads()).toBe(25);
+      expect(rig.game.count("navigate")).toBe(0);
+      await step();
+      expect(reads()).toBe(50);
+      expect(await rig.events("mining_no_market_found")).toHaveLength(1);
+    });
+
+    const stalled = async () => {
+      world([{ symbol: FAR, x: 30, price: 500 }], { current: 29, capacity: 100 });
+      await selecting();
+      await step(2);
+      expect(reads()).toBe(1);
+    };
+
+    it.each<[string, () => unknown]>([
+      ["the fuel aboard changed", () => (rig.game.ship.fuel.current = 28)],
+      ["the ship is elsewhere", () => (rig.game.ship.nav.waypointSymbol = FAR)],
+      ["the cargo changed", () => (rig.game.ship.cargo = { units: 2, capacity: 2, inventory: [{ symbol: "IRON_ORE", units: 2 }] })],
+      ["the flight mode changed", () => (rig.game.ship.nav.flightMode = "DRIFT")],
+      ["the task row was written again", () => rig.seed({})],
+    ])("picks again on the next tick when %s", async (_name, change) => {
+      await stalled();
+      await change();
+      await step(2);
+      expect(reads()).toBe(2);
+    });
+
+    it("flies as soon as it has the fuel", async () => {
+      await stalled();
+      rig.game.ship.fuel.current = 30;
+      await step();
+      expect(await selected()).toMatchObject({ market: FAR });
+    });
+
+    it("does not repeat a market read that failed on a re-pick before the wait has passed", async () => {
+      await stalled();
+      let attempts = 0;
+      rig.game.clients.getMarket = () => {
+        attempts++;
+        return Promise.reject(new Error("navigation-service down"));
+      };
+      rig.game.ship.fuel.current = 28;
+      await step(STALLED_REPICK_WAIT_MS / 5000);
+      expect(attempts).toBe(1);
+      await step();
+      expect(attempts).toBe(2);
+    });
   });
 });

@@ -13,7 +13,7 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 The sell leg took the best price in the system, however far.
 
 - It now ranks buyers by (earned this cycle + sale − fuel) over (cycle hours + leg), on one direct flight with the fuel aboard. Reads `flight_observation`; no new game call, knob, route or schema.
-- `mining_market_selected` carries the numbers. `mining_no_market_found` adds `outOfRange`, is logged once per spell and leaves the task unsaved, so `ship_idle` fires.
+- `mining_market_selected` carries the numbers. `mining_no_market_found` adds `outOfRange`, is logged once per spell and leaves the task unsaved, so `ship_idle` fires. A waiting ship picks again after 10 minutes, or at once when its fuel, position, cargo, flight mode or task row changes.
 - A ship can now wait with cargo where it could not before: every buyer out of range, or its waypoint missing from the system's list (a counted failure).
 
 ## Scout and contract dock time is measured (meta#132)

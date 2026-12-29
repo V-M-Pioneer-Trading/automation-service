@@ -103,8 +103,8 @@ export const KNOB_DEFINITIONS = [
     min: 0,
     max: 1000,
     description:
-      "Assumed credits of fuel burned per unit of distance, used for reserve-floor safety checks. " +
-      "Replaced by the measured average of real refuel purchases once available.",
+      "Assumed credits of fuel burned per unit of distance, used for reserve-floor safety checks, contract profit " +
+      "estimates and the sell-market choice. Replaced by the measured average of real refuel purchases once available.",
   },
   {
     name: "observation.halfLifeHours",

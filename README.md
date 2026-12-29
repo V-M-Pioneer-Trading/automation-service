@@ -369,6 +369,9 @@ selling, the buyer after which the cycle has earned the most per hour (meta#393)
 - With no buyer in range the ship waits where it is, logs
   `mining_no_market_found` once (`outOfRange` says how many were too far) and
   `ship_idle` fires after its usual threshold.
+- A waiting ship picks again after 10 minutes (fixed), so it does not read every
+  market every tick. A change of its fuel, position, cargo, flight mode or task
+  row ends the wait at once.
 
 `mining_market_selected` carries the numbers the market won with. A survey can yield several goods before cargo fills, so
 `SELL` sells whatever the current market buys and then re-shops for a market
@@ -1046,8 +1049,9 @@ Everything the implementation deliberately doesn't do yet, in one place.
   see `GET /autopilot/contracts`, where an offer can still be accepted by hand.
 - **Fuel cost is measured only from refuels that report their transaction**
   (units and price). A response without one still refuels the ship and teaches
-  nothing; `fuel.creditsPerUnitDistancePrior` stands until one does. It affects
-  the reserve-floor safety margin, not scoring order.
+  nothing; `fuel.creditsPerUnitDistancePrior` stands until one does. Until then
+  it is what reserve-floor checks, contract profit estimates and the sell-market
+  choice use.
 - **Fuel units are taken to equal distance**, which holds in cruise flight, the
   mode every navigate here uses. A fleet flown in burn or drift would measure
   fuel cost per unit of distance wrongly by a constant factor.
