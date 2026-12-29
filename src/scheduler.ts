@@ -246,6 +246,11 @@ export class FleetScheduler {
   get lastFleet(): ReadonlySet<string> | null {
     return this.fleetRead;
   }
+  // When a tick last ran to its end holding the dispatch lock: what the heartbeat route judges (meta#48).
+  private tickCompletedAt: Date | null = null;
+  get lastTickCompletedAt(): Date | null {
+    return this.tickCompletedAt;
+  }
   // The unit of work in flight (one ship's step, a replan), which `settled()` waits for (meta#198 W3).
   private inFlight: Promise<unknown> | null = null;
 
@@ -300,6 +305,7 @@ export class FleetScheduler {
     }
     this.failedThisTick.clear();
     await this.tick();
+    if (this.dispatchLock.held) this.tickCompletedAt = this.deps.clock.now();
     // Reached only when the tick completed (a fleet read or replan failure
     // throws past here). Shadow counts: its failures are real ones.
     if (!this.failedThisTick.has(FLEET_STREAK) && state.getStatus() === "armed") this.streaks.delete(FLEET_STREAK);

@@ -8,6 +8,13 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## A dead-man switch watches the autopilot from outside (meta#48)
+
+Anomaly detection lives inside this service, so a dead service or host paged nobody.
+
+- New public route `GET /api/automation/heartbeat`: 503 while armed with no scheduler tick completed in 5 minutes. No new knob, env var, schema or game call; `/health` is unchanged.
+- The timer, metric and alarm that use it live in the infrastructure repo.
+
 ## The sell market is picked by what the cycle then earns per hour (meta#393)
 
 The sell leg took the best price in the system, however far.

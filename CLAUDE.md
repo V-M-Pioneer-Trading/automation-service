@@ -471,6 +471,12 @@ for callers who look there first.
   -f` is SIGKILL. The deadline does not outlast a tick (15 s is per upstream
   call), so do not move anything that must survive shutdown after step 1.
 
+- **The heartbeat (meta#48)** is `GET /api/automation/heartbeat`: 503 only while armed with no completed tick in
+  `HEARTBEAT_STALE_MS` (5 min, a constant). The scheduler stamps `lastTickCompletedAt` in `runTick`, after `tick()`
+  returned and only while the dispatch lock is held, so a throwing tick and a standby never look healthy. No grace
+  after a restart: the alarm outside absorbs it, and a crash loop must not look healthy. A host timer reads it on the
+  container network (CloudFront does not forward the path), so keep the path and its 200/503.
+
 ## Scheduler tick order
 
 `tick()` in `scheduler.ts`, in order: status not armed/paused → return; dispatch lock (`dispatch:fleet`); `getShips()`

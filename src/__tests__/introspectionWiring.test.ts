@@ -46,6 +46,7 @@ interface ErrorBody {
 const PUBLIC_READS = [
   "/health",
   "/api/automation/health",
+  "/api/automation/heartbeat",
   `${V1}/autopilot/status`,
   `${V1}/autopilot/events`,
   `${V1}/planner/knobs`,
