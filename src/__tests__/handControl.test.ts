@@ -21,4 +21,16 @@ describe("handControlVerdict", () => {
       }
     }
   }
+
+  // meta#484: a running confirmed cycle locks as Live does, in whatever mode, also while paused.
+  for (const status of statuses) {
+    for (const manual of [false, true]) {
+      const locked = !manual && (status === "armed" || status === "paused");
+      it(`${status}, shadow with a running cycle, manual ${String(manual)} → ${locked ? "refused" : "allowed"}`, () => {
+        const verdict = handControlVerdict("SHIP-1", status, "shadow", manual, true);
+        expect(verdict.allowed).toBe(!locked);
+        expect(verdict.reason).toBe(locked ? `On autopilot (${status}, shadow). Take manual control of SHIP-1 first.` : null);
+      });
+    }
+  }
 });

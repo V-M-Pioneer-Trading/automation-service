@@ -26,15 +26,26 @@ export function pauseStateOf(
   task: ShipTask,
   status: AutopilotStatus,
   mode: AutopilotMode | null,
-  fleet: ReadonlySet<string> | null = null
+  fleet: ReadonlySet<string> | null = null,
+  runs = false
 ): PauseState | null {
   if (status !== "paused") return null;
   // The autopilot does not drive a manual ship; the read already carries `manual`.
   if (task.manual) return null;
   // Nor a ship the last fleet read did not list: a leftover row no tick advances.
   if (fleet !== null && !fleet.has(task.shipSymbol)) return null;
-  // Shadow never advances a row: paused-live comes back paused-shadow after a restart and nothing will finish.
-  if (mode === "shadow") return "waiting";
+  // Shadow advances only a running confirmed cycle (meta#484): paused-live comes back paused-shadow after a restart
+  // and nothing will finish.
+  if (mode === "shadow" && !runs) return "waiting";
   if (isIdle(task)) return "waiting";
   return hasPendingWait(task) ? "finishing" : "waiting";
+}
+
+/** A task in shadow: `running` in a confirmed cycle, `interrupted` (kept, nothing is sent until a new press), or neither. */
+export type ConfirmedCycleState = "running" | "interrupted" | "none";
+
+/** `none` for a ship with no task, a manual one and one Live has; a task left by Live in shadow reads `interrupted`. */
+export function confirmedCycleOf(task: ShipTask, mode: AutopilotMode | null, runs: boolean): ConfirmedCycleState {
+  if (task.manual || isIdle(task) || mode === "live") return "none";
+  return runs ? "running" : "interrupted";
 }

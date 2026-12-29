@@ -9,7 +9,7 @@ import request from "supertest";
 import { ContractRepo } from "../contractRepo";
 import { startContractTask } from "../contractTask";
 import { createPool, migrate } from "../db";
-import { createGameClients, type SurveyData, type WorkLabel } from "../gameClients";
+import { createGameClients, type WorkLabel } from "../gameClients";
 import { startMiningTask } from "../miningTask";
 import { startScoutTask } from "../scoutTask";
 import { isIdle, ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
@@ -20,126 +20,9 @@ import { databaseUrl } from "../testSupport/databaseUrl";
 import { FakeClock } from "../testSupport/fakeClock";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { startStub, type Recorded, type Stub } from "../testSupport/stubServers";
+import { BELT, CONTRACT, DEST, MARKET, SHIP, T0, World } from "../testSupport/world";
 
-const SHIP = "MINING-1";
 const BASE = "/api/automation/v1/autopilot";
-const MARKET = "X1-TEST-MARKET";
-const BELT = "X1-TEST-BELT";
-const DEST = "X1-TEST-DEST";
-const CONTRACT = "cmcontract0000000000000001";
-const T0 = new Date("2026-01-01T00:00:00Z");
-
-/** One ship, one contract, one market selling FUEL and IRON_ORE, answering as the three services do. */
-class World {
-  ship = {
-    symbol: SHIP,
-    nav: { systemSymbol: "X1-TEST", waypointSymbol: MARKET, status: "DOCKED", route: { arrival: T0.toISOString() } },
-    cooldown: { expiration: null },
-    fuel: { current: 100, capacity: 100 },
-    cargo: { units: 0, capacity: 40, inventory: [] as { symbol: string; units: number }[] },
-  };
-  contract = {
-    id: CONTRACT,
-    factionSymbol: "COSMIC",
-    type: "PROCUREMENT",
-    terms: {
-      deadline: "2027-06-01T00:00:00Z",
-      payment: { onAccepted: 1000, onFulfilled: 90_000 },
-      deliver: [{ tradeSymbol: "IRON_ORE", destinationSymbol: DEST, unitsRequired: 100, unitsFulfilled: 0 }],
-    },
-    accepted: true,
-    fulfilled: false,
-    expiration: "2027-07-01T00:00:00Z",
-    deadlineToAccept: "2027-02-01T00:00:00Z",
-  };
-  constructor(private readonly clock: FakeClock) {}
-
-  private hold(units: number): void {
-    this.ship.cargo.units = units;
-    this.ship.cargo.inventory = units > 0 ? [{ symbol: "IRON_ORE", units }] : [];
-  }
-
-  answer = (req: Recorded): { status: number; body: unknown; until?: Promise<void> } => {
-    const ok = (body: unknown) => ({ status: 200, body });
-    const url = req.url.split("?")[0];
-    const sent = (req.body.length > 0 ? JSON.parse(req.body) : {}) as { units?: number; waypointSymbol?: string };
-    const nav = this.ship.nav;
-    if (nav.status === "IN_TRANSIT" && this.clock.now() >= new Date(nav.route.arrival)) nav.status = "IN_ORBIT";
-    if (url === "/copy/ships") return ok([this.ship]);
-    if (url === `/copy/ships/${SHIP}`) return ok(this.ship);
-    if (url === "/copy/agent") return ok({ credits: 1_000_000 });
-    if (url === "/copy/contracts") return ok([this.contract]);
-    if (url === "/systems") return ok({ data: [{ symbol: "X1-TEST", charted: true }] });
-    if (url === "/systems/X1-TEST/waypoints") {
-      return ok({
-        data: [
-          { symbol: MARKET, type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
-          { symbol: BELT, type: "ASTEROID", x: 10, y: 0, traits: [] },
-          { symbol: DEST, type: "PLANET", x: 20, y: 0, traits: [] },
-        ],
-      });
-    }
-    if (url.startsWith("/waypoints/")) {
-      return ok({ symbol: MARKET, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 50, purchasePrice: 10 }] });
-    }
-    switch (url) {
-      case `/ships/${SHIP}/orbit`:
-        nav.status = "IN_ORBIT";
-        return ok({ data: { nav } });
-      case `/ships/${SHIP}/dock`:
-        nav.status = "DOCKED";
-        return ok({ data: { nav } });
-      case `/ships/${SHIP}/navigate`: {
-        nav.status = "IN_TRANSIT";
-        nav.waypointSymbol = sent.waypointSymbol ?? "";
-        nav.route = { arrival: new Date(this.clock.now().getTime() + 1000).toISOString() };
-        this.ship.fuel.current -= 10;
-        return ok({ data: { nav } });
-      }
-      case `/ships/${SHIP}/refuel`:
-        this.ship.fuel.current = this.ship.fuel.capacity;
-        return ok({ data: { transaction: { units: 1, totalPrice: 70 } } });
-      case `/ships/${SHIP}/survey`: {
-        const survey: SurveyData = {
-          signature: "S-1",
-          symbol: BELT,
-          deposits: [{ symbol: "IRON_ORE" }],
-          expiration: "2027-01-01T00:00:00Z",
-          size: "SMALL",
-        };
-        return ok({ data: { surveys: [survey], cooldown: { expiration: new Date(this.clock.now().getTime() + 1000).toISOString() } } });
-      }
-      case `/ships/${SHIP}/extract/survey`:
-        this.hold(this.ship.cargo.capacity);
-        return ok({
-          data: {
-            extraction: { yield: { symbol: "IRON_ORE", units: this.ship.cargo.capacity } },
-            cooldown: { expiration: new Date(this.clock.now().getTime() + 1000).toISOString() },
-          },
-        });
-      case `/ships/${SHIP}/sell`:
-        this.hold(this.ship.cargo.units - (sent.units ?? 0));
-        return ok({ data: { transaction: { totalPrice: 2000 } } });
-      case `/ships/${SHIP}/purchase`:
-        this.hold(this.ship.cargo.units + (sent.units ?? 0));
-        return ok({ data: { transaction: { totalPrice: (sent.units ?? 0) * 10 } } });
-      case `/contracts/${CONTRACT}/deliver`:
-        this.contract.terms.deliver[0].unitsFulfilled += sent.units ?? 0;
-        this.hold(this.ship.cargo.units - (sent.units ?? 0));
-        return ok({ data: { contract: this.contract } });
-      case `/contracts/${CONTRACT}/fulfill`:
-        this.contract.fulfilled = true;
-        return ok({ agent: { credits: 1_000_000 }, contract: this.contract });
-      case `/contracts/${CONTRACT}/accept`:
-        this.contract.accepted = true;
-        return ok({ agent: { credits: 1_000_000 }, contract: this.contract });
-      case "/copy/reconcile":
-        return ok({ lastReconciledAt: T0.toISOString() });
-      default:
-        return { status: 404, body: { error: "not found" } };
-    }
-  };
-}
 
 const labelOf = (call: Recorded) => ({
   kind: call.headers["x-work-kind"],

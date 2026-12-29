@@ -5,6 +5,7 @@
  * on the same database, which is all a new process is to this service.
  */
 
+import { ConfirmedCycles } from "../confirmedCycles";
 import http from "http";
 import type { AddressInfo } from "net";
 import request from "supertest";
@@ -339,7 +340,7 @@ describe("autopilot state across a restart (Q29)", () => {
   describe("AutopilotLifecycle", () => {
     const lifecycleWith = (startFleet: () => void, stopFleet: () => Promise<void> = () => Promise.resolve()) => {
       const state = new AutopilotState();
-      return { state, lifecycle: new AutopilotLifecycle({ state, pool, clock, startFleet, stopFleet }) };
+      return { state, lifecycle: new AutopilotLifecycle({ confirmed: new ConfirmedCycles(), state, pool, clock, startFleet, stopFleet }) };
     };
 
     it.each<[AutopilotSnapshot | null, number]>([

@@ -1,3 +1,4 @@
+import { ConfirmedCycles } from "../confirmedCycles";
 import type { Pool } from "pg";
 import { AutopilotState } from "../autopilotState";
 import { ContractRepo, type ContractRecord } from "../contractRepo";
@@ -112,7 +113,7 @@ describe("the task of a ship that is gone (meta#372)", () => {
       getContracts: () => offered(),
       getKnownSystems: () => Promise.resolve([{ symbol: "X1", charted: true }]),
     });
-    const s = new FleetScheduler({
+    const s = new FleetScheduler({ confirmed: new ConfirmedCycles(),
       state,
       tasks: new ShipTaskRepo(pool, clock),
       events: new EventLog(pool, clock),

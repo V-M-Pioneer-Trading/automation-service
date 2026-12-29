@@ -45,6 +45,12 @@ describe("pauseStateOf (meta#197)", () => {
   ])("paused: %s", (_name, task, mode, expected) => {
     expect(pauseStateOf(task, "paused", mode)).toBe(expected);
   });
+
+  // meta#484: a paused cycle still resolves its wait in shadow.
+  it("paused shadow with a running cycle reads as Live does", () => {
+    expect(pauseStateOf(busy({ waitingUntil: WAIT }), "paused", "shadow", undefined, true)).toBe("finishing");
+    expect(pauseStateOf(busy(), "paused", "shadow", undefined, true)).toBe("waiting");
+  });
 });
 
 describe("the pause state on the HTTP reads (meta#197)", () => {

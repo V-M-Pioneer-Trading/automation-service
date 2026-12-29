@@ -3,6 +3,7 @@ import type { AnomalyCandidate } from "./anomaly";
 import { AnomalyRepo } from "./anomaly";
 import type { AutopilotMode, AutopilotSnapshot, AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
+import { confirmedShips, endConfirmedCycle, type ConfirmedCycles } from "./confirmedCycles";
 import { EventLog } from "./eventLog";
 import { withTransaction } from "./transaction";
 
@@ -137,6 +138,8 @@ export interface AutopilotLifecycleDeps {
   state: AutopilotState;
   pool: Pool;
   clock: Clock;
+  /** The running confirmed cycles (meta#484): abort interrupts them, arming Live ends them. */
+  confirmed: ConfirmedCycles;
   /** Starts the fleet loop. Called after any change that leaves the autopilot armed or paused. */
   startFleet: () => void;
   /** Drains and stops the fleet loop. Called on abort, before the abort is persisted. */
@@ -186,11 +189,17 @@ export class AutopilotLifecycle {
 
   arm(mode: AutopilotMode, actor: string | null): Promise<AutopilotSnapshot> {
     return this.serialize(async () => {
-      const { state, startFleet } = this.deps;
+      const { state, startFleet, confirmed, clock } = this.deps;
       const from = state.getStatus();
       const next: AutopilotSnapshot = { status: "armed", mode };
-      await this.persist(next, actor, "armed", { from, mode, actor });
+      // Live takes every confirmed task over, running or interrupted, as its own.
+      await this.persist(next, actor, "armed", { from, mode, actor }, async (client) => {
+        if (mode !== "live") return;
+        for (const ship of await confirmedShips(client)) await endConfirmedCycle(client, clock, ship, "taken-over-by-live");
+      });
+      // No await between these: a step in flight keeps its result under one or the other.
       state.restore(next);
+      if (mode === "live") confirmed.clear();
       startFleet();
       return state.snapshot();
     });
@@ -214,6 +223,8 @@ export class AutopilotLifecycle {
       // Awaited so the abort only returns once any in-flight tick has actually
       // finished, not just been told to stop.
       await stopFleet();
+      // After the drain, so the step under way still read the abort; before the write, so a failed one interrupts too.
+      this.deps.confirmed.clear();
       await this.persist(state.snapshot(), actor, "aborted", { from, actor });
       return state.snapshot();
     });
@@ -236,10 +247,12 @@ export class AutopilotLifecycle {
     snapshot: AutopilotSnapshot,
     actor: string | null,
     eventType: "armed" | "paused" | "aborted",
-    detail: Record<string, unknown>
+    detail: Record<string, unknown>,
+    also?: (client: PoolClient) => Promise<void>
   ): Promise<void> {
     const { pool, clock } = this.deps;
     await withTransaction(pool, async (client) => {
+      await also?.(client);
       await new AutopilotStateRepo(client, clock).save(snapshot, actor);
       await new EventLog(client, clock).append(eventType, detail);
     });

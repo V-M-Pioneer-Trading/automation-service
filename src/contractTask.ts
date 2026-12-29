@@ -1,6 +1,6 @@
 import { decideHandWork } from "./contractHandWork";
 import type { ContractRecord } from "./contractRepo";
-import type { Contract } from "./gameClients";
+import { UpstreamCallError, type Contract } from "./gameClients";
 import { contractHold, roundTrips, tripsFor } from "./scoring";
 import type { ContractPhase, ShipTask, TaskPhase } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
@@ -28,7 +28,15 @@ import {
  * CONTRACT_TRAVEL_TO_MARKET while units are still owed. Only the contract's
  * first deliverable is worked — see README.
  */
-export async function advanceContractTask(ctx: TaskContext & { contract: ContractRecord }): Promise<TickResult | null> {
+/** What the scheduler knows about this step's purchase (meta#484). */
+export interface PurchaseGuard {
+  /** A confirmed cycle already sent its purchase and the row has not moved on: its outcome is unknown, nothing is bought again. */
+  alreadySent?: boolean;
+  /** Runs right before the purchase is sent; a throw sends nothing. */
+  beforePurchase?: () => Promise<void>;
+}
+
+export async function advanceContractTask(ctx: TaskContext & { contract: ContractRecord } & PurchaseGuard): Promise<TickResult | null> {
   const waiting = resolveWaitIfElapsed(ctx, "contract");
   if (waiting !== undefined) return waiting;
 
@@ -95,8 +103,20 @@ function loadsToBuy(ctx: TaskContext, contract: ContractRecord): number {
   return left <= 0 ? 0 : tripsFor(left, contractHold(ctx.ship.cargo, contract.tradeSymbol));
 }
 
-async function dispatchPurchase(ctx: TaskContext, contract: ContractRecord): Promise<TickResult> {
+async function dispatchPurchase(ctx: TaskContext & PurchaseGuard, contract: ContractRecord): Promise<TickResult> {
   const { task, ship, clients} = ctx;
+  if (ctx.alreadySent === true) {
+    // Goods that did arrive are delivered. None aboard: nothing at all is sent, and the failure is counted on the slow
+    // budget (`unavailable`), which leaves the copy time to reconcile before the cycle ends as failed.
+    if (heldUnits(ctx, contract.tradeSymbol) === 0) {
+      throw new UpstreamCallError("the outcome of this cycle's purchase is unknown; it is not sent again", "unavailable");
+    }
+    return {
+      task: { ...withPhase(task, "CONTRACT_TRAVEL_TO_DESTINATION"), tradeSymbol: contract.tradeSymbol },
+      event: "contract_purchase_skipped",
+      detail: { shipSymbol: task.shipSymbol, reason: "this cycle already sent its purchase" },
+    };
+  }
   const docking = await dockIfNeeded(ctx, "contract");
   if (docking !== null) return docking;
   const { tradeSymbol } = contract;
@@ -136,6 +156,7 @@ async function dispatchPurchase(ctx: TaskContext, contract: ContractRecord): Pro
   if (handWork !== null) {
     return { task, event: "contract_hand_work", detail: { shipSymbol: task.shipSymbol, contractId: contract.contractId, kind: handWork.kind }, handWork };
   }
+  await ctx.beforePurchase?.();
   const res = await clients.purchase(task.shipSymbol, tradeSymbol, units);
   return {
     task: { ...withPhase(task, "CONTRACT_TRAVEL_TO_DESTINATION"), tradeSymbol },

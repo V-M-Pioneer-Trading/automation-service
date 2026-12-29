@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import type { Clock } from "./clock";
+import { endConfirmedCycle } from "./confirmedCycles";
 import { ContractRepo } from "./contractRepo";
 import { EventLog } from "./eventLog";
 import { idleTask, isIdle, ShipTaskRepo, type ShipTask } from "./shipTaskRepo";
@@ -23,6 +24,7 @@ export async function dropManualTask(client: PoolClient, clock: Clock, shipSymbo
   if (task.taskKind === "contract" && task.contractId !== null) {
     await new ContractRepo(client, clock).release(task.contractId, task.unitsDelivered);
   }
+  await endConfirmedCycle(client, clock, shipSymbol, "taken");
   await endTask(client, clock, task, "manual_task_dropped");
   return true;
 }
@@ -45,6 +47,7 @@ export async function dropGoneShipTask(client: PoolClient, clock: Clock, shipSym
     if (contract === "live") await contracts.release(task.contractId, task.unitsDelivered);
     if (contract === "fulfilled") await contracts.settleAssigned(task.contractId);
   }
+  await endConfirmedCycle(client, clock, shipSymbol, "ship-gone");
   await endTask(client, clock, task, "gone_ship_task_dropped", { contractReleased: contract === "live" });
 }
 

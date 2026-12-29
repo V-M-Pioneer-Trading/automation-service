@@ -7,6 +7,7 @@
 import type { Request } from "express";
 import type { Pool } from "pg";
 import type { AutopilotLifecycle } from "../autopilotLifecycle";
+import type { ConfirmedCycles } from "../confirmedCycles";
 import type { AutopilotState } from "../autopilotState";
 import type { AnomalyRepo } from "../anomaly";
 import type { Clock } from "../clock";
@@ -51,6 +52,8 @@ export interface AutopilotDeps {
   clock: Clock;
   /** Take awaits `settled()` (meta#191). Null without mining config; the ship routes are then not registered. */
   scheduler: FleetScheduler | null;
+  /** The running confirmed cycles (meta#484). */
+  confirmed: ConfirmedCycles;
   /** One ship of the stored copy (meta#320): what a pin checks the kind against. Null without mining config, like `scheduler`. */
   readShip: ((shipSymbol: string, timeoutMs?: number) => Promise<ShipSnapshot>) | null;
   /** Every ship of the stored copy, one read (meta#355): what the task reads take `unable` from. Null without mining config. */

@@ -9,7 +9,7 @@ import { CopyNotFilledError, UpstreamCallError } from "../gameClients";
 import { logFailure } from "../failureDetail";
 import { handControlVerdict } from "../handControl";
 import { dropManualTask } from "../manualTaskDrop";
-import { pauseStateOf, type PauseState } from "../pauseState";
+import { confirmedCycleOf, pauseStateOf, type ConfirmedCycleState, type PauseState } from "../pauseState";
 import { cannotDo, unableOf, type UnableKind } from "../shipCapability";
 import type { ShipSnapshot } from "../gameClients";
 import { ShipTaskRepo, type ShipTask as ShipTaskRow, type TaskKind } from "../shipTaskRepo";
@@ -30,6 +30,7 @@ export interface EventsAnswer {
 // sent; null means not applicable. (A line comment, so the schema gains no description.)
 export interface ShipTaskChange extends ShipTaskRow {
   pauseState?: PauseState | null;
+  confirmedCycle?: ConfirmedCycleState;
 }
 
 // What the two task reads answer (meta#355): the change shape plus the kinds the stored ship cannot do. Always sent, `[]`
@@ -69,12 +70,19 @@ export interface ContractDecisionsAnswer {
 
 const MAX_EVENTS_LIMIT = MAX_EVENT_PAGE;
 
-/** Adds `pauseState` to rows the caller has already read: status and mode are read here, after them, once; nothing is written and no client called. */
-function withPauseState({ state, scheduler }: AutopilotDeps, rows: ShipTaskRow[]): ShipTaskChange[] {
+/** Adds `pauseState` and `confirmedCycle` to rows the caller has already read: status and mode are read here, after them, once; nothing is written and no client called. */
+function withPauseState({ state, scheduler, confirmed }: AutopilotDeps, rows: ShipTaskRow[]): ShipTaskChange[] {
   const status = state.getStatus();
   const mode = state.getMode();
   // The ship routes exist only with a scheduler; without one nothing is driven, so nothing is pausing.
-  return rows.map((row) => ({ ...row, pauseState: scheduler === null ? null : pauseStateOf(row, status, mode, scheduler.lastFleet) }));
+  return rows.map((row) => {
+    const runs = confirmed.runs(row.shipSymbol, row.cycleId);
+    return {
+      ...row,
+      pauseState: scheduler === null ? null : pauseStateOf(row, status, mode, scheduler.lastFleet, runs),
+      confirmedCycle: confirmedCycleOf(row, mode, runs),
+    };
+  });
 }
 
 /** How long a task read waits for the stored copy: a hung agent-service must not hold a public read for the default 15 s. A fixed bound, not a knob. */
@@ -347,14 +355,15 @@ export class AutopilotController extends Controller {
   @Extension("x-auth", "public")
   @Get("ships/{shipSymbol}/hand-control")
   public async handControl(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<HandControlAnswer> {
-    const { lifecycle, state, tasks } = autopilotOf(req);
+    const { lifecycle, state, tasks, confirmed } = autopilotOf(req);
     await lifecycle.restored.catch(() => undefined);
-    const manual = (await tasks.get(shipSymbol))?.manual ?? false;
+    const row = await tasks.get(shipSymbol);
+    const manual = row?.manual ?? false;
     // Read after the row, so a take that lands in between is seen as manual and a status change as what it is now.
     const status = state.getStatus();
     const mode = state.getMode();
     this.setHeader("Cache-Control", "no-store");
-    return { shipSymbol, ...handControlVerdict(shipSymbol, status, mode, manual), manual, status, mode };
+    return { shipSymbol, ...handControlVerdict(shipSymbol, status, mode, manual, confirmed.runs(shipSymbol, row?.cycleId ?? null)), manual, status, mode };
   }
 
   private requireOperator(req: ExpressRequest, shipSymbol: string): void {

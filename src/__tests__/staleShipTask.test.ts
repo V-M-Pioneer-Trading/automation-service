@@ -1,3 +1,4 @@
+import { ConfirmedCycles } from "../confirmedCycles";
 import type { Pool } from "pg";
 import type { Anomaly } from "../anomaly";
 import { AnomalyChecker, AnomalyRepo } from "../anomaly";
@@ -81,7 +82,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     const events = new EventLog(pool, clock);
     const knobs = new KnobRepo(pool);
     state.arm();
-    const s = new FleetScheduler({
+    const s = new FleetScheduler({ confirmed: new ConfirmedCycles(),
       state,
       tasks,
       events,

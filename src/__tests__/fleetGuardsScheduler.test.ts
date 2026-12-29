@@ -1,3 +1,4 @@
+import { ConfirmedCycles } from "../confirmedCycles";
 import type { Pool } from "pg";
 import { AutopilotState } from "../autopilotState";
 import { ContractRepo } from "../contractRepo";
@@ -146,7 +147,7 @@ describe("scheduler guards for a many-ship fleet (meta#198)", () => {
     const knobs = new KnobRepo(pool);
     const marketIntel = new MarketIntelRepo(pool, clock);
     const observations = new ObservationRepo(pool, clock);
-    const s = new FleetScheduler({
+    const s = new FleetScheduler({ confirmed: new ConfirmedCycles(),
       state,
       tasks: new ShipTaskRepo(pool, clock),
       events: new EventLog(pool, clock),

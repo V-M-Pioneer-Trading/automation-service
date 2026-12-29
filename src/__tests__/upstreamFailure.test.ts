@@ -1,3 +1,4 @@
+import { ConfirmedCycles } from "../confirmedCycles";
 import type { Pool } from "pg";
 import { AutopilotState } from "../autopilotState";
 import { ContractRepo } from "../contractRepo";
@@ -176,7 +177,7 @@ describe("the scheduler branches on the verdict, not the status code", () => {
     const observations = new ObservationRepo(pool, clock);
     const state = new AutopilotState();
     state.arm();
-    const s = new FleetScheduler({
+    const s = new FleetScheduler({ confirmed: new ConfirmedCycles(),
       state,
       tasks,
       events,
