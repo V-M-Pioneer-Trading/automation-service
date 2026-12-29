@@ -34,9 +34,9 @@ export async function advanceMiningTask(ctx: TaskContext): Promise<TickResult | 
     case "TRAVEL_TO_ASTEROID":
       return travelToAsteroid(ctx, asteroid);
     case "SURVEY":
-      return dispatchSurvey(ctx);
+      return dispatchSurvey(ctx, asteroid);
     case "EXTRACT":
-      return dispatchExtract(ctx);
+      return dispatchExtract(ctx, asteroid);
     case "TRAVEL_TO_MARKET":
       return travelToMarket(ctx);
     case "SELL":
@@ -74,6 +74,16 @@ async function travelToAsteroid(ctx: TaskContext, asteroid: string): Promise<Tic
   return travelTo(ctx, asteroid, "SURVEY", "mining");
 }
 
+const inOrbitAt = (ctx: TaskContext, asteroid: string): boolean =>
+  ctx.ship.nav.waypointSymbol === asteroid && ctx.ship.nav.status === "IN_ORBIT";
+
+/**
+ * The operator can dock or fly the ship while the autopilot is off, and the stored phase stays (meta#453). The travel
+ * step gets it back into orbit at the field: it orbits, flies or waits, and hands over to SURVEY again.
+ */
+const returnToField = (ctx: TaskContext, asteroid: string): Promise<TickResult | null> =>
+  travelToAsteroid({ ...ctx, task: withPhase(ctx.task, "TRAVEL_TO_ASTEROID") }, asteroid);
+
 const cooldownWait = (ctx: TaskContext, phase: "SURVEY" | "EXTRACT"): TickResult | null => {
   const { task, ship, clock } = ctx;
   const expiration = ship.cooldown.expiration;
@@ -85,8 +95,9 @@ const cooldownWait = (ctx: TaskContext, phase: "SURVEY" | "EXTRACT"): TickResult
   };
 };
 
-async function dispatchSurvey(ctx: TaskContext): Promise<TickResult> {
+async function dispatchSurvey(ctx: TaskContext, asteroid: string): Promise<TickResult | null> {
   const { task, clients} = ctx;
+  if (!inOrbitAt(ctx, asteroid)) return returnToField(ctx, asteroid);
   const cooldown = cooldownWait(ctx, "SURVEY");
   if (cooldown !== null) return cooldown;
   if (task.survey !== null) {
@@ -101,7 +112,7 @@ async function dispatchSurvey(ctx: TaskContext): Promise<TickResult> {
   };
 }
 
-async function dispatchExtract(ctx: TaskContext): Promise<TickResult> {
+async function dispatchExtract(ctx: TaskContext, asteroid: string): Promise<TickResult | null> {
   const { task, ship, clients, clock} = ctx;
   if (ship.cargo.units >= ship.cargo.capacity) {
     return {
@@ -110,6 +121,7 @@ async function dispatchExtract(ctx: TaskContext): Promise<TickResult> {
       detail: { shipSymbol: task.shipSymbol, units: ship.cargo.units },
     };
   }
+  if (!inOrbitAt(ctx, asteroid)) return returnToField(ctx, asteroid);
   const cooldown = cooldownWait(ctx, "EXTRACT");
   if (cooldown !== null) return cooldown;
   if (task.survey === null || new Date(task.survey.expiration) <= clock.now()) {
