@@ -25,7 +25,7 @@ import { advanceScoutTask, scoutCargoAtStake, startScoutTask } from "./scoutTask
 import { cannotDo } from "./shipCapability";
 import type { ShipTask, TaskKind } from "./shipTaskRepo";
 import { hasPendingWait, idleTask, isIdle, mayTakeContract, ShipTaskRepo } from "./shipTaskRepo";
-import type { TickObservations, TickResult } from "./taskFsm";
+import type { FlightRecord, TickObservations, TickResult } from "./taskFsm";
 import { withTransaction } from "./transaction";
 
 /**
@@ -594,6 +594,9 @@ export class FleetScheduler {
     }
     if (result === null) return; // still waiting
 
+    // Before the discard check below and the task save: the ship has flown either way (meta#392).
+    await this.recordFlight(result.flight);
+
     // The dispatch already happened — it can't be un-sent — but an abort, or a
     // re-arm into shadow mode, during those awaits must still stop it from
     // taking further effect: no persisted phase transition, no event claiming
@@ -684,6 +687,21 @@ export class FleetScheduler {
       if (observations.marketsRefreshed !== undefined) await marketIntel.record(observations.marketsRefreshed);
     } catch (err) {
       await events.append("observation_write_error", { request: logFailure("observation_write_error", err) });
+    }
+  }
+
+  /** Best-effort like `recordObservations`, and it never throws: nothing about a flight may depend on this row. */
+  private async recordFlight(flight: FlightRecord | undefined): Promise<void> {
+    if (flight === undefined) return;
+    const { observations, events } = this.deps;
+    try {
+      await observations.recordFlight(flight);
+    } catch (err) {
+      try {
+        await events.append("observation_write_error", { request: logFailure("observation_write_error", err) });
+      } catch (appendErr) {
+        logFailure("observation_write_error", appendErr);
+      }
     }
   }
 

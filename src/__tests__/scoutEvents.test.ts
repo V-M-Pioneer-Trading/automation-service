@@ -87,6 +87,8 @@ describe("scout ticks", () => {
       event: "scout_navigate",
       detail: { shipSymbol: "SHIP-1", destination: "X1-MARKET", arrival: LATER.toISOString(), distance: 5, hours: 1 },
       observations: { travel: { distance: 5, hours: 1 } },
+      // meta#392; the values are pinned in flightObservation.test.ts
+      flight: expect.objectContaining({ distance: 5, hours: 1 }) as unknown,
     });
     expect(navigate).toHaveBeenCalledWith("SHIP-1", "X1-MARKET");
   });

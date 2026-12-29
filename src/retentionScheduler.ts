@@ -2,9 +2,10 @@ import type { Clock } from "./clock";
 import type { EventLog } from "./eventLog";
 import { IntervalLoop } from "./intervalLoop";
 import type { MetricsRepo } from "./metrics";
+import type { ObservationRepo } from "./observations";
 
 /**
- * Days of `event_log` and `metrics_rollup` kept (meta#42). Fixed, not a knob:
+ * Days of `event_log`, `metrics_rollup` (meta#42) and `flight_observation` (meta#392) kept. Fixed, not a knob:
  * nothing should be able to shorten the audit trail at runtime. It must stay
  * behind the longest window any reader of either table looks back over (the
  * digest's 7 days today); `retention.test.ts` lists those windows and fails
@@ -25,6 +26,7 @@ export const DEFAULT_PRUNE_BATCH = 5000;
 export interface RetentionSchedulerDeps {
   events: EventLog;
   metrics: MetricsRepo;
+  observations: ObservationRepo;
   clock: Clock;
   intervalMs: number;
   /** Rows per table per tick; `DEFAULT_PRUNE_BATCH` unless a test wants to see batches. */
@@ -42,8 +44,10 @@ export interface RetentionSchedulerDeps {
  * table and the rows the "latest at or before" questions need — is decided by
  * the repos that own the tables.
  *
- * The two tables are pruned independently: a failure on one is logged and
- * does not keep the other from its batch, and the next tick tries again. It
+ * `flight_observation` (meta#392) is a third table, with no rows held back.
+ *
+ * The tables are pruned independently: a failure on one is logged and
+ * does not keep the others from their batch, and the next tick tries again. It
  * runs on its own loop, so nothing on the fleet or planner path ever waits on
  * it or sees its errors. Deleting what is already gone deletes nothing, so a
  * retry or a second process repeats no work.
@@ -78,16 +82,19 @@ export class RetentionScheduler {
 
   private async tick(): Promise<void> {
     const cutoff = new Date(this.deps.clock.now().getTime() - RETENTION_MS);
-    try {
-      await this.deps.events.pruneBefore(cutoff, this.batchSize);
-    } catch (err) {
-      this.log("automation-service: event_log retention prune failed, retrying next tick", err);
-    }
-    if (this.loop.stopped) return; // shutdown landed between the two statements
-    try {
-      await this.deps.metrics.pruneBefore(cutoff, this.batchSize);
-    } catch (err) {
-      this.log("automation-service: metrics_rollup retention prune failed, retrying next tick", err);
+    const { events, metrics, observations } = this.deps;
+    const prunes: [string, () => Promise<number>][] = [
+      ["event_log", () => events.pruneBefore(cutoff, this.batchSize)],
+      ["metrics_rollup", () => metrics.pruneBefore(cutoff, this.batchSize)],
+      ["flight_observation", () => observations.pruneFlightsBefore(cutoff, this.batchSize)],
+    ];
+    for (const [table, prune] of prunes) {
+      if (this.loop.stopped) return; // shutdown landed between two statements
+      try {
+        await prune();
+      } catch (err) {
+        this.log(`automation-service: ${table} retention prune failed, retrying next tick`, err);
+      }
     }
   }
 }

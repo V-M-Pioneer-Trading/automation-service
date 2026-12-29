@@ -9,7 +9,7 @@ import { MAX_STATUS_BYTES, parseResetDate, RESET_CHECK_INTERVAL_MS, UniverseRese
 /**
  * meta#352: after a game reset the stored market and observation rows describe a
  * universe that is gone. The watcher polls auth-service's public status, and a
- * newer `resetDate` empties the three tables. It runs against the test Postgres
+ * newer `resetDate` empties the four tables. It runs against the test Postgres
  * and this file's own counting status stub (never the shared auth stub center).
  */
 
@@ -100,13 +100,14 @@ describe("UniverseResetWatcher (meta#352)", () => {
       [at]
     );
     await pool.query("INSERT INTO travel_observation (observed_at, distance, hours) VALUES ($1, 10, 1)", [at]);
+    await pool.query("INSERT INTO flight_observation (observed_at, ship_symbol, destination_waypoint) VALUES ($1, 'S-1', 'X1-A-B1')", [at]);
   };
   const counts = async () => {
-    const { rows } = await pool.query<{ m: string; o: string; t: string }>(
+    const { rows } = await pool.query<{ m: string; o: string; t: string; f: string }>(
       `SELECT (SELECT count(*) FROM market_intel) AS m, (SELECT count(*) FROM mining_observation) AS o,
-              (SELECT count(*) FROM travel_observation) AS t`
+              (SELECT count(*) FROM travel_observation) AS t, (SELECT count(*) FROM flight_observation) AS f`
     );
-    return [Number(rows[0].m), Number(rows[0].o), Number(rows[0].t)];
+    return [Number(rows[0].m), Number(rows[0].o), Number(rows[0].t), Number(rows[0].f)];
   };
   const stored = async () => {
     const { rows } = await pool.query<{ reset_date: Date }>("SELECT reset_date FROM universe_reset WHERE id = 1");
@@ -138,7 +139,7 @@ describe("UniverseResetWatcher (meta#352)", () => {
   });
 
   describe("a later resetDate", () => {
-    it("empties the three tables, stores the date and appends one event, in one go", async () => {
+    it("empties the four tables, stores the date and appends one event, in one go", async () => {
       const w = watcher();
       await w.forceTick(); // stores D1 (no rows yet)
       await seed(BETWEEN);
@@ -147,13 +148,13 @@ describe("UniverseResetWatcher (meta#352)", () => {
 
       await w.forceTick();
 
-      expect(await counts()).toEqual([0, 0, 0]);
+      expect(await counts()).toEqual([0, 0, 0, 0]);
       expect(await stored()).toBe("2026-12-14T00:00:00.000Z");
       expect(await dropEvents()).toEqual([
         {
           from: "2026-12-01T00:00:00.000Z",
           to: "2026-12-14T00:00:00.000Z",
-          deleted: { market_intel: 2, mining_observation: 1, travel_observation: 1 },
+          deleted: { market_intel: 2, mining_observation: 1, travel_observation: 1, flight_observation: 1 },
         },
       ]);
     });
@@ -181,7 +182,7 @@ describe("UniverseResetWatcher (meta#352)", () => {
 
       for (let i = 0; i < 3; i++) await w.forceTick();
 
-      expect(await counts()).toEqual([1, 1, 1]);
+      expect(await counts()).toEqual([1, 1, 1, 1]);
       expect(await dropEvents()).toHaveLength(1);
     });
   });
@@ -197,7 +198,7 @@ describe("UniverseResetWatcher (meta#352)", () => {
           await w.forceTick();
         }
       }
-      expect(await counts()).toEqual([1, 1, 1]);
+      expect(await counts()).toEqual([1, 1, 1, 1]);
       expect(await dropEvents()).toEqual([]);
       expect(await stored()).toBe("2026-12-01T00:00:00.000Z");
     });
@@ -214,7 +215,7 @@ describe("UniverseResetWatcher (meta#352)", () => {
       await w.forceTick();
       await w.forceTick();
 
-      expect(await counts()).toEqual([1, 1, 1]);
+      expect(await counts()).toEqual([1, 1, 1, 1]);
       expect(await stored()).toBe("2026-12-14T00:00:00.000Z");
       expect(logs.filter((l) => l.includes("older than stored"))).toHaveLength(1);
     });
@@ -239,7 +240,7 @@ describe("UniverseResetWatcher (meta#352)", () => {
 
       await expect(w.forceTick()).resolves.toBeUndefined();
 
-      expect(await counts()).toEqual([1, 1, 1]);
+      expect(await counts()).toEqual([1, 1, 1, 1]);
       expect(await stored()).toBe("2026-12-01T00:00:00.000Z");
     });
 
@@ -247,7 +248,7 @@ describe("UniverseResetWatcher (meta#352)", () => {
       const w = watcher({ fetchImpl: () => Promise.reject(new DOMException("timed out", "TimeoutError")) });
       await seed(BEFORE_D1);
       await expect(w.forceTick()).resolves.toBeUndefined();
-      expect(await counts()).toEqual([1, 1, 1]);
+      expect(await counts()).toEqual([1, 1, 1, 1]);
       expect(await stored()).toBeNull();
     });
 
@@ -279,7 +280,7 @@ describe("UniverseResetWatcher (meta#352)", () => {
       } finally {
         await pool.query("ALTER TABLE universe_reset_away RENAME TO universe_reset");
       }
-      expect(await counts()).toEqual([1, 1, 1]);
+      expect(await counts()).toEqual([1, 1, 1, 1]);
       expect(await stored()).toBe("2026-12-01T00:00:00.000Z");
     });
   });
@@ -289,7 +290,7 @@ describe("UniverseResetWatcher (meta#352)", () => {
       await seed(BETWEEN);
       await watcher().forceTick();
 
-      expect(await counts()).toEqual([1, 1, 1]);
+      expect(await counts()).toEqual([1, 1, 1, 1]);
       expect(await stored()).toBe("2026-12-01T00:00:00.000Z");
       expect(await dropEvents()).toEqual([]);
     });
@@ -298,13 +299,14 @@ describe("UniverseResetWatcher (meta#352)", () => {
       ["market_intel", "UPDATE market_intel SET last_refreshed_at = $1"],
       ["mining_observation", "UPDATE mining_observation SET observed_at = $1"],
       ["travel_observation", "UPDATE travel_observation SET observed_at = $1"],
-    ])("drops all three when %s holds one row older than the date (a reset before the first poll)", async (_table, older) => {
+      ["flight_observation", "UPDATE flight_observation SET observed_at = $1"],
+    ])("drops all four when %s holds one row older than the date (a reset before the first poll)", async (_table, older) => {
       await seed(BETWEEN);
       await pool.query(older, [BEFORE_D1]);
 
       await watcher().forceTick();
 
-      expect(await counts()).toEqual([0, 0, 0]);
+      expect(await counts()).toEqual([0, 0, 0, 0]);
       expect(await stored()).toBe("2026-12-01T00:00:00.000Z");
       expect(await dropEvents()).toEqual([
         { from: null, to: "2026-12-01T00:00:00.000Z", deleted: expect.any(Object) as unknown },
@@ -324,13 +326,13 @@ describe("UniverseResetWatcher (meta#352)", () => {
 
       const restarted = watcher(); // new process, same database
       await restarted.forceTick();
-      expect(await counts()).toEqual([1, 1, 1]); // not repeated
+      expect(await counts()).toEqual([1, 1, 1, 1]); // not repeated
       expect(await dropEvents()).toHaveLength(1);
 
       answer(D2); // a reset while the service was down
       const again = watcher();
       await again.forceTick();
-      expect(await counts()).toEqual([0, 0, 0]); // not missed
+      expect(await counts()).toEqual([0, 0, 0, 0]); // not missed
       expect(await dropEvents()).toHaveLength(2);
     });
   });

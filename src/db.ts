@@ -194,6 +194,27 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
     CREATE INDEX IF NOT EXISTS mining_observation_observed_at_idx ON mining_observation (observed_at DESC)
   `);
 
+  // One row per flight the autopilot made (meta#392). Kept apart from travel_observation: that one is calibration's
+  // newest-rows read and is never pruned; these rows go after RETENTION_DAYS. NULL means the answer did not say.
+  // fuel_consumed is in ship fuel units, as the navigate answer reports it (not market units, which are 100 fuel each).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS flight_observation (
+      id BIGSERIAL PRIMARY KEY,
+      observed_at TIMESTAMPTZ NOT NULL,
+      ship_symbol TEXT NOT NULL,
+      frame_symbol TEXT,
+      engine_symbol TEXT,
+      flight_mode TEXT,
+      origin_waypoint TEXT,
+      destination_waypoint TEXT NOT NULL,
+      distance DOUBLE PRECISION,
+      fuel_consumed DOUBLE PRECISION,
+      hours DOUBLE PRECISION
+    )
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS flight_observation_observed_at_idx ON flight_observation (observed_at)
+  `);
   // Two things are learned from moving a ship, and both are recorded here:
   // how long a flight of known distance took (hours), and what a refuel of so
   // many market units cost (fuel_credits, with `distance` holding the market

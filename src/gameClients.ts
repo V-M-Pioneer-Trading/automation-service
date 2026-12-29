@@ -45,7 +45,9 @@ export interface ShipSnapshot {
   fuel: { current: number; capacity: number };
   cargo: { units: number; capacity: number; inventory: { symbol: string; units: number }[] };
   /** Present on a real SpaceTraders ship; absent in older stubs, hence optional. */
-  engine?: { speed?: number };
+  engine?: { symbol?: string; speed?: number };
+  /** Absent in older stubs, hence optional. */
+  frame?: { symbol?: string };
   /** Absent or null when the copy does not carry mounts: unknown, which `cannotDo` reads as capable. `[]` is a ship with none. */
   mounts?: { symbol: string }[] | null;
 }
@@ -512,7 +514,7 @@ export function createGameClients(config: {
     dock: (shipSymbol: string) => fleetAction(shipSymbol, "dock"),
 
     navigate: (shipSymbol: string, waypointSymbol: string) =>
-      fleetAction<{ data: { nav: ShipSnapshot["nav"] } }>(shipSymbol, "navigate", { waypointSymbol }),
+      fleetAction<{ data: { nav: ShipSnapshot["nav"] & { flightMode?: string }; fuel?: { consumed?: { amount?: number } } } }>(shipSymbol, "navigate", { waypointSymbol }),
 
     survey: (shipSymbol: string) =>
       fleetAction<{ data: { surveys: SurveyData[]; cooldown: { expiration: string } } }>(

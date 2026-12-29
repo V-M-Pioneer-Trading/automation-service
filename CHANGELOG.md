@@ -8,6 +8,13 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Fuel used per flight is stored (meta#392)
+
+Only a fleet-wide fuel price was calibrated; how much fuel a flight burns was not kept. Step 1 of meta#45's sell-leg route awareness.
+
+- New table `flight_observation` (additive), one row per autopilot flight from the navigate answer and the stored ship copy. No new game call. meta#393 will read it.
+- Pruned after `RETENTION_DAYS` and emptied on a game reset.
+
 ## The measured fuel price is per distance again (meta#459)
 
 A refuel answers in market units, and one market unit is 100 fuel. The units were read as fuel, so `fuelCreditsPerUnitDistance` came out about 100 times too high and trip costs in contract and mining scores with it.
