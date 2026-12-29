@@ -63,3 +63,40 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-29 README.md:1052: was "the reserve-floor safety margin, not scoring order" → now every use of the fuel price prior, see src/scoring.ts `rankSellMarkets`; why: meta#393
 - 2026-12-29 CLAUDE.md:167: was (no line) → now the wait and `stallKey`, see src/scheduler.ts; why: meta#393
 - 2026-12-29 CLAUDE.md:169: was "a failed re-pick re-keys on the row" → now the wait gates a sell-market pick only, see src/scheduler.ts `stepShip`; why: meta#393
+- 2026-12-29 CHANGELOG.md:34: was (no entries) → now the meta#372 entry, the meta#161/#158/#162 entry and the meta#458/#460 entry; why: CLAUDE.md Conventions ask for them, see src/scheduler.ts `releaseGoneShips`, src/scoutTask.ts `claimedMarkets`, src/testSupport/routeOverrides.ts
+- 2026-12-29 CHANGELOG.md:56: was "trip costs in contract and mining scores with it" → now contract scores and the reserve-floor check; the mining score has no fuel term, see src/scoring.ts `miningScore`; why: meta#459
+- 2026-12-29 CHANGELOG.md:61: was (no entries) → now the meta#394 and meta#453 entries, see src/refuelPoints.ts, src/miningTask.ts `returnToField`; why: CLAUDE.md Conventions ask for them
+- 2026-12-29 CLAUDE.md:40: was (no row) → now the `refuelPoints.ts` row of the module map; why: meta#394
+- 2026-12-29 CLAUDE.md:46: was "taskFsm; scout also routine, builtInRoutines" → now with "mining also scoring", see src/miningTask.ts imports; why: meta#393
+- 2026-12-29 CLAUDE.md:62: was (no row) → now the `testSupport/routeOverrides.ts` row; why: meta#158
+- 2026-12-29 CLAUDE.md:98: was "rows of ships not in the copy are ignored" → now never walked or planned, ended by a live tick, see src/scheduler.ts `releaseGoneShips`; why: meta#372
+- 2026-12-29 CLAUDE.md:112: was "`getSystemWaypoints` once per system" → now waypoints and refuel points, see src/planner.ts `loadSystem`; why: meta#394
+- 2026-12-29 CLAUDE.md:118: was (no bullet) → now the gone-ship invariant, see src/manualTaskDrop.ts `dropGoneShipTask`; why: meta#372
+- 2026-12-29 CLAUDE.md:167: was "rides on `result.observations`" → now also `result.flight`, see src/taskFsm.ts `TickResult`; why: meta#392
+- 2026-12-29 CLAUDE.md:226: was "(rows for other ships are ignored, logged once, never deleted, #40)" → now never assigned, logged once unless manual or pinned, ended by a live tick, see src/shipTaskRepo.ts `listOtherShipSymbols`; why: meta#372
+- 2026-12-29 CLAUDE.md:256: was "nothing here ever asks it to refresh" → now the one forced refresh needs a readable stored row, see src/taskFsm.ts `readMarketHere`; why: meta#460
+- 2026-12-29 CLAUDE.md:398: was the Evaluate reads without stored market rows → now with them, see src/evaluation.ts; why: meta#394
+- 2026-12-29 CLAUDE.md:657: was "the mining `SELL` step's `getMarket`" and `findBestMarket` → now `readMarketHere`, priced reads only, the one-hour hold, claimed markets and `findBuyers`, see src/routine.ts, src/planner.ts `scoutCandidate`; why: meta#458, meta#460, meta#393
+- 2026-12-29 CLAUDE.md:717: was the reads outside the walk snapshot without the sell pick → now with it, see src/scheduler.ts `sellModel`; why: meta#393
+- 2026-12-29 CLAUDE.md:824: was "read from either table" → now "either of those two tables" (three tables are pruned); why: meta#392
+- 2026-12-29 CLAUDE.md:933: was (no bullet) → now where FUEL is sold, see src/refuelPoints.ts, src/contractDiscovery.ts; why: meta#394
+- 2026-12-29 CLAUDE.md:942: was "Two rules keep that safe" → now three, see src/miningTask.ts `returnToField`; why: meta#453
+- 2026-12-29 CLAUDE.md:1005: was (no lines) → now three test pitfalls (new `GameClients` method, second app, pause harness field); why: learned in meta#394, meta#132, meta#393
+- 2026-12-29 README.md:71: was "an intermediate stop must have a fuel station" → now must sell FUEL, see src/refuelPoints.ts; why: meta#394
+- 2026-12-29 README.md:139: was "fuel consumed" → now ship fuel, not market units, see src/db.ts `flight_observation`; why: meta#392
+- 2026-12-29 README.md:153: was "a tick or one of its steps failed" → now that ship's steps; a failed planner read discards nothing, see src/scheduler.ts `plannerWalkOf`; why: meta#132
+- 2026-12-29 README.md:164: was "To keep today's visit rate, lower ... to about 135" → now with the 0.023 h of flight it holds at; why: meta#132
+- 2026-12-29 README.md:248: was the knob without its sell-leg use → now with it, see src/scheduler.ts `sellModel`; why: meta#393
+- 2026-12-29 README.md:336: was "refuels at every marketplace it docks at" → now tops up only where FUEL is sold, see src/taskFsm.ts `refuelIfNeeded`; why: meta#394
+- 2026-12-29 README.md:347: was (no edges) → now `SURVEY` and `EXTRACT` back to `TRAVEL_TO_ASTEROID`, see src/miningTask.ts `returnToField`; why: meta#453
+- 2026-12-29 README.md:455: was (no sentence) → now claimed markets are left out, see src/scoutTask.ts `claimedMarkets`; why: meta#458
+- 2026-12-29 README.md:459: was "while docked there" → now also "and gets prices"; why: meta#460
+- 2026-12-29 README.md:463: was (no lines) → now the forced read and the one-hour hold, see src/taskFsm.ts `readMarketHere`, src/planner.ts `UNPRICED_HOLD_MS`; why: meta#460
+- 2026-12-29 README.md:514: was "nothing here asks it to refresh" → now the one forced refresh needs a readable stored row; why: meta#460
+- 2026-12-29 README.md:604: was "a leftover `ship_task` row for another ship is ignored with a log line, never deleted" → now never planned or deleted, its task ended by a live tick, see src/scheduler.ts `releaseGoneShips`; why: meta#372
+- 2026-12-29 README.md:742: was "read from either table" → now "either of those two tables"; why: meta#392
+- 2026-12-29 README.md:754: was "Both deletes" → now "All three deletes" (changed by meta#392, ledger line added here), see src/retentionScheduler.ts; why: meta#392
+- 2026-12-29 README.md:780: was "three tables" → now "five tables" (changed by meta#392 and meta#132, ledger line added here), see src/universeReset.ts `DROPPED_TABLES`; why: meta#392, meta#132
+- 2026-12-29 README.md:867: was the Evaluate reads without stored market rows → now with them, see src/evaluation.ts; why: meta#394
+- 2026-12-29 README.md:1073: was "Fuel units are taken to equal distance" → now one fuel is one unit of distance; `fuelUnits` of a refuel event is market units, see src/taskFsm.ts `refuelShip`; why: meta#459
+- 2026-12-29 README.md:1081: was "Fuel stations are inferred from the `MARKETPLACE` trait" → now refuel points come from the stored market rows, stops are not flown, see src/refuelPoints.ts, meta#457; why: meta#394

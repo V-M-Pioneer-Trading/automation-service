@@ -235,7 +235,7 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   `);
 
   // One row per finished scout or contract task (meta#132): calibration's measure of dock time. Apart from
-  // mining_observation, so the two figures cannot mix. Kept on a universe reset: it measures our tick rhythm.
+  // mining_observation, so the two figures cannot mix. Emptied on a universe reset like the other measurements.
   await pool.query(`
     CREATE TABLE IF NOT EXISTS dwell_observation (
       id BIGSERIAL PRIMARY KEY,

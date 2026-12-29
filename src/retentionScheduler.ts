@@ -7,7 +7,7 @@ import type { ObservationRepo } from "./observations";
 /**
  * Days of `event_log`, `metrics_rollup` (meta#42) and `flight_observation` (meta#392) kept. Fixed, not a knob:
  * nothing should be able to shorten the audit trail at runtime. It must stay
- * behind the longest window any reader of either table looks back over (the
+ * behind the longest window any reader of `event_log` or `metrics_rollup` looks back over (the
  * digest's 7 days today); `retention.test.ts` lists those windows and fails
  * if one outgrows it.
  */
