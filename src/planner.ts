@@ -1,5 +1,5 @@
 import type { ContractRecord, ContractRepo } from "./contractRepo";
-import { UpstreamCallError, type Contract, type GameClients, type MarketData, type ShipSnapshot, type WaypointSummary } from "./gameClients";
+import { UpstreamCallError, type Contract, type GameReads, type MarketData, type ShipSnapshot, type WaypointSummary } from "./gameClients";
 import type { KnobRepo, KnobValues } from "./knobs";
 import type { MarketIntel, MarketIntelRepo } from "./marketIntelRepo";
 import type { ObservationRepo, ScoringModel } from "./observations";
@@ -228,7 +228,7 @@ export class Planner {
   private refused = new Map<string, Date>();
 
   constructor(
-    private clients: GameClients,
+    private clients: GameReads,
     private knobs: KnobRepo,
     private observations: ObservationRepo,
     private contracts: ContractRepo,

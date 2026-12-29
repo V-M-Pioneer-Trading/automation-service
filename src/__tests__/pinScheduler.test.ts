@@ -4,16 +4,15 @@ import { AutopilotState } from "../autopilotState";
 import { ContractRepo, type ContractRecord } from "../contractRepo";
 import { createPool, migrate } from "../db";
 import { EventLog } from "../eventLog";
-import type { Contract, GameClients, ShipSnapshot, WaypointSummary } from "../gameClients";
+import type { Contract, ShipSnapshot, WaypointSummary } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
-import { MetricsRepo } from "../metrics";
 import { ObservationRepo } from "../observations";
 import { Planner, type TargetAssignment } from "../planner";
 import { FleetScheduler } from "../scheduler";
 import { idleTask, ShipTaskRepo, type ShipTask, type TaskKind } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
-import { fakeGameClients } from "../testSupport/fakeGameClients";
+import { fakeGameClients, type FakeClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
 
@@ -66,7 +65,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
     cargo: { units: 0, capacity: 10, inventory: [] },
   });
 
-  const recordingClients = (): GameClients =>
+  const recordingClients = (): FakeClients =>
     fakeGameClients({
       getShips: () => {
         calls.push("getShips");
@@ -96,7 +95,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
     },
   } as unknown as Planner;
 
-  const build = (planner: Planner = fakePlanner, clients: GameClients = recordingClients(), replanIntervalMs = 300_000) => {
+  const build = (planner: Planner = fakePlanner, clients: FakeClients = recordingClients(), replanIntervalMs = 300_000) => {
     const knobs = new KnobRepo(pool);
     const s = new FleetScheduler({
       state,
@@ -191,7 +190,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
 
     // The pin commits while the step awaits the walk's systems read (meta#198: after the row read, before discovery):
     // the row read before it is stale, so discovery must read the pin again.
-    const clientsPinningDuringSystemsRead = (): GameClients => {
+    const clientsPinningDuringSystemsRead = (): FakeClients => {
       const recording = recordingClients();
       return {
         ...recording,
@@ -463,7 +462,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
 
   describe("anomaly: ship_idle", () => {
     const checks = async (task: ShipTask | null) => {
-      const checker = new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), new EventLog(pool, clock), new MetricsRepo(pool, clock));
+      const checker = new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), new EventLog(pool, clock), null);
       return task === null ? [] : checker.runShipChecks(SHIP, task, await new KnobRepo(pool).getValues());
     };
 

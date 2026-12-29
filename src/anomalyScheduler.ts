@@ -4,7 +4,7 @@ import type { Clock } from "./clock";
 import type { EventLog } from "./eventLog";
 import type { CopyDifferenceSource } from "./copyDifferences";
 import { logFailure } from "./failureDetail";
-import type { GameClients } from "./gameClients";
+import type { UnlabelledClients } from "./gameClients";
 import { IntervalLoop } from "./intervalLoop";
 import type { KnobRepo, KnobValues } from "./knobs";
 import type { ShipTaskRepo } from "./shipTaskRepo";
@@ -82,7 +82,7 @@ export interface AnomalySchedulerDeps {
   knobs: KnobRepo;
   tasks: ShipTaskRepo;
   /** Null without game clients — the per-ship checks then have no fleet to read. */
-  gameClients: GameClients | null;
+  gameClients: UnlabelledClients | null;
   intervalMs: number;
   /**
    * Fleet replan (meta#13): a newly-recorded (non-suppressed) anomaly is one of

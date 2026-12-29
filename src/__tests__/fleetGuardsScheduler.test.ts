@@ -3,7 +3,7 @@ import { AutopilotState } from "../autopilotState";
 import { ContractRepo } from "../contractRepo";
 import { createPool, migrate } from "../db";
 import { EventLog } from "../eventLog";
-import type { Contract, GameClients, KnownSystem, ShipSnapshot, WaypointSummary } from "../gameClients";
+import type { Contract, KnownSystem, ShipSnapshot, WaypointSummary } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
 import { ObservationRepo } from "../observations";
@@ -11,7 +11,7 @@ import { Planner } from "../planner";
 import { FleetScheduler } from "../scheduler";
 import { ShipTaskRepo } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
-import { fakeGameClients } from "../testSupport/fakeGameClients";
+import { fakeGameClients, type FakeClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
 
@@ -90,7 +90,7 @@ describe("scheduler guards for a many-ship fleet (meta#198)", () => {
     for (const s of schedulers) await s.stop(); // releases the dispatch lock's pooled connection
   });
 
-  const recordingClients = (): GameClients =>
+  const recordingClients = (): FakeClients =>
     fakeGameClients({
       getShips: () => {
         calls.push("getShips");

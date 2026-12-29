@@ -1,6 +1,6 @@
 import type { Clock } from "./clock";
 import type { ContractRepo } from "./contractRepo";
-import type { GameClients } from "./gameClients";
+import type { GameReads } from "./gameClients";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import type { EvaluationCurrent, EvaluationOption, Planner } from "./planner";
 import { contextOf } from "./planner";
@@ -45,7 +45,7 @@ export interface ShipEvaluation {
 }
 
 export interface EvaluationDeps {
-  clients: GameClients;
+  clients: GameReads;
   planner: Planner;
   tasks: ShipTaskRepo;
   contracts: ContractRepo;

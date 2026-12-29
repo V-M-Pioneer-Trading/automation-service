@@ -3,6 +3,9 @@
  * automation-service never calls SpaceTraders directly — every ship action and
  * every read goes through these.
  *
+ * Every action that can move credits says what work it was for (meta#474, meta#476): it exists only on a client made by
+ * `forWork(label)`, so one without a label does not compile.
+ *
  * One header per call, per auth-design.md decisions 5 and 22: `Authorization`
  * carries automation-service's own machine token (minted by auth-service), proving *this service* is
  * authorized to act (the same way a human operator's session would from
@@ -12,6 +15,7 @@
  */
 
 import { M2MTokenError, MESSAGES, type M2MTokenSource } from "@v-m-pioneer-trading/clerk-client";
+import type { TaskKind } from "./shipTaskRepo";
 
 /**
  * One end of a nav route. SpaceTraders reports both ends with coordinates and
@@ -69,6 +73,19 @@ export interface WaypointSummary {
   y: number;
   traits: { symbol: string }[];
 }
+
+/**
+ * What an action was for, sent as `X-Work-Kind`, `X-Work-Cycle` and `X-Work-Contract`: agent-service stores it with the
+ * ledger entry, and an action without it counts as made by hand. Each is 1 to 64 printable ASCII characters.
+ */
+export interface WorkLabel {
+  kind: TaskKind;
+  cycle: string;
+  contract: string | null;
+}
+
+/** An accept is one send and has no ship task yet, so its cycle follows from the contract: the same after a restart. */
+export const acceptLabel = (contractId: string): WorkLabel => ({ kind: "contract", cycle: `accept-${contractId}`, contract: contractId });
 
 export interface AgentSnapshot {
   credits: number;
@@ -340,6 +357,9 @@ function gameCodeOf(body: string): number | undefined {
 
 const CALL_TIMEOUT_MS = 15_000;
 
+/** `profit_drop`'s read is asked from the anomaly tick, which every other alarm waits on. */
+const EARNINGS_TIMEOUT_MS = 5_000;
+
 /** The stored-market read is a local lookup asked from inside the tick and the fleet walk, so it gives up fast. */
 const STORED_MARKET_TIMEOUT_MS = 2_000;
 
@@ -362,7 +382,7 @@ export function createGameClients(config: {
   fleetServiceUrl: string;
   authTokenSource: M2MTokenSource;
 }) {
-  async function callJson<T>(url: string, init?: RequestInit, timeoutMs = CALL_TIMEOUT_MS): Promise<T> {
+  async function request<T>(url: string, init: Omit<RequestInit, "headers"> & { headers?: Record<string, string> }, timeoutMs: number): Promise<T> {
     let m2mToken: string;
     try {
       m2mToken = await config.authTokenSource.getToken();
@@ -374,9 +394,9 @@ export function createGameClients(config: {
       const kind: UpstreamFailureKind =
         err instanceof M2MTokenError && err.kind === "unknown-caller" ? "credentials" : "unavailable";
       throw new UpstreamCallError(
-        `${init?.method ?? "GET"} ${url}: machine token unavailable: ${err instanceof M2MTokenError ? err.kind : "unexpected error"}`,
+        `${init.method ?? "GET"} ${url}: machine token unavailable: ${err instanceof M2MTokenError ? err.kind : "unexpected error"}`,
         kind,
-        `${requestOf(init?.method ?? "GET", url)}: machine token unavailable`
+        `${requestOf(init.method ?? "GET", url)}: machine token unavailable`
       );
     }
     let res: Response;
@@ -385,7 +405,8 @@ export function createGameClients(config: {
         ...init,
         headers: {
           Authorization: `Bearer ${m2mToken}`,
-          ...(init?.body !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...init.headers,
         },
         // A hung navigation/agent/fleet-service call would otherwise block the
         // scheduler's re-entrancy guard forever, silently freezing all mining
@@ -393,7 +414,7 @@ export function createGameClients(config: {
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
-      throw new UpstreamCallError(`${init?.method ?? "GET"} ${url}: ${String(err)}`, "unavailable", `${requestOf(init?.method ?? "GET", url)}: no response`, {
+      throw new UpstreamCallError(`${init.method ?? "GET"} ${url}: ${String(err)}`, "unavailable", `${requestOf(init.method ?? "GET", url)}: no response`, {
         cause: err,
       });
     }
@@ -401,28 +422,32 @@ export function createGameClients(config: {
     if (!res.ok) {
       const gameCode = gameCodeOf(text);
       throw new UpstreamCallError(
-        `${init?.method ?? "GET"} ${url}: ${String(res.status)} ${text}`,
+        `${init.method ?? "GET"} ${url}: ${String(res.status)} ${text}`,
         classifyUpstreamStatus(res.status, text),
-        `${requestOf(init?.method ?? "GET", url)}: ${String(res.status)}${gameCode === undefined ? "" : ` (code ${String(gameCode)})`}`,
+        `${requestOf(init.method ?? "GET", url)}: ${String(res.status)}${gameCode === undefined ? "" : ` (code ${String(gameCode)})`}`,
         { status: res.status }
       );
     }
     return text.length > 0 ? (JSON.parse(text) as T) : (undefined as T);
   }
 
-  const fleetAction = <T>(shipSymbol: string, action: string, body?: unknown) =>
-    callJson<T>(`${config.fleetServiceUrl}/ships/${shipSymbol}/${action}`, {
-      method: "POST",
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+  /** The only reads; they take no label and send nothing. */
+  const callJson = <T>(url: string, timeoutMs = CALL_TIMEOUT_MS) => request<T>(url, {}, timeoutMs);
 
-  // Purchases and sells move credits, so they're owned by agent-service (which
-  // records them into its transaction history) rather than fleet-service.
-  const agentShipAction = <T>(shipSymbol: string, action: string, body?: unknown) =>
-    callJson<T>(`${config.agentServiceUrl}/ships/${shipSymbol}/${action}`, {
-      method: "POST",
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+  /** Every request that is not a GET. `label` is null for the reconcile alone, which moves nothing. */
+  const send = <T>(label: WorkLabel | null, url: string, body?: unknown, timeoutMs = CALL_TIMEOUT_MS) =>
+    request<T>(
+      url,
+      {
+        method: "POST",
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        headers:
+          label === null
+            ? {}
+            : { "X-Work-Kind": label.kind, "X-Work-Cycle": label.cycle, ...(label.contract !== null ? { "X-Work-Contract": label.contract } : {}) },
+      },
+      timeoutMs
+    );
 
   // The copy's own 503 (not filled once yet) is decided here, where the answer is still in hand: a caller asks `instanceof`.
   const copyRead = <T>(read: Promise<T>): Promise<T> =>
@@ -433,10 +458,10 @@ export function createGameClients(config: {
       throw err;
     });
 
-  return {
+  const reads = {
     getShip: async (shipSymbol: string, timeoutMs?: number) => {
       try {
-        return await copyRead(callJson<ShipSnapshot>(`${config.agentServiceUrl}/copy/ships/${shipSymbol}`, undefined, timeoutMs));
+        return await copyRead(callJson<ShipSnapshot>(`${config.agentServiceUrl}/copy/ships/${shipSymbol}`, timeoutMs));
       } catch (err) {
         // So an event can name the ship that was actually asked about, not
         // whichever ship the scheduler is configured for.
@@ -453,33 +478,15 @@ export function createGameClients(config: {
     getContracts: () => copyRead(callJson<Contract[]>(`${config.agentServiceUrl}/copy/contracts`)),
 
     /** Every ship of the stored copy, in one read (meta#192): what an evaluation reads instead of one `getShip` per ship. */
-    getShips: (timeoutMs?: number) => copyRead(callJson<ShipSnapshot[]>(`${config.agentServiceUrl}/copy/ships`, undefined, timeoutMs)),
+    getShips: (timeoutMs?: number) => copyRead(callJson<ShipSnapshot[]>(`${config.agentServiceUrl}/copy/ships`, timeoutMs)),
 
     /** Every system navigation-service knows, answered from its store alone: it never calls SpaceTraders. */
     getKnownSystems: () => callJson<{ data: KnownSystem[] }>(`${config.navigationServiceUrl}/systems`).then((r) => r.data),
 
     getCopyStatus: () => copyRead(callJson<CopyStatus>(`${config.agentServiceUrl}/copy`)),
 
-    /** The one call that makes agent-service read the game in full. Only copyReconcile.ts sends it. */
-    reconcileCopy: () =>
-      callJson<{ lastReconciledAt: string }>(`${config.agentServiceUrl}/copy/reconcile`, { method: "POST" }, RECONCILE_TIMEOUT_MS),
-
     getCopyDifferences: (after: number) =>
       callJson<CopyDifference[]>(`${config.agentServiceUrl}/copy/differences?after=${String(after)}`),
-
-    /** `timeoutMs` only for the operator's press (HAND_ACCEPT_TIMEOUT_MS); discovery keeps the default. */
-    acceptContract: (contractId: string, timeoutMs?: number) =>
-      callJson<{ agent: AgentSnapshot; contract: Contract }>(
-        `${config.agentServiceUrl}/contracts/${contractId}/accept`,
-        { method: "POST" },
-        timeoutMs
-      ),
-
-    fulfillContract: (contractId: string) =>
-      callJson<{ agent: AgentSnapshot; contract: Contract }>(
-        `${config.agentServiceUrl}/contracts/${contractId}/fulfill`,
-        { method: "POST" }
-      ),
 
     getSystemWaypoints: (systemSymbol: string) =>
       callJson<{ data: WaypointSummary[] }>(
@@ -512,52 +519,93 @@ export function createGameClients(config: {
       }
     },
 
-    orbit: (shipSymbol: string) => fleetAction(shipSymbol, "orbit"),
-    dock: (shipSymbol: string) => fleetAction(shipSymbol, "dock"),
+  };
 
-    navigate: (shipSymbol: string, waypointSymbol: string) =>
-      fleetAction<{ data: { nav: ShipSnapshot["nav"] & { flightMode?: string }; fuel?: { consumed?: { amount?: number } } } }>(shipSymbol, "navigate", { waypointSymbol }),
+  // Purchases and sells move credits, so they're owned by agent-service (which
+  // records them into its transaction history) rather than fleet-service.
+  const actions = (label: WorkLabel) => {
+    const fleetAction = <T>(shipSymbol: string, action: string, body?: unknown) =>
+      send<T>(label, `${config.fleetServiceUrl}/ships/${shipSymbol}/${action}`, body);
+    const agentShipAction = <T>(shipSymbol: string, action: string, body?: unknown) =>
+      send<T>(label, `${config.agentServiceUrl}/ships/${shipSymbol}/${action}`, body);
 
-    survey: (shipSymbol: string) =>
-      fleetAction<{ data: { surveys: SurveyData[]; cooldown: { expiration: string } } }>(
-        shipSymbol,
-        "survey"
-      ),
+    return {
+      /** `timeoutMs` only for the operator's press (HAND_ACCEPT_TIMEOUT_MS); discovery keeps the default. */
+      acceptContract: (contractId: string, timeoutMs?: number) =>
+        send<{ agent: AgentSnapshot; contract: Contract }>(label, `${config.agentServiceUrl}/contracts/${contractId}/accept`, undefined, timeoutMs),
 
-    extractWithSurvey: (shipSymbol: string, survey: SurveyData) =>
-      fleetAction<{
-        data: { extraction: { yield: { symbol: string; units: number } }; cooldown: { expiration: string } };
-      }>(shipSymbol, "extract/survey", survey),
+      fulfillContract: (contractId: string) =>
+        send<{ agent: AgentSnapshot; contract: Contract }>(label, `${config.agentServiceUrl}/contracts/${contractId}/fulfill`),
 
-    sell: (shipSymbol: string, tradeSymbol: string, units: number) =>
-      agentShipAction<{ data: { transaction: { totalPrice: number } } }>(shipSymbol, "sell", {
-        symbol: tradeSymbol,
-        units,
-      }),
+      orbit: (shipSymbol: string) => fleetAction(shipSymbol, "orbit"),
+      dock: (shipSymbol: string) => fleetAction(shipSymbol, "dock"),
 
-    // The transaction is optional in the type because it's only used to
-    // calibrate fuel cost (observations.ts) — a refuel that reports no price
-    // still refuels the ship, it just teaches us nothing.
-    refuel: (shipSymbol: string) =>
-      fleetAction<{ data?: { transaction?: { units?: number; totalPrice?: number } } } | undefined>(shipSymbol, "refuel"),
+      navigate: (shipSymbol: string, waypointSymbol: string) =>
+        fleetAction<{ data: { nav: ShipSnapshot["nav"] & { flightMode?: string }; fuel?: { consumed?: { amount?: number } } } }>(shipSymbol, "navigate", { waypointSymbol }),
 
-    purchase: (shipSymbol: string, tradeSymbol: string, units: number) =>
-      agentShipAction<{ data: { transaction: { totalPrice: number } } }>(shipSymbol, "purchase", {
-        symbol: tradeSymbol,
-        units,
-      }),
+      survey: (shipSymbol: string) =>
+        fleetAction<{ data: { surveys: SurveyData[]; cooldown: { expiration: string } } }>(
+          shipSymbol,
+          "survey"
+        ),
 
-    deliverContract: (
-      contractId: string,
-      shipSymbol: string,
-      tradeSymbol: string,
-      units: number
-    ) =>
-      callJson<{ data: { contract: Contract } }>(`${config.fleetServiceUrl}/contracts/${contractId}/deliver`, {
-        method: "POST",
-        body: JSON.stringify({ shipSymbol, tradeSymbol, units }),
-      }),
+      extractWithSurvey: (shipSymbol: string, survey: SurveyData) =>
+        fleetAction<{
+          data: { extraction: { yield: { symbol: string; units: number } }; cooldown: { expiration: string } };
+        }>(shipSymbol, "extract/survey", survey),
+
+      sell: (shipSymbol: string, tradeSymbol: string, units: number) =>
+        agentShipAction<{ data: { transaction: { totalPrice: number } } }>(shipSymbol, "sell", {
+          symbol: tradeSymbol,
+          units,
+        }),
+
+      // The transaction is optional in the type because it's only used to
+      // calibrate fuel cost (observations.ts) — a refuel that reports no price
+      // still refuels the ship, it just teaches us nothing.
+      refuel: (shipSymbol: string) =>
+        fleetAction<{ data?: { transaction?: { units?: number; totalPrice?: number } } } | undefined>(shipSymbol, "refuel"),
+
+      purchase: (shipSymbol: string, tradeSymbol: string, units: number) =>
+        agentShipAction<{ data: { transaction: { totalPrice: number } } }>(shipSymbol, "purchase", {
+          symbol: tradeSymbol,
+          units,
+        }),
+
+      deliverContract: (
+        contractId: string,
+        shipSymbol: string,
+        tradeSymbol: string,
+        units: number
+      ) =>
+        send<{ data: { contract: Contract } }>(label, `${config.fleetServiceUrl}/contracts/${contractId}/deliver`, {
+          shipSymbol,
+          tradeSymbol,
+          units,
+        }),
+    };
+  };
+
+  return {
+    ...reads,
+
+    /** agent-service's ledger, hour by hour. Unchecked on purpose: `profit_drop` checks what it judges (anomaly.ts). */
+    getEarnings: () => callJson<unknown>(`${config.agentServiceUrl}/earnings?hours=6`, EARNINGS_TIMEOUT_MS),
+
+    /** The one call that makes agent-service read the game in full. Only copyReconcile.ts sends it. */
+    reconcileCopy: () =>
+      send<{ lastReconciledAt: string }>(null, `${config.agentServiceUrl}/copy/reconcile`, undefined, RECONCILE_TIMEOUT_MS),
+
+    /** The reads and every ship and contract action, each sent with `label`. */
+    forWork: (label: WorkLabel) => ({ ...reads, ...actions(label) }),
   };
 }
 
-export type GameClients = ReturnType<typeof createGameClients>;
+/** What the service holds: the reads and the reconcile. It can send no action. */
+export type UnlabelledClients = ReturnType<typeof createGameClients>;
+
+/** The reads every client has, labelled or not. */
+export type GameReads = Omit<UnlabelledClients, "getEarnings" | "reconcileCopy" | "forWork">;
+
+/** A labelled client: what the FSMs and the accept calls use. */
+export type GameClients = ReturnType<UnlabelledClients["forWork"]>;

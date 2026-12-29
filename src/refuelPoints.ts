@@ -3,7 +3,7 @@
  * trait or a fuel station's type is not evidence.
  */
 
-import { UpstreamCallError, type GameClients, type MarketData, type WaypointSummary } from "./gameClients";
+import { UpstreamCallError, type GameReads, type MarketData, type WaypointSummary } from "./gameClients";
 
 export const isMarketplace = (w: WaypointSummary): boolean => w.traits.some((t) => t.symbol === "MARKETPLACE");
 
@@ -13,7 +13,7 @@ export const sellsFuel = (market: MarketData | null): boolean =>
 
 /** The stored row, or null where there is none or it cannot be read. */
 async function storedMarket(
-  clients: GameClients,
+  clients: GameReads,
   waypointSymbol: string,
   onUnread?: (err: UpstreamCallError) => void
 ): Promise<MarketData | null> {
@@ -29,7 +29,7 @@ async function storedMarket(
 }
 
 /** What the stored row says, for a decision that must not fail on it: no row or an unreadable one is a no. */
-export const storedSellsFuel = async (clients: GameClients, waypointSymbol: string): Promise<boolean> =>
+export const storedSellsFuel = async (clients: GameReads, waypointSymbol: string): Promise<boolean> =>
   sellsFuel(await storedMarket(clients, waypointSymbol));
 
 /**
@@ -38,7 +38,7 @@ export const storedSellsFuel = async (clients: GameClients, waypointSymbol: stri
  * read, for a caller that must not take that as "no FUEL" when it ends in no route.
  */
 export async function storedRefuelPoints(
-  clients: GameClients,
+  clients: GameReads,
   waypoints: WaypointSummary[],
   onUnread?: (err: UpstreamCallError) => void
 ): Promise<{ refuelPoints: Set<string>; unread: Set<string> }> {

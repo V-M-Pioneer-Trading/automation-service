@@ -1,7 +1,8 @@
 import type { Pool } from "pg";
 import { ContractRepo, type ContractRecord, type ContractStatus } from "../contractRepo";
+import type { FakeClients } from "../testSupport/fakeGameClients";
 import { discoverAndEvaluateContracts } from "../contractDiscovery";
-import type { Contract, GameClients, ShipSnapshot } from "../gameClients";
+import type { Contract, ShipSnapshot } from "../gameClients";
 import type { EventLog } from "../eventLog";
 import type { Planner } from "../planner";
 import { createPool, migrate } from "../db";
@@ -63,7 +64,7 @@ describe("contract refresh from the game's unitsFulfilled (meta#279)", () => {
     discoverAndEvaluateContracts({
       contracts: repo,
       events: {} as EventLog,
-      clients: { getContracts: () => Promise.resolve(list) } as unknown as GameClients,
+      clients: { getContracts: () => Promise.resolve(list) } as unknown as FakeClients,
       planner: {} as Planner,
       ship: {} as ShipSnapshot,
       now: new Date("2026-01-01T00:00:00Z"),

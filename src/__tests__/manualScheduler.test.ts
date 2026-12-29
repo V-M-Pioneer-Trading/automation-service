@@ -5,17 +5,16 @@ import { ContractRepo, type ContractRecord } from "../contractRepo";
 import { createPool, migrate } from "../db";
 import { EventLog } from "../eventLog";
 import { TASK_EVENT_PREDICATE } from "../fleetEvents";
-import type { GameClients, ShipSnapshot } from "../gameClients";
+import type { ShipSnapshot } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { dropManualTask } from "../manualTaskDrop";
 import { MarketIntelRepo } from "../marketIntelRepo";
-import { MetricsRepo } from "../metrics";
 import { ObservationRepo } from "../observations";
 import type { Planner, TargetAssignment } from "../planner";
 import { FleetScheduler } from "../scheduler";
 import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
-import { fakeGameClients } from "../testSupport/fakeGameClients";
+import { fakeGameClients, type FakeClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { withTransaction } from "../transaction";
@@ -69,7 +68,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
   });
 
   /** Every call recorded; the fleet read and an empty contract list answered, anything else rejects (fakeGameClients). */
-  const recordingClients = (extra: Partial<GameClients> = {}): GameClients =>
+  const recordingClients = (extra: Partial<FakeClients> = {}): FakeClients =>
     fakeGameClients({
       getShips: () => {
         calls.push("getShips");
@@ -96,7 +95,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
   /** Every call but the tick's fleet read (meta#198: one `getShips` per tick whatever the ships' state). */
   const shipCalls = () => calls.filter((c) => c !== "getShips");
 
-  const build = (clients: GameClients = recordingClients(), replanIntervalMs = 300_000) => {
+  const build = (clients: FakeClients = recordingClients(), replanIntervalMs = 300_000) => {
     const knobs = new KnobRepo(pool);
     const s = new FleetScheduler({
       state,
@@ -491,7 +490,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
 
   describe("anomaly checks", () => {
     const checks = async (task: ShipTask | null) => {
-      const checker = new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), new EventLog(pool, clock), new MetricsRepo(pool, clock));
+      const checker = new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), new EventLog(pool, clock), null);
       const types = (task === null ? [] : checker.runShipChecks(SHIP, task, await new KnobRepo(pool).getValues())).map((c) => c.type);
       return types;
     };

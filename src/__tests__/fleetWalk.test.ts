@@ -5,7 +5,7 @@ import { ContractRepo, type ContractRecord } from "../contractRepo";
 import { createPool, migrate } from "../db";
 import { EventLog } from "../eventLog";
 import { REPEATED_DENIED_EVENT } from "../fleetEvents";
-import { UpstreamCallError, type Contract, type GameClients, type ShipSnapshot, type WaypointSummary } from "../gameClients";
+import { UpstreamCallError, type Contract, type ShipSnapshot, type WaypointSummary } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
 import { ObservationRepo } from "../observations";
@@ -15,7 +15,7 @@ import { AUTOPILOT_ACTOR } from "../autopilotLifecycle";
 import { FleetScheduler, REPEATED_DENIED_THRESHOLD } from "../scheduler";
 import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
-import { fakeGameClients } from "../testSupport/fakeGameClients";
+import { fakeGameClients, type FakeClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
 
@@ -129,7 +129,7 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
     return effect();
   };
 
-  const clients = (): GameClients =>
+  const clients = (): FakeClients =>
     fakeGameClients({
       getShips: () => {
         calls.push("getShips");

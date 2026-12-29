@@ -8,6 +8,16 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## The autopilot's work is labelled, and `profit_drop` reads agent-service (meta#476)
+
+The money is counted in agent-service (meta#474, meta#475), which could not tell the autopilot's actions from hand ones.
+
+- Every sale, purchase, refuel, fulfil and accept (also the operator's press on an offer) carries `X-Work-Kind`, `X-Work-Cycle` and, on contract work, `X-Work-Contract`. An action without a label no longer compiles.
+- One identity per mining run, contract trip with its delivery, or scout assignment, stored in the new column `ship_task.cycle_id` before the first action and shown as `cycleId` on the ship task reads. A skipped delivery ends the trip.
+- `profit_drop` judges the autopilot's money of `GET /earnings?hours=6` instead of the metrics rollup, so what is traded by hand never fires it. The rollup itself stays for now.
+- **Roll forward only.** An older image sends no labels and leaves old identities on the rows. If it was rolled back anyway, run `UPDATE ship_task SET cycle_id = NULL` with the service stopped before the new image starts.
+- Needs agent-service with `/earnings` (meta#475). No new game request, route or knob.
+
 ## A ship is only given targets it can leave again (meta#456)
 
 The planner asked whether a ship could reach a target, never whether it could leave it, and a part-full ship could be flown to its field with fuel for one way.

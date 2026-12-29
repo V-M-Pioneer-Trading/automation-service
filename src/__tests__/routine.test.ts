@@ -33,6 +33,7 @@ const task = (phase: ShipTask["phase"] = "SCOUT_TRAVEL"): ShipTask => ({
       updatedAt: NOW,
       manual: false,
       pinnedKind: null,
+      cycleId: null,
     },
     "X1-MARKET"
   ),

@@ -82,6 +82,8 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   // kind to the ship. Only the pin/unpin routes write it, as with `manual`. No
   // CHECK: the route validates, and the list of kinds will grow.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS pinned_kind TEXT`);
+  // meta#476: the identity of the work under way. An image from before it leaves it on the rows, so roll forward only.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS cycle_id TEXT`);
 
   // The autopilot's lifecycle (owner decision Q29): one row, the last status
   // and mode an operator (or a restart) set. A boot restores it, except that

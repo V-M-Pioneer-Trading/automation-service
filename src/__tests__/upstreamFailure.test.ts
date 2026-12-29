@@ -3,8 +3,8 @@ import { AutopilotState } from "../autopilotState";
 import { ContractRepo } from "../contractRepo";
 import { createPool, migrate } from "../db";
 import { EventLog } from "../eventLog";
-import type { GameClients, ShipSnapshot, UpstreamFailureKind } from "../gameClients";
-import { classifyUpstreamStatus, createGameClients, UpstreamCallError } from "../gameClients";
+import type { ShipSnapshot, UpstreamFailureKind } from "../gameClients";
+import { classifyUpstreamStatus, createGameClients, UpstreamCallError, type UnlabelledClients } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
 import { ObservationRepo } from "../observations";
@@ -13,7 +13,7 @@ import { FleetScheduler, UNRELATED_FAILURE_RETRY_MULTIPLIER } from "../scheduler
 import type { ShipTask } from "../shipTaskRepo";
 import { ShipTaskRepo } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
-import { fakeGameClients } from "../testSupport/fakeGameClients";
+import { fakeGameClients, type FakeClients } from "../testSupport/fakeGameClients";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { startStub, type Stub } from "../testSupport/stubServers";
@@ -154,14 +154,16 @@ describe("the scheduler branches on the verdict, not the status code", () => {
    * contract at CONTRACT_DELIVER never orbits, so an orbit-only stub let it
    * succeed and made the test about something else entirely.
    */
-  const arrange = (err: unknown, override?: GameClients, hold: { symbol: string; units: number }[] = [], at?: string) => {
+  const arrange = (err: unknown, override?: UnlabelledClients, hold: { symbol: string; units: number }[] = [], at?: string) => {
     let n = 0;
     const nextError = () => (typeof err === "function" ? (err as (tick: number) => unknown)(n++) : err);
     const clients =
       override ??
-      (new Proxy({} as GameClients, {
-        get: (_target, prop: string) =>
-          prop === "getShips"
+      (new Proxy({} as FakeClients, {
+        get: (_target, prop: string, self: FakeClients) =>
+          prop === "forWork" // the labelled client is this same failing one, or an action would fail for the wrong reason
+            ? () => self
+            : prop === "getShips"
             ? () => Promise.resolve([ship(hold, at)])
             // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the rejection reason is the test input (deliberately not always an Error)
             : () => Promise.reject(nextError()),

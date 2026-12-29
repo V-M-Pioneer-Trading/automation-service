@@ -3,7 +3,7 @@ import { AutopilotState } from "../autopilotState";
 import { ContractRepo } from "../contractRepo";
 import { createPool, migrate } from "../db";
 import { EventLog } from "../eventLog";
-import type { GameClients, NavRoute, ShipSnapshot } from "../gameClients";
+import type { NavRoute, ShipSnapshot } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
 import { ObservationRepo } from "../observations";
@@ -13,7 +13,7 @@ import { idleTask, ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
 import { travelTo } from "../taskFsm";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { FakeClock } from "../testSupport/fakeClock";
-import { fakeGameClients } from "../testSupport/fakeGameClients";
+import { fakeGameClients, type FakeClients } from "../testSupport/fakeGameClients";
 import { makeFlakyPool } from "../testSupport/flakyPool";
 import { resetDatabase } from "../testSupport/resetDatabase";
 
@@ -72,7 +72,7 @@ describe("flight observations (meta#392)", () => {
   });
 
   // The stored waypoints travel judges fuel over (meta#457): no game call, so not recorded.
-  const getSystemWaypoints: GameClients["getSystemWaypoints"] = () =>
+  const getSystemWaypoints: FakeClients["getSystemWaypoints"] = () =>
     Promise.resolve([
       { symbol: "X1-A", type: "PLANET", x: 0, y: 0, traits: [] },
       { symbol: "X1-B", type: "PLANET", x: 3, y: 4, traits: [{ symbol: "MARKETPLACE" }] },
@@ -80,7 +80,7 @@ describe("flight observations (meta#392)", () => {
   const getStoredMarket = () => Promise.resolve({ symbol: "X1-B", exchange: [{ symbol: "FUEL" }] });
 
   // Every call is recorded; an unstubbed one rejects.
-  const clients = (): GameClients =>
+  const clients = (): FakeClients =>
     fakeGameClients({
       getSystemWaypoints,
       getStoredMarket,
@@ -227,7 +227,7 @@ describe("flight observations (meta#392)", () => {
         {
           task: { ...idleTask({ shipSymbol: SHIP } as ShipTask), taskKind: "scout", phase: "SCOUT_TRAVEL" },
           ship: snapshot,
-          clients: fakeGameClients({ getSystemWaypoints, getStoredMarket, navigate: () => Promise.resolve({ data }) as ReturnType<GameClients["navigate"]> }),
+          clients: fakeGameClients({ getSystemWaypoints, getStoredMarket, navigate: () => Promise.resolve({ data }) as ReturnType<FakeClients["navigate"]> }),
           clock,
         },
         "X1-B",

@@ -4,7 +4,6 @@ import { UpstreamCallError } from "../gameClients";
 import { EventLog } from "../eventLog";
 import { KnobRepo, type KnobValues } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
-import { MetricsRepo } from "../metrics";
 import { STALLED_REPICK_WAIT_MS } from "../scheduler";
 import type { ShipTask } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
@@ -57,7 +56,7 @@ describe("the sell market tick (meta#393)", () => {
     const state = new AutopilotState();
     state.arm("live");
     const later = new FakeClock(new Date(rig.clock.now().getTime() + HOUR));
-    const checker = new AnomalyChecker(later, state, new MarketIntelRepo(rig.pool, later), new EventLog(rig.pool, later), new MetricsRepo(rig.pool, later));
+    const checker = new AnomalyChecker(later, state, new MarketIntelRepo(rig.pool, later), new EventLog(rig.pool, later), null);
     return checker.runShipChecks(SHIP, task, knobs);
   };
   const selected = async () => (await rig.events("mining_market_selected")).at(0)?.detail;
@@ -123,7 +122,8 @@ describe("the sell market tick (meta#393)", () => {
     expect((await rig.events("mining_no_market_found")).map((e) => e.detail)).toEqual([
       { shipSymbol: SHIP, tradeSymbol: "IRON_ORE", outOfRange: 1 },
     ]);
-    expect(await rig.tasks().get(SHIP)).toEqual(before); // untouched, so the idle clock keeps running
+    // Only the cycle identity is new (meta#476): updated_at stands, so the idle clock keeps running.
+    expect(await rig.tasks().get(SHIP)).toEqual({ ...before, cycleId: expect.any(String) as string });
     const idle = shipChecks(await rig.tasks().getOrCreate(SHIP), await new KnobRepo(rig.pool).getValues());
     expect(idle.map((a) => a.type)).toContain("ship_idle");
   });

@@ -11,11 +11,11 @@ import type { Express } from "express";
 import type { Pool } from "pg";
 import request from "supertest";
 import { createPool, migrate } from "../db";
-import { UpstreamCallError, type Contract, type GameClients, type MarketData, type ShipSnapshot, type SurveyData } from "../gameClients";
+import { UpstreamCallError, type Contract, type MarketData, type ShipSnapshot, type SurveyData } from "../gameClients";
 import type { PauseState } from "../pauseState";
 import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
 import { bearer, machineBearer } from "./authTokens";
-import { fakeGameClients } from "./fakeGameClients";
+import { fakeGameClients, type FakeClients } from "./fakeGameClients";
 import { forceFleetTick, stopBackgroundSchedulers } from "./appHooks";
 import { createTestApp } from "./createTestApp";
 import { databaseUrl } from "./databaseUrl";
@@ -32,7 +32,7 @@ export const T0 = new Date("2026-01-01T00:00:00Z");
 export const BASE = "/api/automation/v1/autopilot";
 
 /** Every GameClients method that reads and nothing else; the rest of a call log is a dispatch. */
-const READS = new Set(["getShip", "getShips", "getKnownSystems", "getContracts", "getMarket", "getFreshMarket", "getStoredMarket", "getSystemWaypoints", "getAgent", "getCopyStatus", "getCopyDifferences"]);
+const READS = new Set(["getShip", "getShips", "getKnownSystems", "getContracts", "getMarket", "getFreshMarket", "getStoredMarket", "getSystemWaypoints", "getAgent", "getCopyStatus", "getCopyDifferences", "getEarnings"]);
 
 export const contractOf = (id: string): Contract => ({
   id,
@@ -118,10 +118,10 @@ export class FakeGame {
     }
   }
 
-  /** Every GameClients method, by type: adding one to the real clients fails to compile here until it is counted too. */
-  readonly clients: GameClients = fakeGameClients(this.stubs() as unknown as Partial<GameClients>);
+  /** Every method of both client types, by type: adding one to the real clients fails to compile here until it is counted too. */
+  readonly clients: FakeClients = fakeGameClients(this.stubs() as unknown as Partial<FakeClients>);
 
-  private stubs(): Record<keyof GameClients, (...args: never[]) => Promise<unknown>> {
+  private stubs(): Record<Exclude<keyof FakeClients, "forWork">, (...args: never[]) => Promise<unknown>> {
     const counted =
       (method: string, answer: () => unknown = () => ({})) =>
       async () => {
@@ -137,6 +137,7 @@ export class FakeGame {
         return await counted("getShip", () => structuredClone(this.ship))();
       },
       getAgent: counted("getAgent", () => ({ credits: 100_000 })),
+      getEarnings: counted("getEarnings"),
       getContracts: counted("getContracts", () => structuredClone(this.offered)),
       acceptContract: counted("acceptContract"),
       fulfillContract: counted("fulfillContract"),
@@ -187,11 +188,12 @@ export class FakeGame {
 /** The game the next `createApp` talks to; set by the rig before the app exists. */
 export const current: { game: FakeGame | null } = { game: null };
 
-export const delegatingClients = (): GameClients =>
-  new Proxy({} as GameClients, {
+export const delegatingClients = (): FakeClients =>
+  new Proxy({} as FakeClients, {
     get:
-      (_t, prop: string) =>
+      (_t, prop: string, self: FakeClients) =>
       (...args: unknown[]) => {
+        if (prop === "forWork") return self;
         if (current.game === null) return Promise.reject(new Error("no FakeGame installed"));
         return (current.game.clients as unknown as Record<string, (...a: unknown[]) => unknown>)[prop](...args);
       },

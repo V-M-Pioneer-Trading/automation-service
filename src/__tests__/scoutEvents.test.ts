@@ -35,6 +35,7 @@ const task = (overrides: Partial<ShipTask> = {}): ShipTask => ({
   updatedAt: NOW,
   manual: false,
   pinnedKind: null,
+  cycleId: null,
   ...overrides,
 });
 
