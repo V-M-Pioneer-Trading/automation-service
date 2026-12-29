@@ -65,7 +65,7 @@ These rules apply before any of it matters:
 | Rule | What it means |
 |---|---|
 | **Nothing that earns nothing** | A score at or below zero is not a candidate. That is what makes `mine.taskWeight = 0` an off switch rather than a demotion, and what keeps a contract that can only lose money on the ground. |
-| **Cash floor** | Work whose estimated cost would drop credits below `credit.reserveFloor` is removed from consideration, not scored against. If everything reachable would breach it, the ship deliberately idles. Running out of money for fuel is not recoverable in SpaceTraders, so the floor defaults to a real reserve rather than zero. The floor is judged on the balance minus what contracts already assigned to a ship still have to buy (meta#198), so two ships are never given two contracts the balance covers only one at a time. Fuel for mining and scouting already under way is not held back. |
+| **Cash floor** | Work whose estimated cost would drop credits below `credit.reserveFloor` is removed from consideration, not scored against. If everything reachable would breach it, the ship deliberately idles. Running out of money for fuel is not recoverable in SpaceTraders, so the floor defaults to a real reserve rather than zero. Contract discovery applies it before accepting too (meta#465). The floor is judged on the balance minus what contracts already assigned to a ship still have to buy (meta#198), so two ships are never given two contracts the balance covers only one at a time. Fuel for mining and scouting already under way is not held back. |
 | **What a ship can do** | A kind of work the stored ship cannot do (no mining laser or surveyor for mining, no cargo hold for contracts) is never assigned to it, pinned or not (meta#198). A ship with no fuel tank (a probe) flies without fuel: no range limit, no fuel cost, never refuels. Contract discovery, which accepts contracts, runs only for an idle ship that may and can work one. |
 | **Charted systems only** | The planner runs only for a ship whose system navigation-service lists as charted (meta#198); a ship anywhere else waits without a task, logged once, until the system is opened on the map. Planning never makes navigation-service walk a system. |
 | **Reachability** | A target the ship can't route to isn't a candidate. Routing is fuel-aware: a leg costing more fuel than the tank is impossible, and an intermediate stop must sell FUEL (meta#394). The ship flies those stops, refuelling at each (meta#457). |
@@ -255,7 +255,7 @@ change lands in the event log with the caller's verified `sub` as its actor.
 |---|---|---|
 | `mine.taskWeight` | `1` | How much to favour mining. `0` disables it. |
 | `contract.taskWeight` | `1` | How much to favour contracts, same units. `0` disables them. |
-| `contract.minProfitThreshold` | `0` | Minimum expected profit to accept a contract. Raise to be pickier. |
+| `contract.minProfitThreshold` | `0` | Minimum expected profit to accept a contract. Raise to be pickier. `credit.reserveFloor` can refuse a contract that clears it. |
 | `scout.creditsPerRefresh` | `500` | What refreshing one market's prices is worth. `0` disables scouting. |
 | `scout.stalenessThresholdHours` | `0.5` | Staleness at which a refresh is worth its full value. |
 | `credit.reserveFloor` | `5000` | Cash floor the planner will never spend past. `0` switches the protection off. |
@@ -406,7 +406,16 @@ stateDiagram-v2
 Right before every assignment decision, any contract not yet seen is discovered
 and evaluated: cheapest in-system market selling the deliverable, fuel-aware
 route through it to the destination, `profit = payment − procurement − travel`.
-Anything clearing `contract.minProfitThreshold` is accepted on the spot.
+Travel counts every trip the load needs with the ship's hold (meta#465): ship to
+market to destination, then back and forth for each further load. The estimate
+uses the one price the goods have when the contract is evaluated.
+
+Anything clearing `contract.minProfitThreshold` is accepted on the spot, unless
+its cost would take the credits below `credit.reserveFloor`: the balance plus the
+advance, less what assigned and accepted but unworked contracts have still to
+buy, less this contract's cost. Such a refusal is logged with
+`reason: "reserve-floor"` and is final, but the offer can be accepted by hand
+(the contracts read shows it as `below-threshold`).
 
 This runs **inline, not as a background job**. An earlier version used a
 background scheduler and it raced the planner: a freshly discovered,
@@ -416,7 +425,9 @@ contracts are additive, never a dependency.
 
 Each trip buys as much of the contract's good as the hold has room for,
 counting only that good toward what's still owed, and loops back to the market
-while units remain.
+while units remain. The travel steps plan refuel stops for all loads still to
+buy, so a ship may refuel before it leaves although this trip alone would not
+need it.
 
 ### Scouting
 
@@ -1067,6 +1078,9 @@ Everything the implementation deliberately doesn't do yet, in one place.
   ignored). Which ship takes a contract when several could is the first in that order whose best target it is, and
   in shadow mode each ship is previewed alone, so several may preview the same contract.
 - **One system.** Every candidate must be in the ship's current system.
+- **A contract's goods are estimated at one price** (meta#465): units times the
+  cheapest price seen at evaluation. A price that rises as we buy is not counted
+  ([meta#472](https://github.com/V-M-Pioneer-Trading/meta/issues/472)).
 - **Contracts evaluate only their first deliverable.** Multi-good contracts
   aren't supported. Only the first deliverable's `unitsFulfilled` is read back from the game (meta#279), so a contract with two
   deliverables whose first was delivered by hand shows 0 owed and is retried at `CONTRACT_FULFILL` (known limit).

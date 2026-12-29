@@ -2,7 +2,7 @@ import type { Pool } from "pg";
 import { AUTOPILOT_ACTOR } from "./autopilotLifecycle";
 import type { AutopilotMode, AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
-import { discoverAndEvaluateContracts } from "./contractDiscovery";
+import { discoverAndEvaluateContracts, goneContract } from "./contractDiscovery";
 import { decideHandWork } from "./contractHandWork";
 import type { HandWork } from "./contractHandWork";
 import { ContractRepo } from "./contractRepo";
@@ -171,13 +171,6 @@ function shadowDecisionKey(assignment: TargetAssignment): string {
     case "none": return "none";
   }
 }
-
-/** A contract that is not in the copy or past its deadline can no longer be delivered. */
-const goneContract = (game: Contract | undefined, now: Date): GoneContract => {
-  if (game === undefined) return "dead";
-  if (game.fulfilled) return "fulfilled";
-  return Date.parse(game.terms.deadline) > now.getTime() ? "live" : "dead";
-};
 
 /**
  * Drives every ship of agent-service's stored copy (meta#198) — mining, contract or scout, whichever the planner
@@ -964,7 +957,7 @@ export class FleetScheduler {
   private async discoverContracts(ship: ShipSnapshot): Promise<void> {
     const { clients, planner, events, contracts } = this.deps;
     try {
-      await discoverAndEvaluateContracts({ contracts, events, clients, planner, ship, isArmedLive: () => this.isArmedLive() });
+      await discoverAndEvaluateContracts({ contracts, events, clients, planner, ship, now: this.deps.clock.now(), isArmedLive: () => this.isArmedLive() });
     } catch (err) {
       await events.append("contract_discovery_error", {
         request: logFailure("contract_discovery_error", err),

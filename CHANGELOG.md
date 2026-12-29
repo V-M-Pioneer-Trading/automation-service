@@ -8,6 +8,14 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Contracts are priced for every trip and accepting keeps the reserve floor (meta#465)
+
+A contract was priced for one trip, and accepting never looked at `credit.reserveFloor`.
+
+- A load larger than the hold is priced for every trip (distance, fuel cost, cycle time), and a ship's score counts its own trips. Rows accepted earlier hold a one-trip distance, so their extra trips lower their score.
+- Discovery declines a contract whose cost would take the credits below the floor (`contract_evaluated` with `reason: "reserve-floor"`), after what assigned and unworked accepted contracts have still to buy. The decline is final; the offer can be accepted by hand.
+- On a contract of several trips a ship refuels where the rest of the contract needs it. No new SpaceTraders request to evaluate, score or accept; no migration, route, knob or schema change.
+
 ## A dead-man switch watches the autopilot from outside (meta#48)
 
 Anomaly detection lives inside this service, so a dead service or host paged nobody.
