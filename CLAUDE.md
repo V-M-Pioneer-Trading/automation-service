@@ -166,7 +166,7 @@ for callers who look there first.
   is logged once per spell, from memory like `reportedNoTarget`; the ship's next
   other result ends the spell. The entry (`stalls`) also holds the step back for
   `STALLED_REPICK_WAIT_MS` (10 min) unless its `stallKey` changed, because a
-  pick reads every market. A failed re-pick re-keys on the row it just wrote.
+  pick reads every market. The wait gates a sell-market pick only: in any other state the entry is dropped.
 - **Persist order: task → observations → event.** Readers of an event can
   trust the state it describes is already visible. Observation writes are
   best-effort (caught, logged as `observation_write_error`); the task save is

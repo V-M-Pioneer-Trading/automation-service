@@ -62,3 +62,4 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-29 README.md:372: was (no line) → now the 10 minute wait of a stalled ship, see src/scheduler.ts `STALLED_REPICK_WAIT_MS`; why: meta#393
 - 2026-12-29 README.md:1052: was "the reserve-floor safety margin, not scoring order" → now every use of the fuel price prior, see src/scoring.ts `rankSellMarkets`; why: meta#393
 - 2026-12-29 CLAUDE.md:167: was (no line) → now the wait and `stallKey`, see src/scheduler.ts; why: meta#393
+- 2026-12-29 CLAUDE.md:169: was "a failed re-pick re-keys on the row" → now the wait gates a sell-market pick only, see src/scheduler.ts `stepShip`; why: meta#393

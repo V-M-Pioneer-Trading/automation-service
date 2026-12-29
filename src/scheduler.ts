@@ -607,6 +607,10 @@ export class FleetScheduler {
     // happens and the result is discarded below. The FSM's own awaits before its game call (a market read before a
     // sale) remain "the step in flight".
     if (this.deps.state.getStatus() === "paused" && !hasPendingWait(task)) return;
+    // The wait holds back a sell-market pick only. An entry left in any other state is from a task that is over.
+    if (!(task.taskKind === "mining" && task.phase === "TRAVEL_TO_MARKET" && task.marketWaypoint === null)) {
+      this.stalls.delete(shipSymbol);
+    }
     const stall = this.stalls.get(shipSymbol);
     if (stall !== undefined) {
       const now = this.deps.clock.now().getTime();
@@ -622,7 +626,6 @@ export class FleetScheduler {
       // A refusal the stored copy explains (meta#304) is applied, not counted.
       if (await this.reconcileHandWork(task)) return;
       await this.handleTickFailure(task, err);
-      await this.rekeyStall(ship);
       return;
     }
     if (result === null) return; // still waiting
@@ -671,14 +674,6 @@ export class FleetScheduler {
     await this.recordObservations(result.observations, shipSymbol);
     if (!isIdle(task) && isIdle(result.task)) await this.recordDwell(task);
     await events.append(result.event, result.detail);
-  }
-
-  /** A failed re-pick writes its failure count to the row; that write is ours and must not end the wait. */
-  private async rekeyStall(ship: ShipSnapshot): Promise<void> {
-    const stall = this.stalls.get(ship.symbol);
-    if (stall === undefined) return;
-    const row = await this.deps.tasks.get(ship.symbol);
-    if (row !== null) this.stalls.set(ship.symbol, { ...stall, key: stallKey(row, ship) });
   }
 
   /**

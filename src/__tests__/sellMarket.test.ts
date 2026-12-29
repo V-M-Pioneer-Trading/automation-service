@@ -1,5 +1,6 @@
 import { AnomalyChecker } from "../anomaly";
 import { AutopilotState } from "../autopilotState";
+import { UpstreamCallError } from "../gameClients";
 import { EventLog } from "../eventLog";
 import { KnobRepo, type KnobValues } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
@@ -208,6 +209,35 @@ describe("the sell market tick (meta#393)", () => {
       expect(attempts).toBe(1);
       await step();
       expect(attempts).toBe(2);
+    });
+
+    /** The row is rewritten as a new task: an empty hold, and a flight to the field as its first step. */
+    const newTask = async () => {
+      rig.game.ship.cargo = { units: 0, capacity: 1, inventory: [] };
+      await rig.seed({ phase: "TRAVEL_TO_ASTEROID", tradeSymbol: null });
+    };
+
+    it("does not hold back a new task whose first flight fails", async () => {
+      await stalled();
+      let attempts = 0;
+      rig.game.clients.navigate = () => {
+        attempts++;
+        return Promise.reject(new UpstreamCallError("fleet-service down", "unavailable"));
+      };
+      await newTask();
+      await step(3);
+      expect(attempts).toBe(3);
+    });
+
+    it("does not hold back a new task given in flight, once the ship lands", async () => {
+      await stalled();
+      rig.game.ship.nav.status = "IN_TRANSIT";
+      await newTask();
+      await step(2);
+      expect(rig.game.count("navigate")).toBe(0);
+      rig.game.ship.nav.status = "IN_ORBIT";
+      await step();
+      expect(rig.game.count("navigate")).toBe(1);
     });
   });
 });
