@@ -774,17 +774,9 @@ lifecycle](#autopilot-lifecycle)). It is recorded at boot and paged by the
 first anomaly tick through the same redelivery path a missed page takes, so it
 triggers no replan.
 
-### Metrics rollups
-
-A background scheduler persists one rollup per tick, each covering the window
-since the last one ended: credits/hour (mining sells plus both contract
-payments, not netted against costs), units extracted, and error rate — the
-latter over every ship-task event, not mining's alone. On restart it resumes from the last
-persisted window end, so there's no gap and no double count.
-
 ### Retention
 
-Another background loop (meta#42) keeps `event_log`, `metrics_rollup` and
+Another background loop (meta#42) keeps `event_log` and
 `flight_observation` (meta#392) to a fixed **30 days** (`RETENTION_DAYS`; deliberately not a knob, so nothing can
 shorten the audit trail at runtime). Each tick (`RETENTION_INTERVAL_MS`,
 default one minute) deletes at most 5,000 rows per table, oldest first, so a
@@ -794,23 +786,21 @@ is housekeeping, not a game action. A failed prune of one table is logged and
 retried on the next tick; it stops neither the other tables' prunes nor any
 other loop.
 
-`flight_observation` rows simply go once older than 30 days. In the other two
-tables it never takes what something still reads. Rows go only when they are older
+`flight_observation` rows simply go once older than 30 days. In the event log it never takes what something still reads. Rows go only when they are older
 than the **horizon**: 30 days ago, or the oldest row of the newest page if that
 is older.
 
-- 30 days is far behind the longest window read from either of those two tables (the
+- 30 days is far behind the longest window read from the event log (the
   digest's 7 days; every anomaly window, whose knobs top out at 48 hours), and
   a test fails if a reader's window outgrows it;
-- the newest page — 1,000 events and 200 rollups, the most
-  `GET /autopilot/events` and `GET /metrics/context` serve, and the rollup a
-  restart resumes from — stays whatever its age;
+- the newest page — 1,000 events, the most
+  `GET /autopilot/events` serves — stays whatever its age;
 - the newest `agent_credits_snapshot`, `armed`, `paused` and `aborted` before
   the horizon stay too, because "the balance at or before this moment" and
   "when was the fleet last armed" have no lower bound in time. A fleet armed
   two months ago is still known to be armed since then.
 
-All three deletes reach old rows through time indexes; a test checks the query
+Both deletes reach old rows through time indexes; a test checks the query
 plans.
 
 `npm run replay -- --since` can only reach back as far as the event log does.
@@ -844,7 +834,7 @@ request**, asks for no replan and no reconcile; it sends no credential.
   older row behind, and a reset before the first poll is caught only through
   such a row.
 - Not touched: `ship_task`, `contract`, `event_log`, `anomaly`, `knob`,
-  `metrics_rollup`, `copy_difference_cursor`. Those are other stores' business
+  `copy_difference_cursor`. Those are other stores' business
   (the copy of ships and contracts is agent-service's).
 
 ---
@@ -937,7 +927,7 @@ host asks the container directly.
 
 | | |
 |---|---|
-| `GET /metrics/context?rollupLimit=&eventLimit=` | Rollups plus recent events in one bounded response, shaped to fit an AI context window. |
+| `GET /metrics/context?eventLimit=` | Recent events in one bounded response, shaped to fit an AI context window. `rollups` is always `[]` and `rollupLimit` is ignored (meta#476). |
 | `GET /anomalies/digest?windowMinutes=&anomalyLimit=&eventLimit=` | Anomalies plus notable events for a window: lifecycle, terminal task outcomes, silent-degradation failures, dispatch contention, knob changes and clamps, and AI actions. |
 | `POST /events` | `{ type, detail }` for an external supervisor. `type` must start with `ai_`, so an external caller can log its own decisions but can never spoof a lifecycle or planner event. `detail.actor` is overwritten with the caller's verified `sub`. |
 
@@ -960,7 +950,6 @@ Invalid lifecycle transitions return `409` naming the current status.
 | `ANOMALY_WEBHOOK_FORMAT` | Body shape the webhook expects: `generic` (default; `{id, type, dedupeKey, detectedAt, detail}`) or `telegram` (`{chat_id, text, disable_web_page_preview: true}`, no `parse_mode`). Anything else refuses to start. `telegram` sends one plain-text line (type, when, a short summary built from chosen fields per type, never the raw `detail`), capped at 2000 characters |
 | `ANOMALY_TELEGRAM_CHAT_ID` | The chat a `telegram` page goes to: a numeric chat id (negative for a group) or `@channelusername`. **Required** with `ANOMALY_WEBHOOK_FORMAT=telegram`, and refused with any other format |
 | `ANOMALY_INTERVAL_MS` | Anomaly check cadence (default `60000`). Keep it below `anomaly.dedupeCooldownMinutes`: `repeated_denied` is read from events inside that window, so a slower loop can miss one |
-| `METRICS_ROLLUP_INTERVAL_MS` | Rollup cadence (default `60000`) |
 | `RETENTION_INTERVAL_MS` | Retention prune cadence, one batch per table per tick (default `60000`) |
 | `CORS_ALLOWED_ORIGIN` | Browser origin allowed to call this API (default `http://localhost:3000`) |
 | `AUTH_INTROSPECTION_URL` | auth-service's **full** introspection endpoint, `/auth/v1/introspect` included, used verbatim; e.g. `http://localhost:3005/auth/v1/introspect` (**required**). Must end in `/introspect`: the reset check reads `/status` beside it (meta#352) |
@@ -1172,12 +1161,9 @@ Everything the implementation deliberately doesn't do yet, in one place.
 
 **Operations**
 
-- **Rollups and dispatch each take a Postgres advisory lock** (meta#127), so a
-  second replica stands by rather than writing the same rollup window or
-  driving the same ship alongside the first. A standby rollup loop logs one
-  `metrics rollup standing by` line and takes over, from the holder's last
-  window, when the lock frees.
-- **Retention covers the event log, rollups and flights only** ([Retention](#retention)).
+- **Dispatch takes a Postgres advisory lock**, so a second replica stands by
+  rather than driving the same ship alongside the first.
+- **Retention covers the event log and flights only** ([Retention](#retention)).
   The two observation tables, `anomaly` and `contract` still grow
   indefinitely, much more slowly (one row per cycle, fired anomaly or
   contract). Observations are bounded at read time (recent rows only), so this

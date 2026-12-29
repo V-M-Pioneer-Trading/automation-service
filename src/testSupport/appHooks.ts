@@ -3,13 +3,13 @@
  *
  * `app.locals` is `Record<string, any>`, so calling a hook through it is an
  * unsafe call. These wrappers narrow it once. A hook that is not there (the
- * fleet and metrics hooks exist only when their scheduler does) throws a
+ * fleet hook exists only when its scheduler does) throws a
  * TypeError naming it, exactly as calling `undefined` did.
  */
 
 import type { Express } from "express";
 
-type HookName = "stopBackgroundSchedulers" | "forceAnomalyTick" | "forceCopyReconcileTick" | "forceFleetTick" | "forceMetricsTick";
+type HookName = "stopBackgroundSchedulers" | "forceAnomalyTick" | "forceCopyReconcileTick" | "forceFleetTick";
 
 function callHook(app: Express, name: HookName): Promise<void> {
   const hook = (app.locals as Partial<Record<HookName, () => Promise<void>>>)[name];
@@ -21,4 +21,3 @@ export const stopBackgroundSchedulers = (app: Express): Promise<void> => callHoo
 export const forceAnomalyTick = (app: Express): Promise<void> => callHook(app, "forceAnomalyTick");
 export const forceCopyReconcileTick = (app: Express): Promise<void> => callHook(app, "forceCopyReconcileTick");
 export const forceFleetTick = (app: Express): Promise<void> => callHook(app, "forceFleetTick");
-export const forceMetricsTick = (app: Express): Promise<void> => callHook(app, "forceMetricsTick");

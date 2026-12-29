@@ -51,14 +51,13 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `legacyScrub.ts` | `LegacyErrorTextScrubber`: the #45 background walk that removes pre-#45 error text from old rows, in small batches after listen; progress in `maintenance_progress` | fleetEvents |
 | `transaction.ts` | `withTransaction(pool, fn)` | pg |
 | `intervalLoop.ts` | `IntervalLoop`: the one guarded timer every scheduler runs on | nothing |
-| `dispatchLock.ts` | `DispatchLock`: Postgres advisory lock making "one process drives the fleet" true across processes. Two users, one key each: `dispatch:fleet` (the scheduler) and `metrics:rollup` (`MetricsScheduler`, meta#127) | pg, crypto |
+| `dispatchLock.ts` | `DispatchLock`: Postgres advisory lock making "one process drives the fleet" true across processes. One key, `dispatch:fleet` (the scheduler) | pg, crypto |
 | `fleetEvents.ts` | The event vocabulary: task progress, failed actions, credits arriving. SQL predicates only, no I/O | nothing |
 | `anomaly.ts` | `AnomalyRepo` (owns the `anomaly` table), and `AnomalyChecker` — six read-only checks that take **no `Pool` and no `KnobRepo`**: they judge, they don't retrieve | knobs (types only), marketIntel, eventLog, failureDetail. The earnings come through a function (`readEarnings`, meta#476) |
 | `anomalyScheduler.ts` | Runs checks (fleet-wide `runFleetChecks` once; `runShipChecks` for each non-manual ship of the stored copy, one `getShips` read per tick, skipped for that tick when the read fails, meta#198), dedupes, persists, delivers, requests replans | anomaly, webhookDelivery |
 | `webhookDelivery.ts` | `WebhookDelivery` (POST with retry/backoff) and the body formats (`generic`, `telegram`). `telegram` is a Bot API `sendMessage` body, plain text (never add `parse_mode`); delivered means 2xx **and** `"ok": true`, and `error_code` 429's `retry_after` counts as a `Retry-After`. **The URL holds the bot token: never log it, `String(err)` or an error's message** (undici quotes the URL in some); failed attempts log only through `describeFetchFailure` and the status/`error_code`. The chat format builds one line from fields chosen per type in `SUMMARIES`; **never the raw `detail`** (free text; before #45, upstream error text). `repeated_denied`'s `request` stays out too, as defense in depth. `deliver(anomaly, signal)` takes the anomaly scheduler's stop signal, so a shutdown never waits out a backoff or a 429 `Retry-After`; a 429 ends the tick's sending. A new anomaly type that should say more than its name adds an entry there, with only short-token or numeric fields | anomaly (types only) |
-| `metrics.ts`, `metricsScheduler.ts` | Rollups over `event_log` windows. `MetricsScheduler` takes a `Pool` and a `DispatchLock` on `metrics:rollup` each tick before any read; a standby keeps no `windowStart` and logs once; `stop()` drains, then releases (meta#127) | eventLog table, fleetEvents |
 | `universeReset.ts` | `UniverseResetWatcher` (meta#352): polls auth-service's public status for `resetDate` (once at start, then every `RESET_CHECK_INTERVAL_MS` = 60 s, fixed), and on a later date than the persisted one (`universe_reset` row) deletes `market_intel`, `mining_observation`, `travel_observation`, `flight_observation`, `dwell_observation`, stores the date and appends `universe_reset_dropped` in one transaction. No game client, no replan, no reconcile | eventLog, intervalLoop, transaction |
-| `retentionScheduler.ts` | `RetentionScheduler`: one bounded prune of `event_log`, `metrics_rollup` and `flight_observation` per tick, fixed `RETENTION_DAYS` (meta#42). What may never be deleted is the repos' call (`pruneBefore`, `pruneFlightsBefore`) | eventLog, metrics, observations |
+| `retentionScheduler.ts` | `RetentionScheduler`: one bounded prune of `event_log` and `flight_observation` per tick, fixed `RETENTION_DAYS` (meta#42). What may never be deleted is the repos' call (`pruneBefore`, `pruneFlightsBefore`) | eventLog, observations |
 | `testSupport/routeOverrides.ts` | `createAppWithRoutes`: `createApp` with its route policy or route registration swapped, for tests only (meta#158) | test-only |
 | `testSupport/fakeClock.ts`, `testSupport/fakeGameClients.ts` | The adapters for the `Clock` and `GameClients` seams. One each, shared — not one per test file | test-only |
 | `testSupport/pauseHarness.ts` | Not a second adapter: `fakeGameClients` fed an exhaustive `Record<Exclude<keyof FakeClients, "forWork">, …>` (its labelled client is itself) that counts every call (a new client method fails to compile until it is counted) and can hold one, plus a `Rig` (real app, Postgres, routes) for the pause suites (meta#197). Suites swap the app's clients with `jest.mock("../gameClients")` | fakeGameClients, createTestApp |
@@ -131,11 +130,6 @@ for callers who look there first.
   *before* releasing, or a standby would start dispatching alongside an
   in-flight tick. The lock holds a pooled connection for as long as it is
   held, so a `pool.end()` without a preceding `stop()` will wait forever.
-  The metrics rollup loop takes the same lock class under its own key
-  (`metrics:rollup`, meta#127) on the same terms: the lock comes before any
-  read, a standby writes nothing and logs one `console.warn` per spell, and
-  `stop()` drains, then releases. Its cached window start lives only while it
-  holds the lock.
 - **Discovery refreshes owed units from the list it already read** (meta#279):
   `refreshFromGame` lowers an `accepted` row to the game's remaining units (never
   raises it, never touches `assigned` rows) and marks a hand-fulfilled one `fulfilled`. It also promotes a `declined` row the copy shows accepted to `accepted` (`fulfilled` if fulfilled), `operator_accepted` true, and returns those ids so discovery logs one `contract_reconciled` each, with no game call (meta#193): the heal of a crash after the game accepted, an accept by the old Accept button (agent-service direct) and a standby replica. **Known limits:** it runs only when discovery runs (skipped for a ship pinned away from contracts, manual, or not live); its `UPDATE` waits on a press's row lock (up to 35 s), so a tick that runs discovery then waits behind a slow press; the promotion and its `contract_reconciled` event are two statements (a crash between loses the event).
@@ -490,6 +484,11 @@ for callers who look there first.
   answer is checked before it is judged, and every failure is one `earnings_read_error` line and no reason: a throw
   would end the anomaly tick, and a renamed field would read as `NaN` and fire.
 
+- **`GET /metrics/context`** is always registered and answers `rollups: []` (meta#476): the rollup, its loop and
+  `METRICS_ROLLUP_INTERVAL_MS` are gone. `rollupLimit` stays declared and ignored until ai-service and
+  spacetraders-mcp-server stop reading the field. A database may still hold `metrics_rollup`: nothing names it, and
+  dropping it is a separate decision.
+
 ## Autopilot lifecycle and restarts (Q29)
 
 - **Status and mode are persisted; live never survives a restart.** One row in
@@ -518,8 +517,8 @@ for callers who look there first.
 - **`GET /autopilot/status` awaits the restore**, and so do the two ship task reads (they swallow a failed restore like `status`, so the answer is read against the downgraded state); the entrypoint awaits it
   before `listen`, and exits 1 if it failed (the orchestrator retries).
 - **Shutdown is not an abort.** `shutdownStepsFor` runs: close the lifecycle
-  (later changes answer 503; accepted ones finish persisting) → stop all four
-  schedulers (each drains its tick; the fleet and metrics loops release their locks)
+  (later changes answer 503; accepted ones finish persisting) → stop all of the
+  schedulers (each drains its tick; the fleet loop releases its lock)
   → `server.close()` → `pool.end()`. The lifecycle closes first so nothing can
   `start()` a loop after it has been stopped, and the pool closes last because
   `DispatchLock` holds a pooled connection (see above). A step that throws
@@ -559,7 +558,7 @@ never fires one immediately.
 
 ## IntervalLoop
 
-Every scheduler (`FleetScheduler`, `AnomalyScheduler`, `MetricsScheduler`, `RetentionScheduler`)
+Every scheduler (`FleetScheduler`, `AnomalyScheduler`, `RetentionScheduler`)
 wraps an `IntervalLoop`. Semantics you can rely on:
 
 - A timer firing while a tick is in flight is dropped, not queued.
@@ -721,7 +720,7 @@ wraps an `IntervalLoop`. Semantics you can rely on:
 - **Compared as instants, forward only.** An older date keeps the store (one log line per distinct older date); an equal instant in any RFC 3339 form or as a plain date (midnight UTC) does nothing. `resetDate` missing, null, blank or unparseable, a non-200, a redirect (`redirect: "manual"`), a body over 64 KiB or a 2 s timeout is "unknown": nothing dropped, one WARN per failure streak, one INFO on recovery. Never throws out of the loop.
 - **First run (no row): store the date, and drop only if one of the five tables holds a row older than it.** A reset before the first poll is caught only through such a row (known limit, README).
 - `createApp` starts it only when given `universeReset: { statusUrl }`; `productionAppOptions(config, deps)` is the one place the real server builds its options, and `productionOptions.test.ts` pins that it carries it. `createTestApp` builds none (no timer, no request to the shared auth stub); tests drive a watcher directly, with their own counting status stub, `forceTick()`, and never `stop()` then `forceTick()`. `start()` runs one poll at once; `firstPoll()` resolves when it ended, and a test awaits it before the next `resetDatabase`.
-- Out of its reach: `ship_task` (its cycle tallies), `contract`, `event_log`, `anomaly`, `knob`, `metrics_rollup`, `copy_difference_cursor`. `universe_reset_dropped` is in the digest list.
+- Out of its reach: `ship_task` (its cycle tallies), `contract`, `event_log`, `anomaly`, `knob`, `copy_difference_cursor`. `universe_reset_dropped` is in the digest list.
 
 ## Market freshness
 
@@ -799,7 +798,6 @@ ai-service); treat them as public. Things that depend on specific types:
 |---|---|
 | `fleetEvents.ts` | **Owns the vocabulary.** Which types mean task progress, a failed action, credits arriving, a balance reading, a market selection, and the operator's stated intent |
 | `EventLog` | Turns that vocabulary into the questions callers actually ask (`creditsAt`, `lastLifecycleTransitionAt`, `earningsBetween`, `taskOutcomesBetween`, `marketsPricedSince`). Everything about *which rows mean what* goes here |
-| `MetricsRepo` | `mining_extract.units`, plus `fleetEvents`' revenue and error-rate predicates |
 | `AnomalyChecker` | Asks `EventLog` (and agent-service's `/earnings`); issues no SQL of its own |
 | `plannerDecision.ts` | `planner_assignment`, `planner_shadow_assignment` and the layout of their `detail` |
 | `/anomalies/digest` | `NOTABLE_EVENT_TYPES` in `controllers/observability.controller.ts`. The test for inclusion is "would someone be wrong about the fleet without it, and does nothing else say it?" — not "is it an error". Routine per-tick events stay out; a bounded list nobody reads is worse than no list |
@@ -807,14 +805,13 @@ ai-service); treat them as public. Things that depend on specific types:
 **Never write your own `type LIKE …`, and don't query `event_log` to answer a
 question about the fleet — ask `EventLog`.** `AnomalyChecker` used to run six of
 its own queries against it, reaching past the module that owns the table and
-restating the vocabulary in the process; it now issues no SQL at all. Two other
-modules do still read the table directly, and both are aggregating rather than
-asking: `MetricsRepo` computes a rollup, and `replay.ts` streams decisions
+restating the vocabulary in the process; it now issues no SQL at all. One other
+module still reads the table directly: `replay.ts` streams decisions
 (through `plannerDecision.ts`'s predicate, so the row *selection* is still owned
-in one place). A third such reader is a smell.
+in one place). A second such reader is a smell.
 
 Both alarms and
-the rollup used to spell these questions out separately, and drifted into
+the metrics rollup (gone, meta#476) used to spell these questions out separately, and drifted into
 agreeing with each other about the wrong thing: they counted errors that every
 task kind logs against a denominator of mining events only, so a contract-only
 window read as a 100% error rate; and they proved earnings with `mining_sell`
@@ -881,25 +878,25 @@ covers the scrubber (batches, resume, stop mid-batch and mid-pause, retry,
 idempotence) and the read side.
 
 **Retention (meta#42).** `event_log` is append-only for writers, not forever:
-`RetentionScheduler` calls `EventLog.pruneBefore`, `MetricsRepo.pruneBefore`
+`RetentionScheduler` calls `EventLog.pruneBefore`
 and `ObservationRepo.pruneFlightsBefore` once a tick, each in its own `try`
 (`flight_observation` has no horizon: every row older than `RETENTION_DAYS` goes,
-`pruneFlightsStatement`). For the first two, one `DELETE … WHERE id IN (oldest n before
+`pruneFlightsStatement`). For the event log, one `DELETE … WHERE id IN (oldest n before
 the horizon)` each (5000 rows). The **horizon** is the older of
 now − `RETENTION_DAYS` (30, a constant, not a knob) and the oldest row of the
-newest page. The SQL lives in `pruneEventsStatement` / `pruneRollupsStatement`
+newest page. The SQL lives in `pruneEventsStatement`
 so the test can `EXPLAIN` it: the horizon is read through a scalar sub-select,
-never joined, so `occurred_at < (…)` / `window_end < (…)` stays an Index Cond
-on the existing time indexes (no new index), and the kept rows are one
+never joined, so `occurred_at < (…)` stays an Index Cond
+on the existing time index (no new index), and the kept rows are one
 `LATERAL max(occurred_at)` probe per type on `event_log_type_occurred_at_idx`. Rules
 that keep it from changing any reader's answer:
-- `RETENTION_DAYS` is behind the longest window read from either of those two tables. **A new
+- `RETENTION_DAYS` is behind the longest window read from the event log. **A new
   reader, or a wider window on an existing one, must stay inside it** —
   `retention.test.ts` lists every window (digest max, anomaly window knob
   maxes, `market_stale`'s 24h, replay's default `--since`)
   and fails when one outgrows it.
-- The newest `MAX_EVENT_PAGE` / `MAX_ROLLUP_PAGE` rows are never deleted;
-  the controllers' list limits are those constants, so a page can never ask for
+- The newest `MAX_EVENT_PAGE` rows are never deleted;
+  the controller's list limit is that constant, so a page can never ask for
   more than survives.
 - A question with no lower bound in time (`creditsAt`, `lastLifecycleTransitionAt`)
   keeps its row: per type in `LATEST_ROW_KEPT_TYPES`, the newest row older than
@@ -1062,13 +1059,13 @@ any `detail.actor` in the body.
 - `taskFsm.test.ts` (with `scoutEvents.test.ts`, which pins every scout tick) is the fast path: drives `advance*Task` with a `Proxy`
   fake `GameClients` that rejects any unstubbed call. Prefer it for FSM edge
   cases; use the HTTP loop only for scheduler/planner behaviour.
-- Cleanup order matters: `afterEach` must `stopBackgroundSchedulers()` (metrics
-  and anomaly loops are *not* tied to abort) and `POST /autopilot/abort` (which
+- Cleanup order matters: `afterEach` must `stopBackgroundSchedulers()` (the
+  anomaly loop is *not* tied to abort) and `POST /autopilot/abort` (which
   awaits the fleet loop's drain) before closing stubs or truncating.
-- **Tests drive every tick; nothing runs on a wall clock.** All three loops —
-  fleet, anomaly and metrics — are created with an interval long enough never
+- **Tests drive every tick; nothing runs on a wall clock.** Both loops —
+  fleet and anomaly — are created with an interval long enough never
   to fire, and the test advances them explicitly with
-  `app.locals.forceFleetTick()`, `forceAnomalyTick()` and `forceMetricsTick()`. Each forces exactly one tick and awaits it to
+  `app.locals.forceFleetTick()`, `forceAnomalyTick()`. Each forces exactly one tick and awaits it to
   completion, so a `FakeClock` jump can never be straddled by a background tick
   judging a half-arranged window.
 

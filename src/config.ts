@@ -19,8 +19,6 @@ export interface ServiceConfig {
   // Fleet-wide replan (meta#13) fallback cadence — a replan also runs sooner
   // on a knob change or anomaly, debounced via the replan.debounceSeconds knob.
   replanIntervalMs: number;
-  // How often a metrics rollup (meta#14) is computed and persisted.
-  metricsRollupIntervalMs: number;
   // How often the retention prune (meta#42) deletes one batch of old rows per table.
   retentionIntervalMs: number;
   // Where anomalies (meta#15) are also POSTed. Detection itself always runs
@@ -203,7 +201,6 @@ export const configFromEnv = (): ServiceConfig => {
     // MINING_SHIP_SYMBOL is no longer read (meta#198): the scheduler drives every ship of the stored copy. A value still set is ignored.
     schedulerIntervalMs: positiveNumberEnv("SCHEDULER_INTERVAL_MS", 5000),
     replanIntervalMs: positiveNumberEnv("REPLAN_INTERVAL_MS", 300_000),
-    metricsRollupIntervalMs: positiveNumberEnv("METRICS_ROLLUP_INTERVAL_MS", 60_000),
     retentionIntervalMs: positiveNumberEnv("RETENTION_INTERVAL_MS", 60_000),
     anomalyWebhookUrl: webhook.url,
     anomalyWebhookFormat: webhook.format,

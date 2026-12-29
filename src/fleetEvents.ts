@@ -3,7 +3,7 @@
  * something", "something failed", and "credits arrived".
  *
  * This exists because the answers were previously written out separately in
- * `anomaly.ts` and `metrics.ts`, and the two drifted into agreeing with each
+ * `anomaly.ts` and the metrics rollup (gone since meta#476), and the two drifted into agreeing with each
  * other about the wrong thing. Both asked their questions in mining's terms
  * while the events they counted as errors are logged for *every* task kind, so
  * a contract-only window produced errors with no denominator to divide by, and
@@ -11,7 +11,7 @@
  *
  * The rule: a consumer asking one of these questions imports the predicate. It
  * does not write its own `type LIKE …`. A new task kind is then one edit here
- * rather than a silent skew in two alarms and an operator-facing rollup.
+ * rather than a silent skew in the alarms.
  */
 
 /**

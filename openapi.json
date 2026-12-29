@@ -458,6 +458,7 @@
         "additionalProperties": true
       },
       "MetricsRollup": {
+        "description": "Nothing computes one any more (meta#476); the shape stays in the spec until its readers stop asking for `rollups`.",
         "properties": {
           "windowStart": {
             "type": "string"
@@ -1534,7 +1535,7 @@
             }
           }
         },
-        "description": "Recent metric rollups and events, as context for the AI supervisor. `rollupLimit` (default 10, max 200) and `eventLimit` (default 20, max 100); anything unusable is the default.",
+        "description": "Recent events, as context for the AI supervisor. `eventLimit` (default 20, max 100); anything unusable is the default. `rollups` is always empty and `rollupLimit` is ignored (meta#476).",
         "tags": [
           "observability"
         ],

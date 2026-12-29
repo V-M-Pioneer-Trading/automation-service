@@ -196,7 +196,6 @@ describe("the entrypoint's shutdown against a running app", () => {
         schedulerIntervalMs: 3_600_000,
         replanIntervalMs: 3_600_000,
       },
-      { rollupIntervalMs: 3_600_000 },
       { webhookUrl: null, intervalMs: 3_600_000 }
     );
     await autopilotRestored(app);

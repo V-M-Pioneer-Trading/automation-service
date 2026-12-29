@@ -16,7 +16,6 @@ import type { Pool } from "pg";
 const STATE_TABLES = [
   "event_log",
   "ship_task",
-  "metrics_rollup",
   "anomaly",
   "market_intel",
   "contract",

@@ -16,7 +16,6 @@ import type { ShipEvaluation } from "../evaluation";
 import type { EventLog } from "../eventLog";
 import type { ShipSnapshot } from "../gameClients";
 import type { KnobRepo } from "../knobs";
-import type { MetricsRepo } from "../metrics";
 import type { Press } from "../press";
 import type { ObservationRepo } from "../observations";
 import type { FleetScheduler } from "../scheduler";
@@ -94,7 +93,6 @@ export const plannerOf = (req: Request): PlannerDeps => req.app.locals[PLANNER_L
 
 /** What the observability controller needs. */
 export interface ObservabilityDeps {
-  metrics: MetricsRepo;
   anomalies: AnomalyRepo;
   events: EventLog;
   clock: Clock;

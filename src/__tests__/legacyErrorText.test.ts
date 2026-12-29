@@ -125,7 +125,7 @@ describe("pre-#45 error text in stored rows", () => {
   };
 
   const publicResponses = async () => {
-    gateway = createTestApp(pool, new FakeClock(NOW), undefined, undefined, { intervalMs: 100_000 });
+    gateway = createTestApp(pool, new FakeClock(NOW), undefined, { intervalMs: 100_000 });
     const events = await request(gateway).get("/api/automation/v1/autopilot/events?limit=200");
     const digest = await request(gateway).get("/api/automation/v1/anomalies/digest");
     expect(events.status).toBe(200);

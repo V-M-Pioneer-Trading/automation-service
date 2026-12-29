@@ -136,7 +136,7 @@ describe("automation-service anomaly detection (meta#15)", () => {
           replanIntervalMs: 100_000,
         }
       : undefined;
-    const gateway = createTestApp(pool, clock, mining, undefined, {
+    const gateway = createTestApp(pool, clock, mining, {
       webhookUrl: opts.noWebhook ? null : webhookUrl,
       intervalMs: opts.intervalMs ?? 100_000, // never fires on its own; forceAnomalyTick drives every tick
     });

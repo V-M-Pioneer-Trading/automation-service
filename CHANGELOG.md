@@ -8,6 +8,11 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## The metrics rollup is removed (meta#476)
+
+- The rollup loop, its retention prune and `METRICS_ROLLUP_INTERVAL_MS` are gone. `GET /metrics/context` is now always served: the recent events, with `rollups: []`. `rollupLimit` is accepted and ignored.
+- The table `metrics_rollup` is neither made nor touched. A database that has it keeps it and its rows; dropping it is a separate decision.
+
 ## The operator confirms a proposal and the ship runs that one cycle (meta#484, part 3 of 3)
 
 - New `POST /autopilot/ships/:shipSymbol/cycle` (operator only): in armed Shadow it starts one cycle of one ship, or continues or replaces an interrupted one. A refusal is a `409` with a code and writes nothing, except that a press for an interrupted contract fulfilled by hand ends its cycle.

@@ -145,7 +145,6 @@ describe("public event detail never names an internal address (#45)", () => {
         schedulerIntervalMs: 100_000, // never fires on its own
         replanIntervalMs: 300_000,
       },
-      undefined,
       anomalyLoop ? { intervalMs: 100_000 } : undefined
     );
     return gateway;

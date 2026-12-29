@@ -4,7 +4,6 @@ import { MAX_DIGEST_WINDOW_MINUTES } from "../controllers/observability.controll
 import { createPool, migrate } from "../db";
 import { EventLog, MAX_EVENT_PAGE, pruneEventsStatement } from "../eventLog";
 import { KNOB_DEFINITIONS } from "../knobs";
-import { MAX_ROLLUP_PAGE, MetricsRepo, pruneRollupsStatement } from "../metrics";
 import { parseArgs } from "../replay";
 import { ObservationRepo, pruneFlightsStatement } from "../observations";
 import { RETENTION_DAYS, RetentionScheduler } from "../retentionScheduler";
@@ -14,7 +13,7 @@ import { makeFlakyPool } from "../testSupport/flakyPool";
 import { resetDatabase } from "../testSupport/resetDatabase";
 
 /**
- * meta#42: `event_log` and `metrics_rollup` used to grow forever. A background
+ * meta#42: `event_log` used to grow forever. A background
  * loop now deletes rows older than `RETENTION_DAYS`, one bounded batch per
  * table per tick, and never anything a reader still looks at.
  */
@@ -55,7 +54,6 @@ describe("retention pruning (meta#42)", () => {
     const p = opts.pool ?? pool;
     return new RetentionScheduler({
       events: new EventLog(p, clock),
-      metrics: new MetricsRepo(p, clock),
       observations: new ObservationRepo(p, clock),
       clock,
       intervalMs: HOUR,
@@ -72,20 +70,6 @@ describe("retention pruning (meta#42)", () => {
       "INSERT INTO event_log (occurred_at, type, detail) SELECT $1::timestamptz - make_interval(secs => g), 'mining_extract', '{}' FROM generate_series(1, $2::int) g",
       [at, n]
     );
-  const insertRollup = (windowEnd: Date, creditsPerHour = 100) =>
-    pool.query(
-      `INSERT INTO metrics_rollup (window_start, window_end, computed_at, credits_per_hour, extraction_units, error_rate)
-       VALUES ($1, $2, $2, $3, 0, 0)`,
-      [new Date(windowEnd.getTime() - MINUTE), windowEnd, creditsPerHour]
-    );
-  /** One rollup a minute going back from `at`. */
-  const insertRollups = (n: number, at = ago(HOUR)) =>
-    pool.query(
-      `INSERT INTO metrics_rollup (window_start, window_end, computed_at, credits_per_hour, extraction_units, error_rate)
-       SELECT e - interval '1 minute', e, e, 100, 0, 0
-       FROM (SELECT $1::timestamptz - make_interval(mins => g) AS e FROM generate_series(1, $2::int) g) w`,
-      [at, n]
-    );
   /** `n` flights, one a second going back from `at`. */
   const insertFlights = (n: number, at: Date) =>
     pool.query(
@@ -95,14 +79,12 @@ describe("retention pruning (meta#42)", () => {
     );
   const flightTimes = async () =>
     (await pool.query<{ t: Date }>("SELECT observed_at AS t FROM flight_observation ORDER BY t")).rows.map((r) => r.t.getTime());
-  const count = async (table: "event_log" | "metrics_rollup") =>
+  const count = async (table: "event_log") =>
     Number((await pool.query<{ n: string }>(`SELECT count(*) AS n FROM ${table}`)).rows[0].n);
-  const oldest = async (table: "event_log" | "metrics_rollup") => {
-    const column = table === "event_log" ? "occurred_at" : "window_end";
-    return (await pool.query<{ t: Date }>(`SELECT min(${column}) AS t FROM ${table}`)).rows[0].t.getTime();
-  };
+  const oldest = async (table: "event_log") =>
+    (await pool.query<{ t: Date }>(`SELECT min(occurred_at) AS t FROM ${table}`)).rows[0].t.getTime();
 
-  it("keeps RETENTION_DAYS behind every window either table is read over", () => {
+  it("keeps RETENTION_DAYS behind every window the table is read over", () => {
     const retentionMs = RETENTION_DAYS * DAY;
     const windows: Record<string, number> = {
       "digest windowMinutes max": MAX_DIGEST_WINDOW_MINUTES * MINUTE,
@@ -204,57 +186,6 @@ describe("retention pruning (meta#42)", () => {
     });
   });
 
-  describe("metrics_rollup", () => {
-    it("deletes rollups that ended before RETENTION_DAYS and keeps the one ending exactly at the cutoff", async () => {
-      await insertRollups(MAX_ROLLUP_PAGE);
-      await insertRollup(new Date(CUTOFF.getTime() - 1));
-      await insertRollup(CUTOFF);
-
-      await pruner().forceTick();
-
-      expect(await count("metrics_rollup")).toBe(MAX_ROLLUP_PAGE + 1);
-      expect(await oldest("metrics_rollup")).toBe(CUTOFF.getTime());
-    });
-
-    it("deletes at most one batch per tick", async () => {
-      await insertRollups(MAX_ROLLUP_PAGE);
-      for (let d = 100; d < 105; d++) await insertRollup(ago(d * DAY));
-      const p = pruner({ batchSize: 2 });
-
-      await p.forceTick();
-      expect(await count("metrics_rollup")).toBe(MAX_ROLLUP_PAGE + 3);
-      await p.forceTick();
-      await p.forceTick();
-      expect(await count("metrics_rollup")).toBe(MAX_ROLLUP_PAGE);
-    });
-
-    it("leaves the newest page and the restart point intact", async () => {
-      const metrics = new MetricsRepo(pool, clock);
-      await insertRollups(MAX_ROLLUP_PAGE + 400, NOW); // ~10h of minutes
-      for (let d = 31; d < 35; d++) await insertRollup(ago(d * DAY));
-      const ask = async () => ({
-        page: await metrics.list(MAX_ROLLUP_PAGE),
-        latest: await metrics.latestWindowEnd(),
-      });
-      const before = await ask();
-
-      await pruner().forceTick();
-
-      expect(await count("metrics_rollup")).toBe(MAX_ROLLUP_PAGE + 400);
-      expect(await ask()).toEqual(before);
-    });
-
-    it("keeps exactly the newest MAX_ROLLUP_PAGE when every rollup is past the cutoff", async () => {
-      await insertRollups(MAX_ROLLUP_PAGE + 5, ago(400 * DAY));
-
-      await pruner().forceTick();
-
-      expect(MAX_ROLLUP_PAGE).toBe(200);
-      expect(await count("metrics_rollup")).toBe(MAX_ROLLUP_PAGE);
-      expect(await oldest("metrics_rollup")).toBe(ago(400 * DAY).getTime() - MAX_ROLLUP_PAGE * MINUTE);
-    });
-  });
-
   describe("flight_observation (meta#392)", () => {
     it("deletes flights older than RETENTION_DAYS in batches, oldest first, and keeps none back for a page", async () => {
       for (const at of [ago(40 * DAY), ago(35 * DAY), new Date(CUTOFF.getTime() - 1), CUTOFF]) await insertFlights(1, at);
@@ -293,26 +224,6 @@ describe("retention pruning (meta#42)", () => {
       expect(await count("event_log")).toBe(MAX_EVENT_PAGE);
     });
 
-    it("prunes the rollups in the same tick the event prune fails, and the other way round", async () => {
-      await insertEvents(MAX_EVENT_PAGE);
-      await insertEvent(ago(100 * DAY));
-      await insertRollups(MAX_ROLLUP_PAGE);
-      await insertRollup(ago(100 * DAY));
-
-      await pruner({ pool: makeFlakyPool(pool, (sql) => sql.includes("DELETE FROM event_log")) }).forceTick();
-      expect(await count("metrics_rollup")).toBe(MAX_ROLLUP_PAGE);
-      expect(await count("event_log")).toBe(MAX_EVENT_PAGE + 1);
-
-      await insertRollup(ago(100 * DAY));
-      await pruner({ pool: makeFlakyPool(pool, (sql) => sql.includes("DELETE FROM metrics_rollup")) }).forceTick();
-      expect(await count("event_log")).toBe(MAX_EVENT_PAGE);
-      expect(await count("metrics_rollup")).toBe(MAX_ROLLUP_PAGE + 1);
-
-      expect(logs).toEqual([
-        "automation-service: event_log retention prune failed, retrying next tick",
-        "automation-service: metrics_rollup retention prune failed, retrying next tick",
-      ]);
-    });
   });
 
   /**
@@ -366,16 +277,5 @@ describe("retention pruning (meta#42)", () => {
       expect(plan.some((l) => l.includes("Index Cond: (observed_at < "))).toBe(true);
     });
 
-    it("the metrics_rollup delete reaches old rows through an index condition", async () => {
-      await insertRollups(4000, ago(60 * DAY));
-      await insertRollups(MAX_ROLLUP_PAGE);
-      await pool.query("ANALYZE metrics_rollup");
-
-      const plan = await explain(pruneRollupsStatement(CUTOFF, 5000));
-      console.log(`EXPLAIN metrics_rollup prune:\n${plan.join("\n")}`);
-
-      expect(plan.some((l) => l.includes("Index Cond: (id = ANY"))).toBe(true);
-      expect(plan.some((l) => l.includes("Index Cond: (window_end < "))).toBe(true);
-    });
   });
 });

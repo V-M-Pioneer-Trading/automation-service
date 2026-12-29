@@ -202,7 +202,7 @@ async function dispatchFulfill(ctx: TaskContext, contract: ContractRecord): Prom
   const { task, clients } = ctx;
   // The response carries the settled contract, so the balance is recorded from
   // what the game actually paid rather than from the evaluation's estimate.
-  // `payment` is the key the earnings checks and the credits/hour rollup read
+  // `payment` is the key the earnings checks read
   // (see fleetEvents.ts) — without it a contract-running fleet reads as having
   // earned nothing at all.
   // Widened to what may really be missing: an empty response body parses to `undefined` (see `callJson`).
