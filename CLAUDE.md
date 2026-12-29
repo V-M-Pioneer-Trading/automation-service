@@ -38,7 +38,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `scoring.ts` | The credits-per-hour arithmetic. Pure, no imports from the rest of `src` | nothing |
 | `routeCost.ts` | `fuelAwareRoute`: Dijkstra over waypoints with fuel constraints (a hop costs the rounded distance, at least 1), and the one fuel-free rule (tank capacity 0: no range limit, `fuelUsed` 0, meta#198). `planTrip`: a route through several targets, its next hop and the fuel needed to the next refuel point; the planner and travel both judge with it (meta#457). Pure | gameClients (types) |
 | `refuelPoints.ts` | Where a ship can refuel (meta#394): the market sells FUEL. `storedRefuelPoints` reads one stored market row per marketplace, no game call | gameClients |
-| `contractDiscovery.ts` | See/evaluate/accept contracts, called inline by the scheduler before each assignment | planner, contractRepo |
+| `contractDiscovery.ts` | See/evaluate/accept contracts, called inline by the scheduler before each assignment; `goneContract`, shared with the scheduler | planner, contractRepo, scoring |
 | `contractHandWork.ts` | `decideHandWork(task, row, game)`: pure, DB-free; from the stored contract copy, what a refused deliver/fulfil (meta#304) or a purchase about to be made (meta#353) means: settled, all delivered, partly delivered, or null. The scheduler's `applyHandWork` applies it (`reconcileHandWork` for the failure path) | types from contractRepo, gameClients, shipTaskRepo |
 | `taskFsm.ts` | Shared task pieces: `TickResult`, `TaskContext`, travel (with its refuel stops, meta#457)/dock/refuel/wait resolution | gameClients, shipTaskRepo, routeCost, refuelPoints |
 | `routine.ts` | The routine interpreter (meta#425): `loadRoutine(kind, document)` validates a routine and returns that kind's advance function; the format types, the closed lists of actions, places and conditions, the action bodies, the spin guard. Never imports a `<kind>Task` file (import cycle) | taskFsm, shipTaskRepo |
@@ -534,7 +534,7 @@ wraps an `IntervalLoop`. Semantics you can rely on:
   floor allows it.
 - The reserve-floor cost estimate for a contract is
   `totalPayment − expectedProfit` (procurement + travel over every trip, not broken
-  out on the record).
+  out on the record; a row evaluated before meta#465 holds one trip).
 - **Every floor is judged on `floorCredits`** (meta#198, `scoring.ts`): the copy's balance minus the spend already
   committed to assigned contracts that have not bought yet (`ContractRepo.committedSpend(fleet)`, `fleet: readonly
   ShipSnapshot[]`): every `assigned` row whose ship's task is in any phase before `CONTRACT_FULFILL`, reserving the
@@ -548,7 +548,9 @@ wraps an `IntervalLoop`. Semantics you can rely on:
   read the whole copy fleet (`getShips`, store-only). Read from our DB per decision, never cached, so the previous
   ship's claim counts. `planner_assignment` keeps `currentCredits` as the copy balance and adds
   `committedCredits`; replay judges the floor on the difference. Mining, contract and scout floors, `assignTarget`,
-  `evaluateShip` and the Contracts read's `waiting: reserve-floor` all go through it. **Known limits:** the fuel and
+  `evaluateShip` and the Contracts read's `waiting: reserve-floor` all go through it. Discovery judges more before it
+  accepts (meta#465): `credits + advances - committed`, with unworked `accepted` rows in `committed` (see the two
+  spend paths). **Known limits:** the fuel and
   refuel spends of mining and scout tasks in flight are not reserved (accepted on meta#198, `shortcut:` in
   `committedSpend`); the snapshots are the tick's, read at its start, and `owed` is read live, so the walk keeps the two in step
   (`noteDelivered` in `scheduler.ts`): a delivery earlier in the same walk saves `units_delivered` at once and takes the

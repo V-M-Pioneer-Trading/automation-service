@@ -37,7 +37,9 @@ export async function advanceContractTask(ctx: TaskContext & { contract: Contrac
     case "CONTRACT_TRAVEL_TO_MARKET": {
       const market = requireTarget(contract.procurementMarket, "procurementMarket");
       const destination = contract.destinationWaypoint;
-      const onward = roundTrips(market, destination, Math.max(1, loadsToBuy(ctx, contract))).slice(1);
+      // What is aboard takes room in the first load, so it saves no trip here: the planner counts the same.
+      const trips = tripsFor(contract.unitsRequired - ctx.task.unitsDelivered, contractHold(ctx.ship.cargo, contract.tradeSymbol));
+      const onward = roundTrips(market, destination, trips).slice(1);
       return travelTo(ctx, market, "CONTRACT_PURCHASE", "contract", onward, [destination]);
     }
     case "CONTRACT_PURCHASE":
@@ -85,7 +87,7 @@ const heldUnits = (ctx: TaskContext, tradeSymbol: string): number =>
   ctx.ship.cargo.inventory.find((i) => i.symbol === tradeSymbol)?.units ?? 0;
 
 /**
- * The loads still to buy after what is aboard (meta#465): the travel steps plan the refuel stops for all of them, so a
+ * The loads still to buy after this delivery (meta#465): the delivery leg plans the refuel stops for all of them, so a
  * ship does not leave the last refuel point with only one trip's fuel.
  */
 function loadsToBuy(ctx: TaskContext, contract: ContractRecord): number {

@@ -142,15 +142,23 @@ type Leg = (from: string, to: string, fuel: number) => RouteResult | null;
 function fullestRoute(waypoints: RouteWaypoint[], from: string, to: string, fuel: number, tank: number): RouteResult | null {
   let best = fuelAwareRoute(waypoints, from, to, fuel, tank);
   if (tank === 0 || waypoints.some((w) => w.symbol === to && w.hasFuelStation)) return best;
-  for (const stop of waypoints) {
-    if (!stop.hasFuelStation || stop.symbol === from) continue;
+  const target = waypoints.find((w) => w.symbol === to);
+  if (target === undefined) return best;
+  // The stops with one flight to the target, nearest first: the first one the ship reaches leaves the most fuel there,
+  // so no stop further out needs a search (meta#465, this runs inside the public evaluation read).
+  const stops = waypoints
+    .filter((w) => w.hasFuelStation && w.symbol !== from && hopFuel(legDistance(w, target)) <= tank)
+    .sort((a, b) => legDistance(a, target) - legDistance(b, target));
+  for (const stop of stops) {
+    const last = legDistance(stop, target);
+    const fuelLeft = tank - hopFuel(last);
+    if (best !== null && fuelLeft < best.fuelLeft) break;
     const out = fuelAwareRoute(waypoints, from, stop.symbol, fuel, tank);
-    const on = fuelAwareRoute(waypoints, stop.symbol, to, tank, tank);
-    // One flight from the stop: where it takes more, a stop nearer to the target is the last one.
-    if (out === null || on?.hops.length !== 1) continue;
-    const distance = out.distance + on.distance;
-    if (best === null || on.fuelLeft > best.fuelLeft || (on.fuelLeft === best.fuelLeft && distance < best.distance)) {
-      best = { distance, fuelUsed: distance, fuelLeft: on.fuelLeft, hops: [...out.hops, ...on.hops] };
+    if (out === null) continue;
+    const distance = out.distance + last;
+    // Stops that charge the same last hop: the shorter way there.
+    if (best === null || fuelLeft > best.fuelLeft || distance < best.distance) {
+      best = { distance, fuelUsed: distance, fuelLeft, hops: [...out.hops, { symbol: to, fuel: hopFuel(last) }] };
     }
   }
   return best;

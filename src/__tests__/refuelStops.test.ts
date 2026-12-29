@@ -577,9 +577,22 @@ describe("planned refuel stops are flown (meta#457)", () => {
       expect(game.moves.filter((m) => m === `deliver ${DEST}`)).toHaveLength(2);
     });
 
+    it("plans a trip for every load when some of the good is already aboard", async () => {
+      // 45 to the market and three legs of 10: 75. One load too few would be 55, and 60 is aboard.
+      const game = world(rig, [HOME_PLACE, { symbol: MARKET, x: 45, market: true }, { symbol: DEST, x: 55 }], 60);
+      await record("assigned", 15);
+      rig.game.ship.cargo = { units: 5, capacity: 10, inventory: [{ symbol: "IRON_ORE", units: 5 }] };
+      await rig.arm();
+      await task("CONTRACT_TRAVEL_TO_MARKET");
+      await fly(fulfilled);
+      expect(game.refused).toEqual([]);
+      expect(game.moves.slice(0, 3)).toEqual([`dock ${HOME}`, `refuel ${HOME}`, `orbit ${HOME}`]);
+      expect(game.moves.filter((m) => m === `deliver ${DEST}`)).toHaveLength(2);
+    });
+
     it("still delivers what it carries when the later trip cannot be flown", async () => {
-      // 10, then 40 three times: more than a tank, and nothing sells FUEL beyond the ship's start.
-      const game = world(rig, places(50));
+      // 10 to the market and 55 to the delivery point leave 35: too little to come back, even over the ship's start.
+      const game = world(rig, places(65));
       await record("assigned");
       await rig.arm();
       await task("CONTRACT_TRAVEL_TO_MARKET");
