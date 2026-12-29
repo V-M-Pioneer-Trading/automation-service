@@ -97,7 +97,7 @@ const world = (rig: Rig, places: Place[], fuel = 100) => {
     },
     getMarket: (waypoint: string) => {
       game.calls.push("getMarket");
-      return Promise.resolve({ symbol: waypoint, tradeGoods: goods });
+      return Promise.resolve({ symbol: waypoint, exchange: at(waypoint).fuel === true ? [{ symbol: "FUEL" }] : [], tradeGoods: goods });
     },
     navigate: (_ship: string, to: string) => {
       land();
@@ -670,5 +670,103 @@ describe("only targets a ship can leave (meta#456)", () => {
     await ticks(6);
     expect(game.refused).toEqual([]);
     expect(game.moves.filter((m) => m.startsWith("navigate"))).toEqual([`navigate->${HOME} from ${AWAY}`]);
+  });
+
+  const ore = (units: number) => {
+    rig.game.ship.cargo = { units, capacity: 10, inventory: units === 0 ? [] : [{ symbol: "IRON_ORE", units }] };
+  };
+
+  it("offers scouting with no stored market row, taking an unread market for an exit", async () => {
+    const game = world(rig, [{ symbol: AWAY, x: 0 }, { symbol: FAR, x: 90, market: true }]);
+    rig.game.ship.nav.waypointSymbol = AWAY;
+    game.unread.add(FAR);
+    await rig.pool.query("UPDATE knob SET value = 5000 WHERE name = 'scout.creditsPerRefresh'");
+    await rig.arm();
+    await ticks(1);
+    expect((await rig.one()).asteroidWaypoint).toBe(FAR);
+  });
+
+  it("drops the mark of ore removed by hand, so the field it cannot leave is a counted failure", async () => {
+    const game = world(rig, [HOME_PLACE, { symbol: AWAY, x: 30 }, { symbol: BELT, x: 60, type: "ASTEROID_FIELD" }], 35);
+    rig.game.ship.nav.waypointSymbol = AWAY;
+    await rig.arm();
+    await rig.seed({ taskKind: "mining", phase: "TRAVEL_TO_ASTEROID", asteroidWaypoint: BELT, tradeSymbol: "IRON_ORE" });
+    await ticks(8);
+    expect(await rig.events("mining_no_way_out")).toHaveLength(1);
+    expect(await rig.events("mining_task_failed")).toHaveLength(1);
+    expect(game.refused).toEqual([]);
+    expect(game.moves).toEqual([]);
+  });
+
+  /** `buyers` are the markets that list the ore; all of them do where it is left out. */
+  const selling = async (places: Place[], fuel: number, buyers?: string[]) => {
+    const game = world(rig, places, fuel);
+    if (buyers !== undefined) {
+      const priced = rig.game.clients.getMarket;
+      rig.game.clients.getMarket = async (waypoint) =>
+        buyers.includes(waypoint) ? priced(waypoint) : { ...(await priced(waypoint)), tradeGoods: [] };
+    }
+    ore(3);
+    await rig.arm();
+    await rig.seed({ taskKind: "mining", phase: "TRAVEL_TO_MARKET", asteroidWaypoint: BELT, tradeSymbol: "IRON_ORE" });
+    await ticks(14);
+    expect(game.refused).toEqual([]);
+    return game;
+  };
+
+  it("flies to a buyer over refuel stops when none is in one flight", async () => {
+    const stop = { symbol: EXIT, x: 50, fuel: true };
+    const game = await selling([{ symbol: HOME, x: 0 }, stop, { symbol: FAR, x: 130, market: true }], 60, [FAR]);
+    expect(game.moves).toContain(`navigate->${FAR} from ${EXIT}`);
+  });
+
+  it("sells to a buyer it can leave over a nearer one it cannot", async () => {
+    // TRAP is one flight of 90 on a tank of 100, with no FUEL near; NEAR sells FUEL.
+    const places = [HOME_PLACE, { symbol: "X1-TEST-TRAP", x: 90, market: true }, { symbol: EXIT, x: -20, fuel: true }];
+    await selling(places, 100);
+    expect((await rig.events("mining_market_selected"))[0].detail).toMatchObject({ market: HOME });
+  });
+
+  it("reports once, with no game call, a ship that stands where no exit is in reach", async () => {
+    const game = world(rig, [HOME_PLACE, { symbol: AWAY, x: 60 }, { symbol: BELT, x: 61, type: "ASTEROID_FIELD" }], 40);
+    rig.game.ship.nav.waypointSymbol = AWAY;
+    await rig.arm();
+    await ticks(3);
+    const reported = await rig.events("planner_no_viable_target");
+    expect(reported.map((e) => e.detail.noExitInReach)).toEqual([true]);
+    expect(game.moves).toEqual([]);
+    // Refuelled by hand: news again, without the fact.
+    rig.game.ship.fuel.current = 0;
+    await ticks(1);
+    expect(await rig.events("planner_no_viable_target")).toHaveLength(1);
+  });
+
+  it("reports a ship already idle once more when it loses its way out", async () => {
+    world(rig, [HOME_PLACE, { symbol: AWAY, x: 60 }]);
+    await rig.arm();
+    await ticks(2);
+    rig.game.ship.nav.waypointSymbol = AWAY;
+    rig.game.ship.fuel.current = 40;
+    await ticks(2);
+    const reported = await rig.events("planner_no_viable_target");
+    expect(reported.map((e) => e.detail.noExitInReach ?? false).sort()).toEqual([false, true]);
+  });
+
+  it("neither offers nor accepts a contract whose delivery point cannot be left", async () => {
+    const game = world(rig, [HOME_PLACE, { symbol: MARKET, x: 10, market: true }, { symbol: DEST, x: 80 }]);
+    rig.game.offered = [contractOf("C-1")];
+    await rig.arm();
+    await ticks(3);
+    expect((await rig.events("contract_evaluated")).map((e) => e.detail.accepted)).toEqual([false]);
+    expect(game.moves).toEqual([]);
+  });
+
+  it("offers a ship in DRIFT a target as before, and reports it stuck nowhere", async () => {
+    const game = world(rig, [HOME_PLACE, { symbol: BELT, x: 90, type: "ASTEROID_FIELD" }]);
+    rig.game.ship.nav = { ...rig.game.ship.nav, flightMode: "DRIFT" };
+    await rig.arm();
+    await ticks(1);
+    expect((await rig.one()).asteroidWaypoint).toBe(BELT);
+    expect(game.refused).toEqual([]);
   });
 });

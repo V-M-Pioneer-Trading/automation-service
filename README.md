@@ -69,6 +69,7 @@ These rules apply before any of it matters:
 | **What a ship can do** | A kind of work the stored ship cannot do (no mining laser or surveyor for mining, no cargo hold for contracts) is never assigned to it, pinned or not (meta#198). A ship with no fuel tank (a probe) flies without fuel: no range limit, no fuel cost, never refuels. Contract discovery, which accepts contracts, runs only for an idle ship that may and can work one. |
 | **Charted systems only** | The planner runs only for a ship whose system navigation-service lists as charted (meta#198); a ship anywhere else waits without a task, logged once, until the system is opened on the map. Planning never makes navigation-service walk a system. |
 | **Reachability** | A target the ship can't route to isn't a candidate. Routing is fuel-aware: a leg costing more fuel than the tank is impossible, and an intermediate stop must sell FUEL (meta#394). The ship flies those stops, refuelling at each (meta#457). |
+| **A way out** | A target is a candidate only if the ship can leave it again (meta#456): after its last target it can still fly, on the fuel it then has, to a waypoint that sells FUEL (the target itself counts), or to a marketplace nobody has read. An unread market is never a refuel stop. Accepted risk: a ship can fly to one, find no FUEL and be stuck. A ship that stands where no such waypoint is in reach gets no target and is reported (`noExitInReach`). Ships without a tank, and ships in DRIFT or BURN, are not asked. |
 
 ```mermaid
 flowchart TD
@@ -335,7 +336,10 @@ Mining and contract work are hand-written state machines. Scouting is a
 interpreter. All three kinds share their travel, docking and refuelling steps, and every
 one of them **tops up where it docks if the market sells FUEL** (meta#394): the
 sell market, the procurement market, the scouted market. A market that does not
-sell FUEL is left without a refuel attempt.
+sell FUEL is left without a refuel attempt. A travel step also keeps a way out
+(meta#456): it refuels earlier or takes a better last stop. A mining or scout
+flight that has none fails without a game call, and a miner with ore aboard
+goes to sell it instead. Contract legs and the sell leg then fly without one.
 
 ### Mining
 
@@ -370,9 +374,13 @@ selling, the buyer after which the cycle has earned the most per hour (meta#393)
 - Fuel units are the rounded distance (at least 1) times this ship's measured
   fuel per distance in its current flight mode, else every ship's in that mode,
   else 1. A ship without a tank burns none.
-- Only a direct flight on the fuel aboard counts.
+- Buyers are taken in groups, and the first group with a buyer is ranked
+  (meta#456): in one flight on the fuel aboard and can be left; over refuel stops
+  and can be left; in one flight; over refuel stops. For a buyer over stops the
+  route length counts. A ship in DRIFT or BURN, or without a tank, takes a
+  direct flight only.
 - If no buyer comes out above 0, the largest amount wins instead of the best rate.
-- With no buyer in range the ship waits where it is, logs
+- With no buyer in reach the ship waits where it is, logs
   `mining_no_market_found` once (`outOfRange` says how many were too far) and
   `ship_idle` fires after its usual threshold.
 - A waiting ship picks again after 10 minutes (fixed), so it does not read every
@@ -1108,14 +1116,13 @@ Everything the implementation deliberately doesn't do yet, in one place.
   reachable from every other and legs cost Euclidean distance, so the direct hop
   is always shortest. The search only does interesting work when the direct hop
   is out of fuel range. The stops it finds are flown, one action per tick
-  (meta#457), by a ship in CRUISE; in another flight mode it flies straight. A
-  stop can bring a ship somewhere it has no fuel to leave from (meta#456).
+  (meta#457), by a ship in CRUISE; in another flight mode it flies straight.
 - **Refuel points come from the market rows** (meta#394). The planner counts a
   marketplace only when navigation-service's stored row for it sells FUEL, so one
   nobody has read yet is not a refuel point, and a target may look out of range
-  until then.
-- **The mining sell leg flies one hop** (meta#393). The ranking compares
-  direct flights only, so a buyer that needs a refuel stop is out of range, and a
+  until then. It does count as a possible way out (meta#456).
+- **The sell ranking prefers one flight** (meta#393, meta#456). A dearer buyer
+  behind a refuel stop is not compared with one in direct range (meta#45), and a
   ship docked at a fuel market is not refuelled before it picks again. DRIFT burns a flat amount
   per flight, so a measured rate per distance is rough there. The fuel price is
   the prior until the first refuel.

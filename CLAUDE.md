@@ -171,7 +171,7 @@ for callers who look there first.
   knob and `fuelPerDistance`. It is called only when a market buys the good, so
   no other tick reads the database for it. The ranking itself is pure
   (`rankSellMarkets`, `scoring.ts`).
-- **A `stalled` result is not saved** (meta#393: no sell market in range). The
+- **A `stalled` result is not saved** (meta#393: no sell market in reach). The
   row keeps its age so `ship_idle` fires, the failure counts stay, and the event
   is logged once per spell, from memory like `reportedNoTarget`; the ship's next
   other result ends the spell. The entry (`stalls`) also holds the step back for
@@ -638,7 +638,7 @@ wraps an `IntervalLoop`. Semantics you can rely on:
   `context.routeWaypoints` with
   `planTrip` (the fuel aboard, a full tank from each refuel point on; travel
   flies by the same function, meta#457; mining and scout targets are judged by
-  `fuelAwareRoute`, which `planTrip` is built on), then profit =
+  `routeOut`; in CRUISE with a tank both ask for an exit, `planTripOut`, meta#456), then profit =
   frozen profit - (ship distance - frozen distance) x `fuelCreditsPerUnitDistance`,
   and the cycle time is **re-derived** from the ship's distance under the current
   model, because mining is always scored on the current model and comparing the
@@ -945,20 +945,20 @@ any `detail.actor` in the body.
   waypoint; otherwise navigation-service serves whatever it has cached.
 - **FUEL is sold where the market row says so** (meta#394, `refuelPoints.ts`): `exchange` or `exports` lists it
   (`imports` means the market buys it). The planner reads stored rows only (`getStoredMarket`, sent without
-  `Authorization` so navigation-service cannot call the game; no row is a no); contract discovery uses the live reads
+  `Authorization` so navigation-service cannot call the game; no row or a failed read is no refuel stop, but a possible exit, meta#456); contract discovery uses the live reads
   of its own pass. `refuelIfNeeded` lets a failed stored read throw, so a ship does not leave dry; so does travel when a failed read
-  leaves no route (`plannedTrip`), so an outage is not counted against the target; the scout's
+  leaves no route (`plannedTrip`, `tripOnward`), so an outage is not counted against the target; the scout's
   `readMarket` does not, its market read decides.
 - A ship `IN_TRANSIT` flips to `IN_ORBIT` by itself once `route.arrival`
   passes; `travelTo` treats "at destination and not in transit" as arrived and
   resumes a wait from `route.arrival` after a restart.
 - **Travel flies the refuel stops** (meta#457, `travelTo`). Each departure works out the next hop again from the fuel
-  aboard (`plannedTrip`): nothing is stored, so a restart or a re-arm goes on to the same target. One action per tick:
+  aboard (`tripOnward`): nothing is stored, so a restart or a re-arm goes on to the same target. One action per tick:
   dock and refuel when the trip needs more than is aboard, else orbit, else navigate to the hop. The market leg of a
-  contract passes the delivery point, and the later trips, as onward targets. The stored reads are the system's waypoints, and the
-  marketplaces' rows only when the fuel aboard alone does not do. No stops for tank 0 or a flight mode other than
+  contract passes the delivery point, and the later trips, as onward targets. The stored reads are the system's waypoints and
+  the marketplaces' rows (the check before a purchase, `plannedTrip`, reads rows only when the fuel aboard does not do). No stops for tank 0 or a flight mode other than
   CRUISE (`fliesStops`): such a ship flies straight, and the guard before a purchase then takes a direct flight only. A contract of several trips plans all loads still to buy (`loadsToBuy`), so a ship may refuel for later
-  trips; where the whole sequence has no route, only this trip must (`plannedTrip`'s `fallback`). `planTrip` takes the
+  trips; where the whole sequence has no route, only this trip must (`fallback`). `planTrip` takes the
   shortest legs, and where those run dry, legs that arrive with the most fuel. A flight's wait that ends away from the phase's target keeps the phase (`resolveWaitIfElapsed`), but only
   when the copy knows the flight; if it missed the navigate answer the phase advances, and the step finds after its
   dock that it is elsewhere and goes back to travel (`backToTravel`: purchase, deliver, sell, scout read; only while
@@ -966,6 +966,13 @@ any `detail.actor` in the body.
   same tick refuels, however full the tank looks (never tank 0): the refuel answer writes the fuel. A refused refuel
   still goes back. For the scout this is the one place an action, not the interpreter, sets a phase. A target abandoned on
   `rejected` or `internal` failures is held from that ship for an hour (`Planner.holdRefused`, in memory).
+- **Only targets the ship can leave** (meta#456, `routeCost.ts`): `routeOut` (one target, a direct search over the
+  last stop, because every idle ship asks it for every target on every tick) and `planTripOut` (`planTrip` with the
+  exit appended). The exit is the nearest refuel point after the last target, else the nearest unread marketplace; its
+  flight counts in `fuelNeeded`, not in `distance`. Planner and travel share them, in CRUISE with a tank only. The
+  mining field leg and the routine's `goTo` require an exit (`NoWayOutError`, no game call); contract and sell legs
+  try the whole sequence with exit, the needed part with exit, the whole alone, the needed part alone. The check
+  before a purchase asks none.
 - **A task may start from any nav state** (meta#191: the operator docks or flies a ship, then hands it back; neither
   the planner nor `stepShip` looks at `nav.status`). Three rules keep that safe: a `SURVEY` or `EXTRACT` step whose
   ship is not in orbit at the field goes back through the travel step (`returnToField`, meta#453); a mining task given to a ship docked

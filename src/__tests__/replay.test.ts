@@ -57,6 +57,13 @@ describe("replayDecision", () => {
     expect(outcome.changed).toBe(false);
   });
 
+  it("names a field dropped for having no way out, and still reproduces the choice (meta#456)", () => {
+    const dropped = { waypoint: "X1-TRAP", reachable: false, reason: "no-way-out" as const };
+    const outcome = replayDecision({ ...decision, candidates: [...decision.candidates, dropped] }, {});
+    expect(outcome.changed).toBe(false);
+    expect(outcome.replayedCandidates.find((c) => c.waypoint === "X1-TRAP")?.excluded).toBe("no-way-out");
+  });
+
   it("shows a reserve floor excluding the choice that was actually made", () => {
     // The near field's round trip costs 10 * 2 * 5 = 100 credits. A floor just
     // under the balance rules it out, and the far field with it.

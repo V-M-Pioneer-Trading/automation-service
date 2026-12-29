@@ -1,5 +1,5 @@
 import { contextOf, Planner, type SharedContext } from "../planner";
-import { fuelAwareRoute, planTrip, type RouteWaypoint } from "../routeCost";
+import { fuelAwareRoute, planTrip, planTripOut, routeOut, type RouteWaypoint } from "../routeCost";
 import { contractOf, DEST, MARKET } from "../testSupport/pauseHarness";
 
 /** meta#457: the one fuel judgement of planner and travel. */
@@ -35,6 +35,40 @@ describe("planTrip (meta#457)", () => {
   });
 });
 
+describe("a route the ship can leave (meta#456)", () => {
+  const unread = (symbol: string, x: number): RouteWaypoint => ({ symbol, x, y: 0, hasFuelStation: false, mayHaveFuel: true });
+
+  it("tells a target out of range from one that cannot be left", () => {
+    expect(routeOut([at("A", 0, true), at("T", 110)], "A", "T", 100, 100)).toBe("unreachable");
+    expect(routeOut([at("A", 0, true), at("T", 90)], "A", "T", 100, 100)).toBe("no-way-out");
+  });
+
+  it("takes a better last stop, and leaves the exit flight out of the route but in the fuel needed", () => {
+    // Direct leaves 40 at T, too little for the 50 back; over S 80 is left there.
+    const map = [at("A", 0, true), at("S", 40, true), at("T", 60)];
+    expect(routeOut(map, "A", "T", 100, 100)).toMatchObject({ route: { distance: 60, hops: [{ symbol: "T", fuel: 60 }] }, fuelNeeded: 80 });
+    const far = [at("A", 0, true), at("S", -10, true), at("T", 60)];
+    expect(routeOut(far, "A", "T", 100, 100)).toBe("no-way-out");
+  });
+
+  it("takes an unread marketplace for an exit, after a known one, and never for a stop", () => {
+    expect(routeOut([at("A", 0, true), at("T", 60), unread("U", 90)], "A", "T", 100, 100)).toMatchObject({ fuelNeeded: 90 });
+    expect(routeOut([at("A", 0, true), unread("T", 90)], "A", "T", 100, 100)).toMatchObject({ fuelNeeded: 90 });
+    expect(routeOut([at("A", 0, true), unread("U", 80), at("T", 150)], "A", "T", 100, 100)).toBe("unreachable");
+  });
+
+  it("asks no exit for a target that sells FUEL, nor of a ship without a tank", () => {
+    expect(routeOut([at("A", 0), at("T", 90, true)], "A", "T", 90, 100)).toMatchObject({ fuelNeeded: 90 });
+    expect(routeOut([at("A", 0), at("T", 500)], "A", "T", 0, 0)).toMatchObject({ fuelNeeded: 0 });
+  });
+
+  it("appends the exit to a trip of several targets, and keeps its length out of the distance", () => {
+    const map = [at("M", 0, true), at("D", 30), at("E", 50, true)];
+    expect(planTripOut(map, "M", ["D", "M", "D"], 100, 100)).toEqual({ distance: 90, nextHop: "D", fuelNeeded: 60 });
+    expect(planTripOut([at("M", 0, true), at("D", 90)], "M", ["M", "D"], 100, 100)).toBeNull();
+  });
+});
+
 describe("a contract's evaluation charges hops as the route does (meta#457)", () => {
   const none = undefined as never;
   const planner = new Planner(none, none, none, none, none, none);
@@ -44,19 +78,31 @@ describe("a contract's evaluation charges hops as the route does (meta#457)", ()
     knobs: {},
     model: { speedUnitsPerHour: 100, transactOverheadHours: 0.1, fuelCreditsPerUnitDistance: 1, provenance: {} },
   } as unknown as SharedContext;
-  const evaluate = (points: { symbol: string; x: number; y: number }[], from: string, sellsFuel: string[]) =>
+  const evaluate = (points: { symbol: string; x: number; y: number }[], from: string, sellsFuel: string[], aboard = 100) =>
     planner.evaluateContract({
       contract: contractOf("C-1"),
       ship: {
         symbol: "S",
         nav: { systemSymbol: "X1", waypointSymbol: from, status: "DOCKED", route: { arrival: "" } },
         cooldown: { expiration: null },
-        fuel: { current: 100, capacity: 100 },
+        fuel: { current: aboard, capacity: 100 },
         cargo: { units: 0, capacity: 10, inventory: [] },
       },
       context: contextOf("X1", points.map((p) => ({ ...p, type: "PLANET", traits: [] })), new Set(sellsFuel), shared),
       markets: [{ symbol: MARKET, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] }],
     });
+
+  it("judges a market reached from the ship's own waypoint on the fuel aboard there (meta#456)", () => {
+    const points = [
+      { symbol: MARKET, x: 0, y: 0 },
+      { symbol: "HERE", x: 0, y: 10 },
+      { symbol: "WEST", x: -60, y: 0 },
+      { symbol: "EAST", x: 85, y: 0 },
+      { symbol: DEST, x: 40, y: 0 },
+    ];
+    expect(evaluate(points, "HERE", ["WEST", "EAST"], 50).procurementMarket).toBeNull();
+    expect(evaluate(points, "HERE", ["WEST", "EAST", "HERE"], 50).procurementMarket).toBe(MARKET);
+  });
 
   it("accepts legs of 52 and 48 on a tank of 100", () => {
     const points = [
