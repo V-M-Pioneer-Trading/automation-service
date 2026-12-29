@@ -18,7 +18,7 @@ export const STATUS_TIMEOUT_MS = 2000;
 export const MAX_STATUS_BYTES = 64 * 1024;
 
 /** Every table of old-universe data this watcher empties, in the order it empties them. */
-const DROPPED_TABLES = ["market_intel", "mining_observation", "travel_observation", "flight_observation"] as const;
+const DROPPED_TABLES = ["market_intel", "mining_observation", "travel_observation", "flight_observation", "dwell_observation"] as const;
 
 const PLAIN_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
@@ -81,14 +81,14 @@ export interface UniverseResetDeps {
  *
  * Every poll asks auth-service's public status for the game's `resetDate`. A
  * date later than the stored one empties `market_intel`, `mining_observation`,
- * `travel_observation` and `flight_observation` and stores the new date, all in one transaction with
+ * `travel_observation`, `flight_observation` and `dwell_observation` and stores the new date, all in one transaction with
  * a `universe_reset_dropped` event. The tables then refill by the normal path
  * (scouting, mining, flying), and the planner scores on its cold-start priors
  * meanwhile. It never calls SpaceTraders, never asks for a replan and never
  * asks agent-service for a reconcile.
  *
  * With nothing stored (the first poll after this ships) the observed date is
- * stored, and the four tables are dropped only if one holds a row older than
+ * stored, and the five tables are dropped only if one holds a row older than
  * it: a reset since those rows were written. That is the only evidence a first
  * run has, so rows written but never timestamped by us would be missed.
  *
@@ -234,7 +234,8 @@ async function hasRowOlderThan(client: PoolClient, date: Date): Promise<boolean>
     `SELECT EXISTS (SELECT 1 FROM market_intel WHERE last_refreshed_at < $1)
          OR EXISTS (SELECT 1 FROM mining_observation WHERE observed_at < $1)
          OR EXISTS (SELECT 1 FROM travel_observation WHERE observed_at < $1)
-         OR EXISTS (SELECT 1 FROM flight_observation WHERE observed_at < $1) AS stale`,
+         OR EXISTS (SELECT 1 FROM flight_observation WHERE observed_at < $1)
+         OR EXISTS (SELECT 1 FROM dwell_observation WHERE observed_at < $1) AS stale`,
     [date]
   );
   return rows[0].stale;

@@ -16,7 +16,7 @@ import { ShipTaskRepo } from "../shipTaskRepo";
 import { bearer } from "../testSupport/authTokens";
 import { stopBackgroundSchedulers } from "../testSupport/appHooks";
 import { createTestApp } from "../testSupport/createTestApp";
-import { BASE, contractOf, MARKET, Rig, SHIP } from "../testSupport/pauseHarness";
+import { BASE, contractOf, MARKET, OTHER, Rig, SHIP } from "../testSupport/pauseHarness";
 
 const rig = new Rig();
 /** Apps a test started itself (a restart), aborted so they let go of the dispatch lock. */
@@ -219,5 +219,64 @@ describe("measured dock time (meta#132)", () => {
     await runToIdle();
     expect(await rig.events("contract_reconciled")).toHaveLength(1);
     expect(await samples()).toEqual([]);
+  });
+  it("gives no sample after a fleet read that listed no ships", async () => {
+    await assignScout();
+    const read = rig.game.clients.getShips;
+    rig.game.clients.getShips = () => Promise.resolve([]);
+    rig.clock.advance(DOCK_MS);
+    await rig.tick();
+    rig.game.clients.getShips = read;
+    await rig.tick(2);
+    expect((await rig.one()).asteroidWaypoint).toBeNull();
+    expect(await samples()).toEqual([]);
+  });
+
+  it("gives no sample to a ship that left the fleet read and whose release failed", async () => {
+    await assignContract();
+    const read = rig.game.clients.getShips;
+    const contracts = rig.game.clients.getContracts;
+    rig.game.clients.getShips = () => Promise.resolve([structuredClone({ ...rig.game.ship, symbol: OTHER })]);
+    rig.game.clients.getContracts = () => Promise.reject(new UpstreamCallError("down", "unavailable"));
+    rig.clock.advance(DOCK_MS);
+    await rig.tick();
+    expect((await rig.one()).contractId).not.toBeNull(); // not released
+    rig.game.clients.getShips = read;
+    rig.game.clients.getContracts = contracts;
+    await runToIdle();
+    expect(await samples()).toEqual([]);
+  });
+});
+
+/** Every ship here sits at the market it works, so a score's hours are the dock time alone. */
+describe("the planner scores with the measured dock time (meta#132)", () => {
+  const measured = (hours: number) =>
+    rig.pool.query("INSERT INTO dwell_observation (observed_at, ship_symbol, task_kind, task_hours, travel_distance) VALUES ($1, 'S', 'scout', $2, 0)", [rig.clock.now(), hours]);
+  const current = async () =>
+    ((await request(rig.app).get(`/api/automation/v1/planner/evaluation?ships=${SHIP}`)).body as { evaluations: { current: { creditsPerHour: number } }[] })
+      .evaluations[0].current.creditsPerHour;
+
+  it("in scout scoring", async () => {
+    await measured(0.5);
+    await assignScout();
+    // 5000 credits per refresh x 10 (a market never priced) / 0.5 h; the knob's 0.1 h would say 500000.
+    expect(await current()).toBe(100_000);
+  });
+
+  it("in contract evaluation and contract scoring", async () => {
+    await measured(0.5);
+    await assignContract();
+    expect((await rig.events("contract_evaluated"))[0].detail.cycleHours).toBe(0.5);
+    // 20000 payment - 2 units at 5, over 0.5 h; the knob would say 199900.
+    expect(await current()).toBe(39_980);
+  });
+
+  it("takes a measured 0 h as measured, so a target at distance 0 is not viable", async () => {
+    await measured(0);
+    await scoutOn();
+    await arm();
+    await rig.tick();
+    expect((await rig.one()).asteroidWaypoint).toBeNull();
+    expect(await rig.events("planner_no_viable_target")).toHaveLength(1);
   });
 });

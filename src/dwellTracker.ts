@@ -22,6 +22,13 @@ export class DwellTracker {
     this.startedAt.delete(shipSymbol);
   }
 
+  /** Forgets every ship not in `fleet`: time a ship is missing from the fleet read is not dock time. */
+  keepOnly(fleet: ReadonlySet<string>): void {
+    for (const shipSymbol of this.startedAt.keys()) {
+      if (!fleet.has(shipSymbol)) this.startedAt.delete(shipSymbol);
+    }
+  }
+
   clear(): void {
     this.startedAt.clear();
   }

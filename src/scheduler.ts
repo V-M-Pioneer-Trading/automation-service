@@ -445,6 +445,7 @@ export class FleetScheduler {
     // new in the copy is walked from the next tick on; each step uses this list's snapshot (no per-ship getShip).
     const ships = [...(await clients.getShips())].sort((a, b) => (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0));
     this.fleetRead = new Set(ships.map((ship) => ship.symbol));
+    this.dwell.keepOnly(this.fleetRead);
     const walk: Walk = { ships, mode: state.getMode(), discovered: false };
 
     // Before the replan, so it and the walk already see a released contract. Paused too: it writes our own rows only.

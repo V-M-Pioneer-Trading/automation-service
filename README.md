@@ -146,10 +146,11 @@ An older image, after a rollback, leaves the table alone at a reset.
 **Dock time** (meta#132) is what a scout or contract task takes apart from
 flying: docking, buying, delivering, fulfilling and the market read, plus the
 slow steps of other ships in the same walk, which is dock time as this fleet has
-it. Waiting for work is not measured. A task gives no sample when it was
+it. A ship slower than the fleet-wide speed adds its extra flight time to the
+figure too. Waiting for work is not measured. A task gives no sample when it was
 assigned to a ship in flight, or when during it the autopilot was paused,
 shadowed, stopped or restarted, the ship was taken manually, a tick or one of
-its steps failed, or it was released, abandoned or settled by hand. Times are
+its steps failed, the ship was missing from the fleet read, or it was released, abandoned or settled by hand. Times are
 kept per ship in memory, so a restart never counts downtime.
 
 The figure moves the choice between mining, contracts and scouting. A **shorter**
@@ -719,11 +720,11 @@ plans.
 
 SpaceTraders resets the universe now and then, and everything this service
 measured in the old one is then wrong: market prices and visit times, mining
-yields, flight times. Once a minute (`RESET_CHECK_INTERVAL_MS`, fixed, plus one
+yields, flight and dock times. Once a minute (`RESET_CHECK_INTERVAL_MS`, fixed, plus one
 poll at start) a loop reads auth-service's public `GET /auth/v1/status` for the
 game's `resetDate`. A date **later** than the stored one empties
-`market_intel`, `mining_observation`, `travel_observation` and
-`flight_observation` in one transaction, stores the new date and appends a `universe_reset_dropped` event
+`market_intel`, `mining_observation`, `travel_observation`,
+`flight_observation` and `dwell_observation` in one transaction, stores the new date and appends a `universe_reset_dropped` event
 (old and new date, rows deleted per table; it is in the digest). The tables
 refill by the normal path (scouting, mining, flying) and the planner scores on
 its cold-start priors until they have. The check makes **no SpaceTraders
@@ -736,10 +737,10 @@ request**, asks for no replan and no reconcile; it sends no credential.
   stored one keeps the store. The date is compared as an instant, so the same
   moment written in another RFC 3339 form never drops anything.
 - **First run** (nothing stored yet, the first poll after this shipped): the
-  date is stored, and the four tables are dropped only if one of them holds a
+  date is stored, and the five tables are dropped only if one of them holds a
   row **older than that date** (`market_intel.last_refreshed_at`,
   `mining_observation.observed_at`, `travel_observation.observed_at`,
-  `flight_observation.observed_at`). First-run
+  `flight_observation.observed_at`, `dwell_observation.observed_at`). First-run
   detection keys on those row timestamps: it cannot see a reset that left no
   older row behind, and a reset before the first poll is caught only through
   such a row.
