@@ -989,6 +989,10 @@ export class FleetScheduler {
       return;
     }
 
+    // A ship that cannot get away (meta#456) is news even where it was already reported idle.
+    const noExit = assignment.detail.noExitInReach === true;
+    const noTargetKey = `${pin ?? NO_PIN}${noExit ? "\nno-exit" : ""}`;
+
     // One transaction for every kind, opened by locking the ship's row: the
     // manual flag (meta#191) and the pin (meta#192) are re-read under that lock,
     // so a take or a pin committing while the planner decided is seen here, and
@@ -1005,9 +1009,13 @@ export class FleetScheduler {
       }
 
       if (assignment.kind === "none") {
-        if (this.reportedNoTarget.get(task.shipSymbol) === (pin ?? NO_PIN)) return "repeat" as const;
+        if (this.reportedNoTarget.get(task.shipSymbol) === noTargetKey) return "repeat" as const;
         await log.append("planner_assignment", assignment.detail);
-        await log.append("planner_no_viable_target", { shipSymbol: task.shipSymbol, ...(pin !== null ? { pinnedKind: pin } : {}) });
+        await log.append("planner_no_viable_target", {
+          shipSymbol: task.shipSymbol,
+          ...(pin !== null ? { pinnedKind: pin } : {}),
+          ...(noExit ? { noExitInReach: true } : {}),
+        });
         return "none" as const;
       }
       await log.append("planner_assignment", assignment.detail);
@@ -1052,7 +1060,7 @@ export class FleetScheduler {
         pinnedKind: outcome.pinChanged,
       });
     } else if (outcome === "none") {
-      this.reportedNoTarget.set(task.shipSymbol, pin ?? NO_PIN);
+      this.reportedNoTarget.set(task.shipSymbol, noTargetKey);
     } else if (outcome !== "repeat") {
       this.reportedNoTarget.delete(task.shipSymbol);
       // A flight already under way is not in the row's travelled distance, so it would be measured as dock time.

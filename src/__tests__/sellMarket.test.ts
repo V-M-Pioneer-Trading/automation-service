@@ -215,6 +215,7 @@ describe("the sell market tick (meta#393)", () => {
     /** The row is rewritten as a new task: an empty hold, and a flight to the field as its first step. */
     const newTask = async () => {
       rig.game.ship.cargo = { units: 0, capacity: 1, inventory: [] };
+      rig.game.ship.fuel.current = 100; // enough for the field and on to a refuel point (meta#456)
       await rig.seed({ phase: "TRAVEL_TO_ASTEROID", tradeSymbol: null });
     };
 

@@ -422,9 +422,9 @@ describe("a task given to a ship that is not in the usual state", () => {
     const getSystemWaypoints = () =>
       Promise.resolve([
         { symbol: "X1-OTHER", type: "PLANET", x: 0, y: 0, traits: [] },
-        { symbol: "X1-BELT", type: "PLANET", x: 3, y: 4, traits: [] },
+        { symbol: "X1-BELT", type: "PLANET", x: 3, y: 4, traits: [{ symbol: "MARKETPLACE" }] },
       ]);
-    const result = await advanceMiningTask(ctx({ task: task(), ship: landed, clients: fakeGameClients({ navigate, getSystemWaypoints }) }));
+    const result = await advanceMiningTask(ctx({ task: task(), ship: landed, clients: fakeGameClients({ navigate, getSystemWaypoints, getStoredMarket }) }));
     expect(navigate).toHaveBeenCalledWith("SHIP-1", "X1-BELT");
     expect(result).toMatchObject({ event: "mining_navigate", task: { phase: "TRAVEL_TO_ASTEROID" } });
   });

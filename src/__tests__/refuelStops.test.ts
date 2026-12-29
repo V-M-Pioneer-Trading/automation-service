@@ -28,6 +28,8 @@ interface Place {
 
 const HOME_PLACE: Place = { symbol: HOME, x: 0, fuel: true };
 const STOP_PLACE: Place = { symbol: STOP, x: 80, fuel: true };
+/** FUEL beyond a target, so a ship there can leave again (meta#456). */
+const beyond = (x: number): Place => ({ symbol: "X1-TEST-BEYOND", x, fuel: true });
 
 /** Replaces the rig's game with one that has a map. `moves` is every ship action it accepted, `refused` every one it did not. */
 const world = (rig: Rig, places: Place[], fuel = 100) => {
@@ -181,7 +183,7 @@ describe("planned refuel stops are flown (meta#457)", () => {
   const STOP_AND_ON = [`navigate->${STOP} from ${HOME}`, `dock ${STOP}`, `refuel ${STOP}`, `orbit ${STOP}`];
 
   it("scouts a market further than one tank through the refuel point in between", async () => {
-    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: FAR, x: 150, market: true }]);
+    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: FAR, x: 150, market: true }, beyond(160)]);
     await scoutTo(FAR);
     await fly(idle);
     expect(game.refused).toEqual([]);
@@ -189,7 +191,7 @@ describe("planned refuel stops are flown (meta#457)", () => {
   });
 
   it("buys and delivers the contract whose delivery leg needs a stop, once", async () => {
-    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: MARKET, x: 90, market: true }, { symbol: DEST, x: 150 }]);
+    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: MARKET, x: 90, market: true }, { symbol: DEST, x: 150 }, beyond(160)]);
     rig.game.offered = [{ ...contractOf("C-1"), accepted: true }];
     await new ContractRepo(rig.pool, rig.clock).record({
       contractId: "C-1",
@@ -224,7 +226,7 @@ describe("planned refuel stops are flown (meta#457)", () => {
   });
 
   it("refuels a part-full ship at a refuel point before a trip the fuel aboard does not cover", async () => {
-    const game = world(rig, [HOME_PLACE, { symbol: FAR, x: 80, market: true }], 30);
+    const game = world(rig, [HOME_PLACE, { symbol: FAR, x: 80, market: true }, beyond(90)], 30);
     await scoutTo(FAR);
     await fly(idle);
     expect(game.refused).toEqual([]);
@@ -243,7 +245,7 @@ describe("planned refuel stops are flown (meta#457)", () => {
   });
 
   const contractWorld = async (fuel = 100) => {
-    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: MARKET, x: 90, market: true }, { symbol: DEST, x: 150 }], fuel);
+    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: MARKET, x: 90, market: true }, { symbol: DEST, x: 150 }, beyond(160)], fuel);
     rig.game.offered = [{ ...contractOf("C-1"), accepted: true }];
     await new ContractRepo(rig.pool, rig.clock).record({
       contractId: "C-1",
@@ -264,7 +266,7 @@ describe("planned refuel stops are flown (meta#457)", () => {
 
   it("keeps the travel phase on landing at a stop, and flies a chain of two stops to the target", async () => {
     const second = "X1-TEST-STOP2";
-    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: second, x: 160, fuel: true }, { symbol: FAR, x: 240, market: true }]);
+    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: second, x: 160, fuel: true }, { symbol: FAR, x: 240, market: true }, beyond(250)]);
     await scoutTo(FAR);
     await rig.tick(); // navigate to the first stop
     rig.clock.advance(STEP_MS);
@@ -290,7 +292,7 @@ describe("planned refuel stops are flown (meta#457)", () => {
 
   it("reaches an asteroid field over a stop, counts both hops as the cycle's distance, and refuels once", async () => {
     const field = "X1-TEST-BELT";
-    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: field, x: 150, type: "ASTEROID_FIELD" }]);
+    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: field, x: 150, type: "ASTEROID_FIELD" }, beyond(160)]);
     await rig.arm();
     await fly(async () => (await rig.events("mining_survey")).length > 0);
     expect(game.refused).toEqual([]);
@@ -300,7 +302,7 @@ describe("planned refuel stops are flown (meta#457)", () => {
   });
 
   it("after Pause during a hop lands at the stop and stays until Resume; abort and re-arm go on to the same target", async () => {
-    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: FAR, x: 150, market: true }]);
+    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: FAR, x: 150, market: true }, beyond(160)]);
     await scoutTo(FAR);
     await rig.tick();
     await rig.pause();
@@ -323,7 +325,9 @@ describe("planned refuel stops are flown (meta#457)", () => {
     rig.game.calls.length = 0;
     await rig.tick();
     expect(rig.game.calls.filter((c) => c === "getSystemWaypoints")).toHaveLength(1);
-    expect(rig.game.calls).not.toContain("getStoredMarket");
+    // meta#456: the exit is not known without the marketplaces' stored rows; still no market read of the game.
+    expect(rig.game.calls.filter((c) => c === "getStoredMarket")).toHaveLength(2);
+    expect(rig.game.calls).not.toContain("getMarket");
   });
 
   it("flies straight in a flight mode other than CRUISE, with no waypoint read", async () => {
@@ -345,7 +349,7 @@ describe("planned refuel stops are flown (meta#457)", () => {
   });
 
   it("blames an unreadable market row, not the target, when it leaves no route from a stop", async () => {
-    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: FAR, x: 150, market: true }]);
+    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: FAR, x: 150, market: true }, beyond(160)]);
     await scoutTo(FAR);
     await rig.tick();
     game.unread.add(STOP);
@@ -378,7 +382,7 @@ describe("planned refuel stops are flown (meta#457)", () => {
   });
 
   it("advances as before when the copy missed the answer of a direct flight", async () => {
-    const game = world(rig, [HOME_PLACE, { symbol: FAR, x: 80, market: true }]);
+    const game = world(rig, [HOME_PLACE, { symbol: FAR, x: 80, market: true }, beyond(90)]);
     game.copy.missNext = true;
     await scoutTo(FAR);
     await rig.tick();
@@ -401,7 +405,7 @@ describe("planned refuel stops are flown (meta#457)", () => {
     };
 
     it("leaves the ship other work", async () => {
-      await abandon([...fields, { symbol: other, x: 60, type: "ASTEROID_FIELD" }]);
+      await abandon([...fields, { symbol: other, x: 60, type: "ASTEROID_FIELD" }, beyond(70)]);
       await rig.tick();
       expect((await rig.one()).asteroidWaypoint).toBe(other);
     });
@@ -453,7 +457,7 @@ describe("planned refuel stops are flown (meta#457)", () => {
 
   describe("a stored copy that missed the answer of a hop", () => {
     /** MARKET and STOP sell FUEL, and DEST is two hops from the market. */
-    const places = [{ symbol: MARKET, x: 0, fuel: true }, STOP_PLACE, { symbol: DEST, x: 150 }];
+    const places = [{ symbol: MARKET, x: 0, fuel: true }, STOP_PLACE, { symbol: DEST, x: 150 }, beyond(160)];
     const start = async (waypointSymbol: string) => {
       const game = world(rig, places);
       rig.game.ship.nav = { ...rig.game.ship.nav, waypointSymbol };
@@ -504,7 +508,7 @@ describe("planned refuel stops are flown (meta#457)", () => {
     });
 
     it("sends a scout on to its market instead of reading it from the stop", async () => {
-      const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: FAR, x: 150, market: true }]);
+      const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: FAR, x: 150, market: true }, beyond(160)]);
       game.copy.missNext = true;
       await scoutTo(FAR);
       await fly(idle);
@@ -567,8 +571,8 @@ describe("planned refuel stops are flown (meta#457)", () => {
     const fulfilled = async () => (await rig.events("contract_fulfilled")).length > 0;
 
     it("refuels before it leaves for what the later trip needs, and finishes both", async () => {
-      // 10 to the market and three legs of 30: 100. One trip alone is 40, the fuel aboard 80.
-      const game = world(rig, places(40), 80);
+      // 10 to the market, three legs of 25 and 10 on to FUEL (meta#456): 95. One trip alone is 45, the fuel aboard 80.
+      const game = world(rig, [...places(35), beyond(45)], 80);
       await record("accepted");
       await rig.arm();
       await fly(fulfilled);
@@ -602,7 +606,7 @@ describe("planned refuel stops are flown (meta#457)", () => {
     });
 
     it("makes no refuel on the last delivery leg from a part-full stop", async () => {
-      const game = world(rig, places(40), 50);
+      const game = world(rig, [...places(40), beyond(45)], 50);
       await record("assigned", 10);
       rig.game.ship.cargo = { units: 10, capacity: 10, inventory: [{ symbol: "IRON_ORE", units: 10 }] };
       await rig.arm();

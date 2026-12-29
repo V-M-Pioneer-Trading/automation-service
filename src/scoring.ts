@@ -223,6 +223,8 @@ export interface SellBuyer {
   x: number;
   y: number;
   unitPrice: number;
+  /** The length of the route over refuel stops (meta#456): counted instead of the straight line, with no cut on the fuel aboard. */
+  plannedDistance?: number;
 }
 
 export interface SellChoice {
@@ -237,8 +239,8 @@ export interface SellChoice {
 
 /**
  * The buyer after whose leg the cycle has earned most per hour: what it already sold plus this sale less the leg's
- * fuel, over the hours since it started plus the leg. One direct flight only, on the fuel aboard; a ship without a tank
- * reaches all. When nothing is above 0 the largest amount wins: a loss spread over more hours would favour the farthest.
+ * fuel, over the hours since it started plus the leg. One direct flight, on the fuel aboard, unless the buyer says how
+ * far its route over stops is; a ship without a tank reaches all. When nothing is above 0 the largest amount wins: a loss spread over more hours would favour the farthest.
  */
 export function rankSellMarkets(params: {
   from: { waypoint: string; x: number; y: number };
@@ -252,12 +254,12 @@ export function rankSellMarkets(params: {
 }): { best: SellChoice | null; outOfRange: number } {
   const { from, buyers, units, fuel, cycleRevenue, elapsedHours, model } = params;
   const candidates = buyers.flatMap((buyer) => {
-    const distance = Math.hypot(buyer.x - from.x, buyer.y - from.y);
+    const distance = buyer.plannedDistance ?? Math.hypot(buyer.x - from.x, buyer.y - from.y);
     const fuelUnits =
       buyer.waypoint === from.waypoint || fuel.capacity === 0
         ? 0
         : Math.ceil(model.fuelPerDistance * Math.max(1, Math.round(distance)));
-    if (fuel.capacity !== 0 && fuelUnits > fuel.current) return [];
+    if (fuel.capacity !== 0 && buyer.plannedDistance === undefined && fuelUnits > fuel.current) return [];
     const fuelCost = fuelUnits * model.fuelCreditsPerUnitDistance;
     const net = buyer.unitPrice * units - fuelCost;
     const leg = cycleHours({ distance, speedUnitsPerHour: model.speedUnitsPerHour, overheadHours: model.overheadHours });

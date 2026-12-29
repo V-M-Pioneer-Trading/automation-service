@@ -136,7 +136,7 @@ describe("automation-service market scouting loop (meta#12)", () => {
           ],
         });
       } else if (req.url === "/waypoints/X1-TEST-MARKET/market") {
-        respondJson(res, 200, { symbol: "X1-TEST-MARKET", tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 100, purchasePrice: 50 }] });
+        respondJson(res, 200, { symbol: "X1-TEST-MARKET", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 100, purchasePrice: 50 }] });
       } else {
         respondJson(res, 404, { error: "unhandled: " + String(req.url) });
       }

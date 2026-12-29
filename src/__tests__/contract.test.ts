@@ -196,7 +196,7 @@ describe("automation-service contract loop (meta#11)", () => {
         }
         respondJson(res, 200, { data: waypoints });
       } else if (req.url === "/waypoints/X1-TEST-MARKET/market") {
-        respondJson(res, 200, { symbol: "X1-TEST-MARKET", tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice }] });
+        respondJson(res, 200, { symbol: "X1-TEST-MARKET", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice }] });
       } else {
         respondJson(res, 404, { error: "unhandled: " + String(req.url) });
       }

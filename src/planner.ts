@@ -4,8 +4,8 @@ import type { KnobRepo, KnobValues } from "./knobs";
 import type { MarketIntel, MarketIntelRepo } from "./marketIntelRepo";
 import type { ObservationRepo, ScoringModel } from "./observations";
 import { priorsFromKnobs } from "./observations";
-import type { RouteWaypoint } from "./routeCost";
-import { fuelAwareRoute, hopFuel, planTrip, toRouteWaypoints } from "./routeCost";
+import type { NoRoute, RouteResult, RouteWaypoint } from "./routeCost";
+import { exitInReach, fuelAwareRoute, hopFuel, planTrip, planTripOut, routeOut, toRouteWaypoints } from "./routeCost";
 import { breachesReserveFloor, contractBreachesReserveFloor, contractHold, cycleHours, floorCredits, contractScore, isViableCandidate, miningScore, roundTrips, scoutScore, tripsFor } from "./scoring";
 import type { MiningDecisionRecord, PlannerCandidate } from "./plannerDecision";
 import { decisionDetail } from "./plannerDecision";
@@ -15,6 +15,7 @@ import { cannotDo } from "./shipCapability";
 import { claimedMarkets } from "./scoutTask";
 import type { ShipTask, ShipTaskRepo, TaskKind } from "./shipTaskRepo";
 import { isIdle } from "./shipTaskRepo";
+import { fliesStops } from "./taskFsm";
 
 /**
  * Decides what a ship should do next.
@@ -120,6 +121,8 @@ export interface DecisionContext {
   routeWaypoints: RouteWaypoint[];
   /** The waypoints that sell FUEL (meta#394, refuelPoints.ts). */
   refuelPoints: ReadonlySet<string>;
+  /** The marketplaces whose stored row is missing or could not be read (meta#456). */
+  unreadMarkets: ReadonlySet<string>;
   credits: number;
   /** Money already committed to assigned contracts that have not bought yet (meta#198); the floor is judged on `credits` minus this. */
   committedCredits: number;
@@ -141,6 +144,7 @@ export interface PlannerWalk {
 export interface SystemMap {
   waypoints: WaypointSummary[];
   refuelPoints: ReadonlySet<string>;
+  unreadMarkets: ReadonlySet<string>;
 }
 
 /** The part of a {@link DecisionContext} that is the same in every system. */
@@ -155,13 +159,15 @@ export const contextOf = (
   systemSymbol: string,
   waypoints: WaypointSummary[],
   refuelPoints: ReadonlySet<string>,
-  shared: SharedContext
+  shared: SharedContext,
+  unreadMarkets: ReadonlySet<string> = new Set()
 ): DecisionContext => ({
   systemSymbol,
   waypoints,
   marketplaces: waypoints.filter(isMarketplace),
-  routeWaypoints: toRouteWaypoints(waypoints, refuelPoints),
+  routeWaypoints: toRouteWaypoints(waypoints, refuelPoints, unreadMarkets),
   refuelPoints,
+  unreadMarkets,
   ...shared,
 });
 
@@ -175,8 +181,23 @@ const modelSummary = (model: ScoringModel) => ({
   provenance: model.provenance,
 });
 
+/** A candidate that was scored: every figure is there. */
+type ScoredCandidate = Required<Omit<PlannerCandidate, "reason">>;
+
+/** The way to `to` for this ship: one it can leave again where it plans stops (meta#456), else any it can fly. */
+function flightTo(ship: ShipSnapshot, context: DecisionContext, to: string): RouteResult | NoRoute {
+  const { waypointSymbol: from } = ship.nav;
+  const { current, capacity } = ship.fuel;
+  if (!fliesStops(ship)) return fuelAwareRoute(context.routeWaypoints, from, to, current, capacity) ?? "unreachable";
+  const out = routeOut(context.routeWaypoints, from, to, current, capacity);
+  return typeof out === "string" ? out : out.route;
+}
+
+/** The trip function for this ship, by the same rule as `flightTo`. */
+const tripFor = (ship: ShipSnapshot): typeof planTrip => (fliesStops(ship) ? planTripOut : planTrip);
+
 interface MiningScoring {
-  chosen: Required<PlannerCandidate> | null;
+  chosen: ScoredCandidate | null;
   detail: MiningDecisionRecord;
 }
 
@@ -186,8 +207,13 @@ function bestFuelAt(market: string, tank: number, ship: ShipSnapshot, context: D
   if (to === undefined) return 0;
   if (to.hasFuelStation) return tank;
   const starts = context.routeWaypoints.filter((w) => w.hasFuelStation || w.symbol === ship.nav.waypointSymbol);
-  // Charged as the route charges it; a ship already there flies nothing.
-  return tank - Math.min(...starts.map((w) => (w.symbol === market ? 0 : hopFuel(Math.hypot(w.x - to.x, w.y - to.y)))));
+  // Charged as the route charges it; a ship already there flies nothing. From where the ship is and cannot refuel it
+  // starts with what is aboard (meta#456), from a refuel point with a full tank.
+  return Math.max(
+    ...starts.map(
+      (w) => (w.hasFuelStation ? tank : ship.fuel.current) - (w.symbol === market ? 0 : hopFuel(Math.hypot(w.x - to.x, w.y - to.y)))
+    )
+  );
 }
 
 /** How long a market that answered a docked ship without prices is no scout target (meta#460). Fixed, not a knob. */
@@ -224,7 +250,8 @@ export class Planner {
   /** One system's waypoints, then one stored market read per marketplace (meta#394). */
   async loadSystem(systemSymbol: string): Promise<SystemMap> {
     const waypoints = await this.clients.getSystemWaypoints(systemSymbol);
-    return { waypoints, refuelPoints: await storedRefuelPoints(this.clients, waypoints) };
+    const { refuelPoints, unread } = await storedRefuelPoints(this.clients, waypoints);
+    return { waypoints, refuelPoints, unreadMarkets: unread };
   }
 
   /**
@@ -233,7 +260,7 @@ export class Planner {
    */
   async loadContext(systemSymbol: string, fleet: readonly ShipSnapshot[]): Promise<DecisionContext> {
     const [system, shared] = await Promise.all([this.loadSystem(systemSymbol), this.loadShared(fleet)]);
-    return contextOf(systemSymbol, system.waypoints, system.refuelPoints, shared);
+    return contextOf(systemSymbol, system.waypoints, system.refuelPoints, shared, system.unreadMarkets);
   }
 
   /**
@@ -266,7 +293,7 @@ export class Planner {
       system.catch(() => walk.systems.delete(systemSymbol));
     }
     const [read, committedCredits] = await Promise.all([system, this.contracts.committedSpend(fleet)]);
-    return contextOf(systemSymbol, read.waypoints, read.refuelPoints, { ...walk.shared, committedCredits });
+    return contextOf(systemSymbol, read.waypoints, read.refuelPoints, { ...walk.shared, committedCredits }, read.unreadMarkets);
   }
 
   /**
@@ -360,6 +387,10 @@ export class Planner {
         ...comparison,
         contractsConsidered: acceptedContracts.length,
         marketsConsidered: context.marketplaces.length,
+        // meta#456: the ship stands where it cannot get away, so nothing is offered until it is rescued.
+        ...(fliesStops(ship) && !exitInReach(context.routeWaypoints, ship.nav.waypointSymbol, ship.fuel.current)
+          ? { noExitInReach: true }
+          : {}),
       }),
     };
   }
@@ -455,7 +486,7 @@ export class Planner {
    * closer poor one once the fleet has flown enough to know the difference.
    */
   private scoreMining(ship: ShipSnapshot, now: Date, context: DecisionContext): MiningScoring {
-    const { model, knobs, routeWaypoints, credits } = context;
+    const { model, knobs, credits } = context;
     const available = floorCredits(context);
     const taskWeight = knobs["mine.taskWeight"];
     const reserveFloor = knobs["credit.reserveFloor"];
@@ -466,8 +497,10 @@ export class Planner {
         // fuel.current bounds the first leg: a fresh assignment can land on a
         // ship that isn't at full tank. fuel.capacity bounds every leg after a
         // refuelling stop.
-        const route = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, asteroid.symbol, ship.fuel.current, ship.fuel.capacity);
-        if (route === null) return { waypoint: asteroid.symbol, reachable: false };
+        const route = flightTo(ship, context, asteroid.symbol);
+        if (typeof route === "string") {
+          return { waypoint: asteroid.symbol, reachable: false, ...(route === "no-way-out" ? { reason: route } : {}) };
+        }
 
         const measuredHere = lookup(model.creditsPerCycleByWaypoint, asteroid.symbol);
         const creditsPerCycle = measuredHere ?? model.fleetCreditsPerCycle;
@@ -498,10 +531,10 @@ export class Planner {
       });
 
     const chosen = candidates
-      .filter((c): c is Required<PlannerCandidate> =>
+      .filter((c): c is ScoredCandidate =>
         isViableCandidate({ reachable: c.reachable, breachesReserveFloor: c.breachesReserveFloor ?? true, score: c.score ?? 0 })
       )
-      .reduce<Required<PlannerCandidate> | null>((best, c) => (best === null || c.score > best.score ? c : best), null);
+      .reduce<ScoredCandidate | null>((best, c) => (best === null || c.score > best.score ? c : best), null);
 
     return {
       chosen,
@@ -587,7 +620,7 @@ export class Planner {
       if (record.procurementMarket === null) return null;
       const trips = tripsFor(record.unitsRequired, contractHold(ship.cargo, record.tradeSymbol));
       const targets = roundTrips(record.procurementMarket, record.destinationWaypoint, trips);
-      const trip = planTrip(routeWaypoints, ship.nav.waypointSymbol, targets, ship.fuel.current, ship.fuel.capacity);
+      const trip = tripFor(ship)(routeWaypoints, ship.nav.waypointSymbol, targets, ship.fuel.current, ship.fuel.capacity);
       if (trip === null) return null;
       travelDistance = trip.distance;
       expectedProfit = record.expectedProfit - (travelDistance - record.travelDistance) * model.fuelCreditsPerUnitDistance;
@@ -636,7 +669,7 @@ export class Planner {
     now: Date,
     context: DecisionContext
   ): { score: number; elapsedHours: number } | null {
-    const { knobs, model, routeWaypoints } = context;
+    const { knobs, model } = context;
     const credits = floorCredits(context);
     const creditsPerRefresh = knobs["scout.creditsPerRefresh"];
     const stalenessThresholdHours = knobs["scout.stalenessThresholdHours"];
@@ -654,8 +687,8 @@ export class Planner {
       refreshedAt !== undefined ? (now.getTime() - refreshedAt.getTime()) / 3_600_000 : stalenessThresholdHours * 10;
     if (elapsedHours <= 0) return null;
 
-    const route = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, marketplaceSymbol, ship.fuel.current, ship.fuel.capacity);
-    if (route === null) return null;
+    const route = flightTo(ship, context, marketplaceSymbol);
+    if (typeof route === "string") return null;
     const estimatedCost = route.fuelUsed * model.fuelCreditsPerUnitDistance;
     if (breachesReserveFloor({ currentCredits: credits, estimatedCost, reserveFloor: knobs["credit.reserveFloor"] })) return null;
 
@@ -721,7 +754,9 @@ export class Planner {
     const toMarket = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, cheapest.waypoint, tank, tank);
     const onward = roundTrips(cheapest.waypoint, deliverable.destinationSymbol, trips).slice(1);
     const fromMarket =
-      toMarket === null ? null : planTrip(routeWaypoints, cheapest.waypoint, onward, bestFuelAt(cheapest.waypoint, tank, ship, context), tank);
+      toMarket === null
+        ? null
+        : tripFor(ship)(routeWaypoints, cheapest.waypoint, onward, bestFuelAt(cheapest.waypoint, tank, ship, context), tank);
     if (toMarket === null || fromMarket === null) return unviable("unreachable route", { procurementMarket: cheapest.waypoint });
 
     const travelDistance = toMarket.distance + fromMarket.distance;

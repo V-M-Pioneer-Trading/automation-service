@@ -1,4 +1,6 @@
 import type { ShipSnapshot, WaypointSummary } from "./gameClients";
+import { sellsFuel } from "./refuelPoints";
+import { fuelAwareRoute, routeOut, toRouteWaypoints } from "./routeCost";
 import { rankSellMarkets, type SellBuyer, type SellModel } from "./scoring";
 import type { ShipTask } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
@@ -9,7 +11,9 @@ import type {
 import {
   backToTravel,
   dockIfNeeded,
+  fliesStops,
   hasPrices,
+  NoWayOutError,
   readMarketHere,
   refuelIfNeeded,
   requireTarget,
@@ -78,7 +82,18 @@ async function travelToAsteroid(ctx: TaskContext, asteroid: string): Promise<Tic
     await clients.orbit(task.shipSymbol);
     return { task, event: "mining_orbit", detail: { shipSymbol: task.shipSymbol } };
   }
-  return travelTo(ctx, asteroid, "SURVEY", "mining");
+  try {
+    return await travelTo(ctx, asteroid, "SURVEY", "mining", [], [], "required");
+  } catch (err) {
+    // meta#456: the field cannot be left from here. Ore aboard is sold instead. With the hold emptied by hand there is
+    // nothing at stake any more, so the mark of it goes and the next failure counts.
+    if (!(err instanceof NoWayOutError) || task.tradeSymbol === null) throw err;
+    const next: ShipTask =
+      ship.cargo.inventory.length > 0
+        ? { ...withPhase(task, "TRAVEL_TO_MARKET"), survey: null, marketWaypoint: null }
+        : { ...task, tradeSymbol: null };
+    return { task: next, event: "mining_no_way_out", detail: { shipSymbol: task.shipSymbol, asteroidWaypoint: asteroid } };
+  }
 }
 
 const inOrbitAt = (ctx: TaskContext, asteroid: string): boolean =>
@@ -158,33 +173,58 @@ async function findBuyers(tradeSymbol: string, { ship, clients }: TaskContext) {
   const waypoints = await clients.getSystemWaypoints(ship.nav.systemSymbol);
   const buyers: SellBuyer[] = [];
   const checked: string[] = [];
+  const refuelPoints = new Set<string>();
   for (const w of waypoints.filter((w) => w.traits.some((t) => t.symbol === "MARKETPLACE"))) {
     const market = await clients.getMarket(w.symbol);
     checked.push(w.symbol);
+    if (sellsFuel(market)) refuelPoints.add(w.symbol);
     const good = market.tradeGoods?.find((g) => g.symbol === tradeSymbol);
     if (good !== undefined) buyers.push({ waypoint: w.symbol, x: w.x, y: w.y, unitPrice: good.sellPrice });
   }
-  return { waypoints, buyers, checked };
+  return { waypoints, buyers, checked, refuelPoints };
 }
 
 /** The buyer for the units held of one good, and the numbers it won with. The model is read only here. */
-async function chooseBuyer(ctx: MiningContext, waypoints: WaypointSummary[], buyers: SellBuyer[], units: number) {
+async function chooseBuyer(
+  ctx: MiningContext,
+  { waypoints, buyers, refuelPoints }: Awaited<ReturnType<typeof findBuyers>>,
+  units: number
+) {
   const { task, ship, clock } = ctx;
   const from = waypoints.find((w) => w.symbol === ship.nav.waypointSymbol);
   if (from === undefined) throw new Error(`waypoint ${ship.nav.waypointSymbol} is not in its system's waypoint list`);
   const model = await ctx.sellModel(ship);
   const elapsedHours =
     task.cycleStartedAt === null ? 0 : (clock.now().getTime() - task.cycleStartedAt.getTime()) / 3_600_000;
-  const ranked = rankSellMarkets({
-    from: { waypoint: from.symbol, x: from.x, y: from.y },
-    buyers,
-    units,
-    fuel: ship.fuel,
-    cycleRevenue: task.cycleRevenue,
-    elapsedHours,
-    model,
-  });
-  return { ...ranked, fuelRateSource: model.fuelRateSource };
+  const rank = (group: SellBuyer[]) =>
+    rankSellMarkets({
+      from: { waypoint: from.symbol, x: from.x, y: from.y },
+      buyers: group,
+      units,
+      fuel: ship.fuel,
+      cycleRevenue: task.cycleRevenue,
+      elapsedHours,
+      model,
+    });
+  if (!fliesStops(ship)) return { ...rank(buyers), fuelRateSource: model.fuelRateSource };
+  // meta#456: the first group with a buyer wins. In one flight and can be left; over stops and can be left; in one
+  // flight (the rule of meta#393); over stops. The ranking inside a group is the same.
+  const map = toRouteWaypoints(waypoints, refuelPoints);
+  const groups: [SellBuyer[], SellBuyer[], SellBuyer[], SellBuyer[]] = [[], [], [], []];
+  for (const buyer of buyers) {
+    const inOneFlight = rank([buyer]).best !== null;
+    const out = routeOut(map, from.symbol, buyer.waypoint, ship.fuel.current, ship.fuel.capacity);
+    if (typeof out !== "string") {
+      if (inOneFlight && out.route.hops.length <= 1) groups[0].push(buyer);
+      else groups[1].push({ ...buyer, plannedDistance: out.route.distance });
+    } else if (inOneFlight) {
+      groups[2].push(buyer);
+    } else {
+      const route = fuelAwareRoute(map, from.symbol, buyer.waypoint, ship.fuel.current, ship.fuel.capacity);
+      if (route !== null) groups[3].push({ ...buyer, plannedDistance: route.distance });
+    }
+  }
+  return { ...rank(groups.find((g) => g.length > 0) ?? buyers), fuelRateSource: model.fuelRateSource };
 }
 
 async function travelToMarket(ctx: MiningContext): Promise<TickResult | null> {
@@ -197,9 +237,10 @@ async function travelToMarket(ctx: MiningContext): Promise<TickResult | null> {
   // marketWaypoint reset) for each distinct good the chosen market doesn't
   // buy, so every stop picks the best market for whatever's left.
   const remaining = ship.cargo.inventory.at(0)?.symbol ?? task.tradeSymbol ?? "";
-  const { waypoints, buyers, checked } = await findBuyers(remaining, ctx);
+  const found = await findBuyers(remaining, ctx);
+  const { buyers, checked } = found;
   const units = ship.cargo.inventory.find((i) => i.symbol === remaining)?.units ?? 0;
-  const ranked = buyers.length > 0 ? await chooseBuyer(ctx, waypoints, buyers, units) : null;
+  const ranked = buyers.length > 0 ? await chooseBuyer(ctx, found, units) : null;
   if (!ranked?.best) {
     return {
       task,

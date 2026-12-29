@@ -64,7 +64,7 @@ describe("a contract's evaluation charges hops as the route does (meta#457)", ()
       { symbol: MARKET, x: 27, y: -45 },
       { symbol: DEST, x: -14, y: -21 },
     ];
-    expect(evaluate(points, "HOME", ["HOME"]).procurementMarket).toBe(MARKET);
+    expect(evaluate(points, "HOME", ["HOME", DEST]).procurementMarket).toBe(MARKET);
   });
 
   it("charges nothing for the way to a market the ship is already at", () => {
@@ -72,7 +72,7 @@ describe("a contract's evaluation charges hops as the route does (meta#457)", ()
       { symbol: MARKET, x: 0, y: 0 },
       { symbol: DEST, x: 100, y: 0 },
     ];
-    expect(evaluate(points, MARKET, []).procurementMarket).toBe(MARKET);
+    expect(evaluate(points, MARKET, [DEST]).procurementMarket).toBe(MARKET);
   });
 });
 

@@ -15,10 +15,12 @@ import { UpstreamCallError, type MarketData, type ShipSnapshot } from "../gameCl
 import { DEST, MARKET, Rig, SHIP, T0 } from "../testSupport/pauseHarness";
 
 const OTHER_MARKET = "X1-TEST-B";
-const PRICED: MarketData = { symbol: MARKET, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
-const UNPRICED: MarketData = { symbol: MARKET, exports: [{ symbol: "IRON_ORE" }] };
+/** The market sells FUEL, so a ship there can leave again (meta#456). */
+const FUEL = [{ symbol: "FUEL" }];
+const PRICED: MarketData = { symbol: MARKET, exchange: FUEL, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
+const UNPRICED: MarketData = { symbol: MARKET, exchange: FUEL, exports: [{ symbol: "IRON_ORE" }] };
 /** SpaceTraders may also answer the list, empty: no prices either. */
-const EMPTY: MarketData = { symbol: MARKET, tradeGoods: [] };
+const EMPTY: MarketData = { symbol: MARKET, exchange: FUEL, tradeGoods: [] };
 const HOUR = 3_600_000;
 
 const rig = new Rig();

@@ -141,11 +141,11 @@ export class FakeGame {
       ]),
       getMarket: (async (waypoint: string) => {
         await this.record("getMarket");
-        return { symbol: waypoint, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
+        return { symbol: waypoint, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
       }),
       getFreshMarket: async (waypoint: string) => {
         await this.record("getFreshMarket");
-        return { symbol: waypoint, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
+        return { symbol: waypoint, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
       },
       getStoredMarket: async () => {
         await this.record("getStoredMarket");

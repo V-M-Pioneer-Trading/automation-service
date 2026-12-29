@@ -116,7 +116,7 @@ export function replayDecision(decision: ReplayDecision, overrides: Record<strin
 
   const replayedCandidates = decision.candidates.map((candidate) => {
     if (!candidate.reachable || candidate.distance === undefined) {
-      return { waypoint: candidate.waypoint, score: null, excluded: "unreachable" };
+      return { waypoint: candidate.waypoint, score: null, excluded: candidate.reason ?? "unreachable" };
     }
     const roundTripDistance = candidate.distance * 2;
     // What a cycle here was believed to be worth is a measurement, not a knob —

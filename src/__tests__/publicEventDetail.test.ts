@@ -117,7 +117,7 @@ describe("public event detail never names an internal address (#45)", () => {
       if (req.method === "GET" && req.url === "/systems") return { status: 200, body: { data: [{ symbol: ship().nav.systemSymbol, charted: true }] } };
       // meta#457: travel reads the stored waypoints before it flies.
       if (req.method === "GET" && req.url === "/systems/X1/waypoints") {
-        const at = [MARKET, "X1-ELSEWHERE"].map((symbol) => ({ symbol, type: "PLANET", x: 0, y: 0, traits: [] }));
+        const at = [MARKET, "X1-ELSEWHERE"].map((symbol) => ({ symbol, type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] }));
         return { status: 200, body: { data: at } };
       }
       return { status: 500, body: LEAKY_BODY };
