@@ -9,7 +9,7 @@ Verified against bf87ce2 2026-10-29.
 - Module map table (owner and dependencies per file): `CLAUDE.md` "## Module map" (CLAUDE.md:26)
 - `src/server.ts`: `createApp(options)`, wires collaborators into `app.locals`, mounts the tsoa routes (no inline route), entrypoint boot (`:385-446`)
 - `src/controllers/`: tsoa controllers (health, autopilot, events, planner, observability), deps getters in `src/controllers/support.ts`; `src/auth.ts`: scopes, `routePolicy`, `declaring()` registrar; generated routes in the gitignored src/generated directory (`scripts/codegen.cjs`); spec `openapi.json` (`npm run openapi`; `scripts/write-openapi.cjs` derives each operation's `security` from `x-auth`)
-- `src/scheduler.ts` (fleet tick), `src/planner.ts`, `src/scoring.ts` (pure), `src/routeCost.ts` (pure), `src/contractDiscovery.ts`, `src/shipCapability.ts` (pure: the reason a stored ship cannot do a kind of work, or null, meta#320), `src/evaluation.ts` (the evaluation read: what each kind of work is worth to named ships, stored reads only, meta#192)
+- `src/scheduler.ts` (fleet tick), `src/planner.ts`, `src/scoring.ts` (pure), `src/routeCost.ts` (pure), `src/refuelPoints.ts` (where FUEL is sold, meta#394), `src/contractDiscovery.ts`, `src/shipCapability.ts` (pure: the reason a stored ship cannot do a kind of work, or null, meta#320), `src/evaluation.ts` (the evaluation read: what each kind of work is worth to named ships, stored reads only, meta#192)
 - Task kinds: `src/taskFsm.ts` (shared pieces); `src/miningTask.ts` and `src/contractTask.ts` (hand-written FSMs); `src/scoutTask.ts`, a routine from `src/builtInRoutines.ts` run by the interpreter `src/routine.ts` (`loadRoutine`, meta#445)
 - State: `src/autopilotState.ts` (in-memory), `src/autopilotLifecycle.ts` (arm/pause/abort + restore), `src/dispatchLock.ts`
 - Loops on `IntervalLoop` (`src/intervalLoop.ts`): `FleetScheduler` `src/scheduler.ts` (`loop`), `AnomalyScheduler` `src/anomalyScheduler.ts:119`, `MetricsScheduler` `src/metricsScheduler.ts:18`
@@ -38,10 +38,10 @@ Verified against bf87ce2 2026-10-29.
 
 ## Money paths
 - All calls via `callJson`. `src/gameClients.ts:313`
-- sell (agent-service) `src/gameClients.ts:427`, called `src/miningTask.ts:200`
-- purchase (agent-service) `src/gameClients.ts:451`, called `src/contractTask.ts:95`
-- refuel (fleet-service) `src/gameClients.ts:448`, called `src/taskFsm.ts:202` via `refuelIfNeeded` (mining, contract `src/contractTask.ts:80`, scout `src/routine.ts:59`)
-- acceptContract `src/gameClients.ts:390` called `src/contractDiscovery.ts:72`; deliverContract `src/gameClients.ts:457` called `src/contractTask.ts:121`; fulfillContract `src/gameClients.ts:396` called `src/contractTask.ts:140`; navigate (fuel) `src/gameClients.ts:413` called `src/taskFsm.ts:154`
+- sell (agent-service) `src/gameClients.ts:532`, called `src/miningTask.ts:258`
+- purchase (agent-service) `src/gameClients.ts:544`, called `src/contractTask.ts:113`
+- refuel (fleet-service) `src/gameClients.ts:541`, called `src/taskFsm.ts:295` (`refuelShip`; mining and contract through `refuelIfNeeded`, `src/miningTask.ts:276`, `src/contractTask.ts:82`; scout `src/routine.ts:62,66`), only where FUEL is sold
+- acceptContract `src/gameClients.ts:471` called `src/contractDiscovery.ts:84` and `src/contractDecisions.ts:294`; deliverContract `src/gameClients.ts:550` called `src/contractTask.ts:149`; fulfillContract `src/gameClients.ts:478` called `src/contractTask.ts:168`; navigate (fuel) `src/gameClients.ts:518` called `src/taskFsm.ts:211`
 - Fleet tick runs only when armed or paused. `src/scheduler.ts` (`tick`)
 - Shadow scores, never dispatches, and logs `planner_shadow_assignment` only when the kind or target changed (in-memory baseline per ship, reset on arm, stop, lifecycle change). `src/scheduler.ts` (`runShadowCycle`, `shadowDecisionKey`)
 - Paused starts nothing new. `src/scheduler.ts` (`stepShip`, the Pause re-check); per-ship read of it (`pauseState`: finishing, waiting, null) derived in `src/pauseState.ts`, never stored
@@ -60,7 +60,7 @@ Verified against bf87ce2 2026-10-29.
 ## Persistence
 - pg Pool. `src/db.ts:5-7`
 - No migration files: `migrate()` is idempotent `CREATE TABLE IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS`, runs every boot before listen. `src/db.ts:9-10`, `src/server.ts:410`
-- Tables: `event_log` `src/db.ts:12`, `ship_task` :34, `autopilot_state` :89, `knob` :102, `metrics_rollup` :120, `anomaly` :139, `market_intel` :161, `mining_observation` :171, `travel_observation` :200, `contract` :218, `maintenance_progress` :242
+- Tables: `event_log` `src/db.ts:12`, `ship_task` :34, `autopilot_state` :93, `knob` :106, `metrics_rollup` :124, `anomaly` :143, `market_intel` :165, `mining_observation` :175, `flight_observation` :201, `travel_observation` :225, `dwell_observation` :240, `contract` :259, `maintenance_progress` :286, `copy_difference_cursor` :296, `universe_reset` :305
 - Knob definitions synced on boot, clamps logged `knob_clamped`. `src/db.ts:118`, `src/server.ts:414`
 
 ## Build, test, run

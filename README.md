@@ -68,7 +68,7 @@ These rules apply before any of it matters:
 | **Cash floor** | Work whose estimated cost would drop credits below `credit.reserveFloor` is removed from consideration, not scored against. If everything reachable would breach it, the ship deliberately idles. Running out of money for fuel is not recoverable in SpaceTraders, so the floor defaults to a real reserve rather than zero. The floor is judged on the balance minus what contracts already assigned to a ship still have to buy (meta#198), so two ships are never given two contracts the balance covers only one at a time. Fuel for mining and scouting already under way is not held back. |
 | **What a ship can do** | A kind of work the stored ship cannot do (no mining laser or surveyor for mining, no cargo hold for contracts) is never assigned to it, pinned or not (meta#198). A ship with no fuel tank (a probe) flies without fuel: no range limit, no fuel cost, never refuels. Contract discovery, which accepts contracts, runs only for an idle ship that may and can work one. |
 | **Charted systems only** | The planner runs only for a ship whose system navigation-service lists as charted (meta#198); a ship anywhere else waits without a task, logged once, until the system is opened on the map. Planning never makes navigation-service walk a system. |
-| **Reachability** | A target the ship can't route to isn't a candidate. Routing is fuel-aware: a leg longer than the tank is impossible, and an intermediate stop must have a fuel station. |
+| **Reachability** | A target the ship can't route to isn't a candidate. Routing is fuel-aware: a leg longer than the tank is impossible, and an intermediate stop must sell FUEL (meta#394). |
 
 ```mermaid
 flowchart TD
@@ -136,7 +136,8 @@ flowchart LR
 
 Every flight of the autopilot is also stored in `flight_observation` (meta#392),
 from the navigate answer the tick already gets: ship, frame, engine, flight mode,
-origin, destination, distance, fuel consumed and flight time, empty where the
+origin, destination, distance, fuel consumed (ship fuel as the game reports it,
+not market units) and flight time, empty where the
 answer or the stored ship does not say (a ship with no tank burns 0). The sell leg
 reads it for fuel per distance per ship and flight mode ([Mining](#mining)).
 Hand flights through fleet-service are not in it. Rows are kept 30 days
@@ -149,9 +150,10 @@ slow steps of other ships in the same walk, which is dock time as this fleet has
 it. A ship slower than the fleet-wide speed adds its extra flight time to the
 figure too. Waiting for work is not measured. A task gives no sample when it was
 assigned to a ship in flight, or when during it the autopilot was paused,
-shadowed, stopped or restarted, the ship was taken manually, a tick or one of
-its steps failed, the ship was missing from the fleet read, or it was released, abandoned or settled by hand. Times are
-kept per ship in memory, so a restart never counts downtime.
+shadowed, stopped or restarted, the ship was taken manually, the tick or one of
+that ship's steps failed (a failed planner read alone discards nothing), the
+ship was missing from the fleet read, or it was released, abandoned or settled
+by hand. Times are kept per ship in memory, so a restart never counts downtime.
 
 The figure moves the choice between mining, contracts and scouting. A **shorter**
 dock time raises the scores of scouting and of short contracts against mining; a
@@ -159,8 +161,9 @@ dock time raises the scores of scouting and of short contracts against mining; a
 estimate) against the 0.1 h assumed before: that raises a scout score about 3.7
 times at 0.023 h of flight, and up to 10 times between waypoints at the same
 coordinates, so miners may turn to scouting, with the extra flights and market
-reads that brings. To keep today's visit rate, lower
-`scout.creditsPerRefresh` from 500 to about 135.
+reads that brings. At about 0.023 h of flight, lowering
+`scout.creditsPerRefresh` from 500 to about 135 keeps the earlier visit rate;
+the right figure depends on the flight.
 
 Older observations count for less, on a half-life set by
 `observation.halfLifeHours`, so a field that has got better recently outweighs
@@ -242,7 +245,7 @@ change lands in the event log with the caller's verified `sub` as its actor.
 | `mine.creditsPerCyclePrior` | `5000` | Assumed revenue per mining cycle, until real cycles replace it. |
 | `travel.speedUnitsPerHourPrior` | `30` | Assumed ship speed, until real flights are timed. |
 | `cycle.overheadHoursPrior` | `0.3` | Assumed survey+extract+cooldown+sell time for a **mining** cycle, until real cycles replace it. |
-| `cycle.transactOverheadHoursPrior` | `0.1` | Assumed non-travel time for a task that only docks and transacts (a scout's market read, a contract's purchase, delivery or fulfil), until such tasks finish and are timed ([What the fleet has learned](#what-the-fleet-has-learned)). |
+| `cycle.transactOverheadHoursPrior` | `0.1` | Assumed non-travel time for a task that only docks and transacts (a scout's market read, a contract's purchase, delivery or fulfil), until such tasks finish and are timed ([What the fleet has learned](#what-the-fleet-has-learned)). The sell leg's ranking uses the knob itself, measured figure or not ([Mining](#mining)). |
 | `fuel.creditsPerUnitDistancePrior` | `5` | Assumed fuel cost per unit distance, until real refuels replace it. |
 | `observation.halfLifeHours` | `6` | How fast old observations stop counting. Lower adapts faster but is noisier. |
 
@@ -330,9 +333,9 @@ before it asks for the ship, armed or paused alike.
 Mining and contract work are hand-written state machines. Scouting is a
 **routine**: a flat list of named steps, written as data and run by one
 interpreter. All three kinds share their travel, docking and refuelling steps, and every
-one of them **refuels at every marketplace it docks at**: the sell market, the
-procurement market, the scouted market. No task hands a ship back to the
-planner too dry to reach anything.
+one of them **tops up where it docks if the market sells FUEL** (meta#394): the
+sell market, the procurement market, the scouted market. A market that does not
+sell FUEL is left without a refuel attempt.
 
 ### Mining
 
@@ -341,6 +344,8 @@ stateDiagram-v2
     [*] --> TRAVEL_TO_ASTEROID: planner assigns a field
     TRAVEL_TO_ASTEROID --> SURVEY: arrived
     SURVEY --> EXTRACT: survey in hand
+    SURVEY --> TRAVEL_TO_ASTEROID: not in orbit at the field
+    EXTRACT --> TRAVEL_TO_ASTEROID: not in orbit at the field, hold not full
     EXTRACT --> EXTRACT: extract, wait out cooldown
     EXTRACT --> SURVEY: survey expired
     EXTRACT --> TRAVEL_TO_MARKET: cargo full
@@ -447,13 +452,18 @@ Scouting scores "go refresh that market" against real work. A market's value
 grows linearly with staleness and drops to zero the moment it's refreshed, so
 the planner rotates through markets on its own; no cooldown or round-robin is
 needed. A market never seen is treated as ten thresholds stale: high priority,
-but finite.
+but finite. A market another ship's scout task already targets is left out, so
+two scouts do not fly to the same one (meta#458).
 
 **Freshness is one store**, written whenever a ship of ours reads a market
-*while docked there*: a scout's refresh, or a miner pricing the market it is
+*while docked there* and gets prices (meta#460): a scout's refresh, or a miner pricing the market it is
 about to sell at. SpaceTraders only reports trade goods to a ship that is
 present, so that is the only read that actually refreshes anything; the sell
 leg's comparison of every market from afar is a cache read and doesn't count.
+Where the stored row has no prices (it was read from afar), the docked read asks
+navigation-service for a fresh one instead of being served that row. A scout
+that is there and still gets no prices holds the market out of scouting for an
+hour (in memory, so a restart forgets it), after which it ages from the attempt.
 The planner scouts against this store and the `market_stale` alert reads it
 too, so a market the miner just sold at is fresh to both, and neither can call
 stale what the other calls fresh.
@@ -501,8 +511,8 @@ against a service that hangs rather than refusing (a tick that waits out the
 those outlasts a deploy, a restart or a credential refresh, which is all it has
 to do. It is a finite number rather than "wait forever" because an upstream can
 be permanently broken in a way that looks transient — navigation-service serves
-a deterministic 500 for a market whose cached row it cannot parse, and nothing
-here asks it to refresh — and a scout with no cargo aboard would otherwise sit
+a deterministic 500 for a market whose cached row it cannot parse, and the one
+refresh this service forces needs a stored row it can read — and a scout with no cargo aboard would otherwise sit
 on that one waypoint for the rest of the run.
 
 Reassignment resets the ship for a fresh assignment, **unless it's holding
@@ -591,8 +601,16 @@ All triggers share one debounce clock, so a storm of knob changes coalesces into
 a single replan.
 
 **Running work is never preempted.** A replan only touches ships with no
-assigned target, and only for ships of agent-service's stored copy: a leftover
-`ship_task` row for another ship is ignored with a log line, never deleted.
+assigned target, and only for ships of agent-service's stored copy: a
+`ship_task` row for another ship is never planned and never deleted.
+
+**A ship that is gone** (scrapped, meta#372): a live tick, armed or paused, ends
+the task of a row whose ship is no longer in the stored copy and logs
+`gone_ship_task_dropped`. A contract still in the copy and inside its deadline is
+offered again, a fulfilled one is recorded as fulfilled, and any other stays
+`assigned` and is never offered. An empty ship list releases nothing, and shadow
+mode writes nothing.
+
 Five identical `denied` failures in a row from one run log
 `repeated_denied_tripped`, which the anomaly checker turns into one
 `repeated_denied` anomaly (so it follows the usual dedupe cooldown and
@@ -721,7 +739,7 @@ tables it never takes what something still reads. Rows go only when they are old
 than the **horizon**: 30 days ago, or the oldest row of the newest page if that
 is older.
 
-- 30 days is far behind the longest window read from either table (the
+- 30 days is far behind the longest window read from either of those two tables (the
   digest's 7 days; every anomaly window, whose knobs top out at 48 hours; the
   profit-drop check's 6 hours), and a test fails if a reader's window outgrows
   it;
@@ -846,7 +864,7 @@ All routes are under `/api/automation/v1`. `/health` is unversioned.
 | `PUT /planner/knobs/:name` | `{ value }`. `404` unknown, `400` out of bounds, `403` a class this caller may not write. Logs `knob_changed` and triggers a replan. |
 | `GET /planner/model` | What the planner currently believes, and whether each belief is measured or assumed. |
 | `POST /planner/replan` | Requests a replan, subject to the debounce. |
-| `GET /planner/evaluation?ships=A,B,C` | What each kind of work is worth to each named ship now (meta#192): `{ evaluations: [{ shipSymbol, status, pinnedKind, current, options, unable }] }`, in the asked order, duplicates dropped. `options` has one entry per kind of work with something worthwhile (`mining`, `contract`, `scout`), best first, at most three: `{ kind, target, creditsPerHour, differencePercent }`, scored exactly as the planner scores them (`creditsPerHour` is its weighted currency; `differencePercent` is the gap to the best, one decimal, `0` for the best). A kind with nothing worthwhile is left out, so two options is a normal answer. `current` is what the ship is doing, scored the same way from where it is now (`null` with no task; its `creditsPerHour` is `null` when the target cannot be scored). `status`: `evaluated`; `manual` (the operator flies it, no options); `unknown-ship` (not in agent-service's stored copy); `system-not-charted` (navigation-service holds no stored walk of its system, no options). `pinnedKind` is always shown, and a pin does not narrow the options: they show what each kind is worth, and what the pin gives up. `unable` (meta#320) lists the kinds the stored ship cannot do, `{ kind, reason }` with the same reason phrases as the pin refusal, for every ship in the copy whatever its `status` (`[]` for a ship that can do all and for `unknown-ship`); options of those kinds are left out before the best and `differencePercent` are computed, so a probe lists only scout, measured against itself. `400` for an empty list, a symbol outside `^[A-Z0-9][A-Z0-9-]{0,63}$` or more than 100 distinct ships, before any read. **A read of stores only, no SpaceTraders call:** one `GET /copy/ships`, one `GET /copy/agent` and one `GET /systems` per request (the agent read is skipped when no ship needs scoring), and a system's waypoints only for a system `/systems` lists as charted, which navigation-service serves from its cache. It changes nothing: no task, no pin, no event. The copy's own `503` (no copy yet) is answered `503`, any other failed read `502`, both with fixed wording. Public, like every read: stores only, this service's own machine token, never the caller's header; a visitor costs exactly what an operator does. Served only when the service has a fleet scheduler. |
+| `GET /planner/evaluation?ships=A,B,C` | What each kind of work is worth to each named ship now (meta#192): `{ evaluations: [{ shipSymbol, status, pinnedKind, current, options, unable }] }`, in the asked order, duplicates dropped. `options` has one entry per kind of work with something worthwhile (`mining`, `contract`, `scout`), best first, at most three: `{ kind, target, creditsPerHour, differencePercent }`, scored exactly as the planner scores them (`creditsPerHour` is its weighted currency; `differencePercent` is the gap to the best, one decimal, `0` for the best). A kind with nothing worthwhile is left out, so two options is a normal answer. `current` is what the ship is doing, scored the same way from where it is now (`null` with no task; its `creditsPerHour` is `null` when the target cannot be scored). `status`: `evaluated`; `manual` (the operator flies it, no options); `unknown-ship` (not in agent-service's stored copy); `system-not-charted` (navigation-service holds no stored walk of its system, no options). `pinnedKind` is always shown, and a pin does not narrow the options: they show what each kind is worth, and what the pin gives up. `unable` (meta#320) lists the kinds the stored ship cannot do, `{ kind, reason }` with the same reason phrases as the pin refusal, for every ship in the copy whatever its `status` (`[]` for a ship that can do all and for `unknown-ship`); options of those kinds are left out before the best and `differencePercent` are computed, so a probe lists only scout, measured against itself. `400` for an empty list, a symbol outside `^[A-Z0-9][A-Z0-9-]{0,63}$` or more than 100 distinct ships, before any read. **A read of stores only, no SpaceTraders call:** one `GET /copy/ships`, one `GET /copy/agent` and one `GET /systems` per request (the agent read is skipped when no ship needs scoring), and a system's waypoints only for a system `/systems` lists as charted, which navigation-service serves from its cache, plus one stored market read per marketplace there (meta#394). It changes nothing: no task, no pin, no event. The copy's own `503` (no copy yet) is answered `503`, any other failed read `502`, both with fixed wording. Public, like every read: stores only, this service's own machine token, never the caller's header; a visitor costs exactly what an operator does. Served only when the service has a fleet scheduler. |
 
 **Observability**
 
@@ -1052,17 +1070,19 @@ Everything the implementation deliberately doesn't do yet, in one place.
   nothing; `fuel.creditsPerUnitDistancePrior` stands until one does. Until then
   it is what reserve-floor checks, contract profit estimates and the sell-market
   choice use.
-- **Fuel units are taken to equal distance**, which holds in cruise flight, the
-  mode every navigate here uses. A fleet flown in burn or drift would measure
-  fuel cost per unit of distance wrongly by a constant factor.
+- **One fuel is taken to equal one unit of distance**, which holds in cruise
+  flight, the mode every navigate here uses. A fleet flown in burn or drift would
+  measure fuel cost per unit of distance wrongly by a constant factor. The
+  `fuelUnits` field of a `*_refuel` event is market units, 100 fuel each.
 - **Routing is really a reachability check.** Every waypoint is directly
   reachable from every other and legs cost Euclidean distance, so the direct hop
   is always shortest. The search only does interesting work when the direct hop
   is out of fuel range.
-- **Fuel stations are inferred** from the `MARKETPLACE` trait, without
-  confirming the market actually stocks fuel. Routing and the
-  refuel-at-every-market rule both lean on it: a marketplace that doesn't sell
-  fuel makes the refuel there fail, which counts against the task's retry budget.
+- **Refuel points come from the market rows** (meta#394). The planner counts a
+  marketplace only when navigation-service's stored row for it sells FUEL, so one
+  nobody has read yet is not a refuel point, and a target may look out of range
+  until then. A route that needs a stop is counted but the stop is not flown
+  (meta#457): the ship is sent straight to the target and the game refuses.
 - **The mining sell leg flies one hop** (meta#393). A buyer that needs a refuel
   stop is out of range, because no stop is flown (meta#457), and a ship docked at
   a fuel market is not refuelled before it picks again. DRIFT burns a flat amount

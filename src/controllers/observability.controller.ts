@@ -60,9 +60,9 @@ const NOTABLE_EVENT_TYPES = [
   // keeps running while quietly getting worse at its job.
   //   contract_discovery_error: the contract loop is down; mining continues,
   //     so credits/hour sags rather than flatlining.
-  //   observation_write_error: calibration stopped recording. The planner
-  //     goes on scoring against the last values it measured, so it looks
-  //     confident while drifting away from reality.
+  //   observation_write_error: an observation, flight or dock-time row was not
+  //     stored. The planner goes on scoring against the last values it
+  //     measured, so it looks confident while drifting away from reality.
   "contract_discovery_error",
   "observation_write_error",
   //   copy_reconcile_error: the stored copy is no longer being reconciled with

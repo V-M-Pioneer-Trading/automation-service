@@ -24,8 +24,8 @@ export type MiningContext = TaskContext & { sellModel: (ship: ShipSnapshot) => P
 /**
  * TRAVEL_TO_ASTEROID → SURVEY → EXTRACT → TRAVEL_TO_MARKET → SELL → (refuel) → idle
  *
- * The sell leg queries every in-system marketplace and picks the best price for
- * what's in the hold. A survey can yield several goods before cargo fills, so
+ * The sell leg queries every in-system marketplace and picks the buyer that
+ * leaves the cycle the most per hour (meta#393). A survey can yield several goods before cargo fills, so
  * SELL sells whatever the current market buys and then re-shops for a market
  * that takes the rest, until the hold is empty. On completion the cycle's
  * takings become one mining observation and the ship hands itself back to the

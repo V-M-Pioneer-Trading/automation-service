@@ -31,12 +31,45 @@ Only a fleet-wide fuel price was calibrated; how much fuel a flight burns was no
 - New table `flight_observation` (additive), one row per autopilot flight from the navigate answer and the stored ship copy. No new game call. meta#393 will read it.
 - Pruned after `RETENTION_DAYS` and emptied on a game reset.
 
+## A ship that is gone gives up its task (meta#372)
+
+A scrapped ship left its task row behind, and a contract assigned to it was stuck.
+
+- A live tick ends the task of every row whose ship is missing from the stored copy (`gone_ship_task_dropped`): a live contract is offered again, a fulfilled one recorded, a dead one left `assigned`. An empty ship list releases nothing, shadow writes nothing.
+- No schema, route, knob or game call.
+
+## Test and planner tidy-ups (meta#161, meta#158, meta#162)
+
+- The replan and evaluation handlers throw without a scheduler. `createApp` lost its `policy` and `registerRoutes` options; tests swap the routes through `testSupport/routeOverrides.ts`.
+- The slow `staleShipTask` test is faster. No behaviour change in production.
+
+## Two scouts no longer fly to one market, and only a read with prices counts (meta#458, meta#460)
+
+Two idle ships picked the same stale market, and a read that returned no prices still marked the market fresh.
+
+- Scouts skip markets another ship's scout task targets.
+- A docked read asks navigation-service for a fresh row when the stored one has no prices. Only a read with prices refreshes; a scout that gets none leaves the market alone for an hour (in memory).
+- `market_stale` can now fire for a market that never shows prices.
+
 ## The measured fuel price is per distance again (meta#459)
 
-A refuel answers in market units, and one market unit is 100 fuel. The units were read as fuel, so `fuelCreditsPerUnitDistance` came out about 100 times too high and trip costs in contract and mining scores with it.
+A refuel answers in market units, and one market unit is 100 fuel. The units were read as fuel, so `fuelCreditsPerUnitDistance` came out about 100 times too high and trip costs with it: in contract scores, and in the reserve-floor check of mining and scouting. The mining score itself has no fuel term.
 
 - `calibrate` multiplies a refuel row's units by 100. Applied on read: no row is rewritten or deleted, no schema change, no new game call, and rows from before the fix are read correctly.
 - Contracts evaluated before the fix keep the frozen `expected_profit` they got with the high price.
+
+## A refuel point is a waypoint that sells FUEL (meta#394)
+
+Every marketplace counted as a fuel stop, so a ship tried to refuel where no FUEL is sold.
+
+- The planner reads each marketplace's stored market row and counts it only if FUEL is in its `exchange` or `exports`. Ships refuel only there. No new game call.
+- A marketplace nobody has read yet is not a refuel point.
+
+## Survey and extract return to orbit at the field (meta#453)
+
+A ship moved or docked by hand while the autopilot was off resumed its stored `SURVEY` or `EXTRACT` step where it was.
+
+- Both steps now go back through the travel step when the ship is not in orbit at its field. No schema, route or knob change.
 
 ## Scout work runs as a routine (meta#425, meta#445)
 
