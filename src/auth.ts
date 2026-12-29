@@ -52,6 +52,7 @@ const KNOWN_TIERS: ReadonlySet<string> = new Set<Tier>(["ignore", SCOPE_FLEET_CO
 export const routePolicy: Policy = {
   "GET /health": "ignore",
   "GET /api/automation/health": "ignore",
+  "GET /api/automation/heartbeat": "ignore",
   "GET /api/automation/v1/autopilot/status": "ignore",
   "POST /api/automation/v1/autopilot/arm": SCOPE_FLEET_CONTROL,
   "POST /api/automation/v1/autopilot/pause": SCOPE_FLEET_CONTROL,

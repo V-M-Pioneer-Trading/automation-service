@@ -100,3 +100,8 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-29 README.md:867: was the Evaluate reads without stored market rows → now with them, see src/evaluation.ts; why: meta#394
 - 2026-12-29 README.md:1073: was "Fuel units are taken to equal distance" → now one fuel is one unit of distance; `fuelUnits` of a refuel event is market units, see src/taskFsm.ts `refuelShip`; why: meta#459
 - 2026-12-29 README.md:1081: was "Fuel stations are inferred from the `MARKETPLACE` trait" → now refuel points come from the stored market rows, stops are not flown, see src/refuelPoints.ts, meta#457; why: meta#394
+- 2026-12-29 README.md:834: was (no entry) → now the heartbeat paragraph, see src/controllers/health.controller.ts; why: meta#48
+- 2026-12-29 README.md:939: was health routes only → now also `/api/automation/heartbeat`, see src/auth.ts `routePolicy`; why: meta#48
+- 2026-12-29 README.md:587: was (no entry) → now the pointer to the heartbeat, see src/scheduler.ts `lastTickCompletedAt`; why: meta#48
+- 2026-12-29 CLAUDE.md:473: was (no entry) → now the heartbeat bullet, see src/controllers/health.controller.ts; why: meta#48
+- 2026-12-29 CHANGELOG.md:11: was (no entry) → now the entry "A dead-man switch watches the autopilot from outside (meta#48)"; why: CLAUDE.md Conventions ask for an entry

@@ -1569,6 +1569,40 @@
         "x-auth": "public"
       }
     },
+    "/api/automation/heartbeat": {
+      "get": {
+        "operationId": "Heartbeat",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthStatus"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Armed, and no scheduler tick has completed recently",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "Dead-man switch: 503 while armed with no completed scheduler tick. A host\ntimer asks this and reports to CloudWatch only on success. Not behind\nCloudFront: it is reachable on the container network only.",
+        "tags": [
+          "operational"
+        ],
+        "security": [],
+        "parameters": [],
+        "x-auth": "public"
+      }
+    },
     "/api/automation/v1/autopilot/status": {
       "get": {
         "operationId": "Status",

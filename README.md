@@ -583,6 +583,8 @@ the container) and a host reboot, and nothing else: `docker rm -f` or
 `docker kill` is SIGKILL. A tick cut off by the deadline loses at most that
 tick's write; the lifecycle row is closed first and is never at risk.
 
+**Watched from outside.** While armed, the [heartbeat](#api) turns `503` once no tick has completed for 5 minutes.
+
 ---
 
 ## Replan
@@ -833,6 +835,13 @@ at the time and can't be honestly recomputed from the log.
 
 All routes are under `/api/automation/v1`. `/health` is unversioned.
 
+**Heartbeat (dead-man switch).** `GET /api/automation/heartbeat` answers `200 {"status":"ok"}` when the autopilot is not
+armed, or a scheduler tick completed within the last 5 minutes, and `503` otherwise. A tick counts as completed when it
+ran to its end while this process held the dispatch lock: a failing fleet read or replan, or standing by for another
+instance, does not count; one ship's failed step does. Armed with no completed tick yet (or without a scheduler) is
+`503`, so right after a restart it is `503` until the first tick. CloudFront does not forward this path: a timer on the
+host asks the container directly.
+
 [`openapi.json`](openapi.json) describes every route of the service, with the requirement of each in `x-auth` and, as an OpenAPI
 `security` requirement, the scope on the `clerk` bearer scheme (none for a public read). On every push to `main` that passes the tests, CI proposes it to the `openapi/` folder of the
 [meta](https://github.com/V-M-Pioneer-Trading/meta) repository as `openapi/automation-service.json`.
@@ -936,7 +945,7 @@ default token (`meta/scripts/mint-dev-token.mjs`) carries them. The
 |---|---|---|
 | public | `GET /autopilot/status`, `/autopilot/events`, `/autopilot/ships`, `/autopilot/ships/:s`, `/autopilot/ships/:s/hand-control` | none |
 | public | `GET /planner/knobs`, `/planner/model`, `/planner/evaluation`, `/metrics/context`, `/anomalies/digest`, `GET /autopilot/contracts` | none |
-| public | `GET /health`, `/api/automation/health` | none |
+| public | `GET /health`, `/api/automation/health`, `/api/automation/heartbeat` | none |
 | gated | `POST /autopilot/arm`, `/pause`, `/abort` | `fleet:control` |
 | gated | `POST /autopilot/ships/:s/manual`, `/autopilot/ships/:s/autopilot`, `/autopilot/ships/:s/pin`, `/autopilot/ships/:s/unpin` | `fleet:control`, and `kind: "operator"` |
 | gated | `POST /planner/replan` | `planner:advise` |
