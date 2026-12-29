@@ -1,14 +1,15 @@
 import type { Pool, PoolClient } from "pg";
 import type { Clock } from "./clock";
 import type { KnobValues } from "./knobs";
+import type { TaskKind } from "./shipTaskRepo";
 import type { FlightRecord } from "./taskFsm";
 
 /**
  * What the fleet has actually learned by flying.
  *
- * The planner needs four numbers to score anything: how much a mining cycle
- * earns, how fast ships fly, how long the non-flying part of a cycle takes, and
- * what fuel costs. Every one of them is a fact about the universe, and every
+ * The planner needs five numbers to score anything: how much a mining cycle
+ * earns, how fast ships fly, how long the non-flying part of a mining cycle and
+ * of a scout or contract task takes, and what fuel costs. Every one of them is a fact about the universe, and every
  * one of them was originally a hand-typed constant — which meant the planner's
  * "expected credits per hour" was arithmetic on guesses, and mining scores
  * differed between asteroid fields only by distance.
@@ -29,6 +30,8 @@ const MAX_OBSERVATION_AGE_HOURS = 24 * 14;
 const MAX_OBSERVATIONS = 500;
 /** The same bound for mining, but applied per field — see `recentMining`. */
 const MAX_OBSERVATIONS_PER_WAYPOINT = 100;
+/** The same bound for dwell samples, per task kind, so frequent scouts do not push contracts out (meta#132). */
+const MAX_DWELLS_PER_KIND = 500;
 
 /**
  * How much a field's own measurements have to outweigh the fleet average
@@ -89,15 +92,22 @@ export interface CalibratedModel {
   fleetCreditsPerCycle: number;
   speedUnitsPerHour: number;
   overheadHours: number;
+  /**
+   * The non-flying hours of a scout or contract task (meta#132). Optional only on the wire type, so a consumer's
+   * older types still fit; `calibrate` always sets it (`ScoringModel`), as with the two provenance fields.
+   */
+  transactOverheadHours?: number;
   fuelCreditsPerUnitDistance: number;
   provenance: {
     creditsPerCycle: Provenance;
     speed: Provenance;
     overhead: Provenance;
+    transactOverhead?: Provenance;
     fuel: Provenance;
     miningSampleCount: number;
     flightSampleCount: number;
     refuelSampleCount: number;
+    dwellSampleCount?: number;
     /** Fields with enough history to be scored on their own measured revenue, not the fleet average. */
     waypointsWithOwnAverage: string[];
   };
@@ -105,10 +115,17 @@ export interface CalibratedModel {
 
 export type Provenance = "measured" | "prior";
 
+/** What `calibrate` returns and the planner scores with: every field set. */
+export type ScoringModel = CalibratedModel & {
+  transactOverheadHours: number;
+  provenance: { transactOverhead: Provenance; dwellSampleCount: number };
+};
+
 export interface CalibrationPriors {
   creditsPerCyclePrior: number;
   speedUnitsPerHourPrior: number;
   overheadHoursPrior: number;
+  transactOverheadHoursPrior: number;
   fuelCreditsPerUnitDistancePrior: number;
   halfLifeHours: number;
 }
@@ -118,6 +135,7 @@ export const priorsFromKnobs = (knobs: KnobValues): CalibrationPriors => ({
   creditsPerCyclePrior: knobs["mine.creditsPerCyclePrior"],
   speedUnitsPerHourPrior: knobs["travel.speedUnitsPerHourPrior"],
   overheadHoursPrior: knobs["cycle.overheadHoursPrior"],
+  transactOverheadHoursPrior: knobs["cycle.transactOverheadHoursPrior"],
   fuelCreditsPerUnitDistancePrior: knobs["fuel.creditsPerUnitDistancePrior"],
   halfLifeHours: knobs["observation.halfLifeHours"],
 });
@@ -160,6 +178,15 @@ export class ObservationRepo {
         params.travelDistance,
         params.unitsExtracted,
       ]
+    );
+  }
+
+  /** One scout or contract task, assigned to finished, timed by the scheduler (meta#132). */
+  async recordDwell(params: { shipSymbol: string; taskKind: TaskKind; taskHours: number; travelDistance: number }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO dwell_observation (observed_at, ship_symbol, task_kind, task_hours, travel_distance)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [this.clock.now(), params.shipSymbol, params.taskKind, params.taskHours, params.travelDistance]
     );
   }
 
@@ -259,16 +286,28 @@ export class ObservationRepo {
     }));
   }
 
+  private async recentDwells(since: Date): Promise<{ taskHours: number; travelDistance: number; observedAt: Date }[]> {
+    const { rows } = await this.pool.query<{ task_hours: number; travel_distance: number; observed_at: Date }>(
+      `SELECT task_hours, travel_distance, observed_at FROM (
+         SELECT *, ROW_NUMBER() OVER (PARTITION BY task_kind ORDER BY observed_at DESC) AS rank
+         FROM dwell_observation WHERE observed_at >= $1
+       ) ranked
+       WHERE rank <= $2`,
+      [since, MAX_DWELLS_PER_KIND]
+    );
+    return rows.map((r) => ({ taskHours: r.task_hours, travelDistance: r.travel_distance, observedAt: r.observed_at }));
+  }
+
   /**
    * Turns observations into the numbers the planner scores with, falling back
    * to the `*Prior` knobs wherever nothing has been observed yet. Never throws
    * on missing data — a fleet on its first tick calibrates to exactly the
    * priors, which is the old behavior, so there is no cold-start cliff.
    */
-  async calibrate(priors: CalibrationPriors): Promise<CalibratedModel> {
+  async calibrate(priors: CalibrationPriors): Promise<ScoringModel> {
     const now = this.clock.now();
     const since = new Date(now.getTime() - MAX_OBSERVATION_AGE_HOURS * 3_600_000);
-    const [mining, travel] = await Promise.all([this.recentMining(since), this.recentTravel(since)]);
+    const [mining, travel, dwells] = await Promise.all([this.recentMining(since), this.recentTravel(since), this.recentDwells(since)]);
 
     const weightOf = (observedAt: Date): number => decayWeight(now, observedAt, priors.halfLifeHours);
 
@@ -308,6 +347,14 @@ export class ObservationRepo {
     const overhead = weightedMean(overheadSamples);
     const overheadHours = overhead ?? priors.overheadHoursPrior;
 
+    // --- Transact overhead: the same residual for tasks that only dock and transact, scouts and contracts in one figure ---
+    const transactOverhead = weightedMean(
+      dwells.map((d) => ({
+        value: Math.max(0, d.taskHours - d.travelDistance / speedUnitsPerHour),
+        weight: weightOf(d.observedAt),
+      }))
+    );
+
     // --- Revenue per cycle: per field where we've mined it, fleet-wide otherwise ---
     const fleetRevenue = weightedMean(mining.map((m) => ({ value: m.revenue, weight: weightOf(m.observedAt) })));
     const fleetCreditsPerCycle = fleetRevenue ?? priors.creditsPerCyclePrior;
@@ -334,15 +381,18 @@ export class ObservationRepo {
       fleetCreditsPerCycle,
       speedUnitsPerHour,
       overheadHours,
+      transactOverheadHours: transactOverhead ?? priors.transactOverheadHoursPrior,
       fuelCreditsPerUnitDistance,
       provenance: {
         creditsPerCycle: fleetRevenue === null ? "prior" : "measured",
         speed: speed === null ? "prior" : "measured",
         overhead: overhead === null ? "prior" : "measured",
+        transactOverhead: transactOverhead === null ? "prior" : "measured",
         fuel: fuel === null ? "prior" : "measured",
         miningSampleCount: mining.length,
         flightSampleCount: travel.filter((t) => t.hours !== null).length,
         refuelSampleCount: fuelSamples.length,
+        dwellSampleCount: dwells.length,
         waypointsWithOwnAverage: Object.keys(byWaypoint).sort(),
       },
     };

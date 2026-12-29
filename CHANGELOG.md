@@ -8,6 +8,14 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Scout and contract dock time is measured (meta#132)
+
+Scout and contract scoring charged an assumed 0.1 h of non-flying time forever.
+
+- New table `dwell_observation` (additive): one row per finished scout or contract task. No new game call, no new knob.
+- The planner and `GET /planner/model` use the measured figure (`transactOverheadHours`, `provenance.transactOverhead`, `dwellSampleCount`); the knob stays the cold-start value. A game reset empties the table with the other measurements.
+- Expect more scouting and short contracts against mining once it is measured; `scout.creditsPerRefresh` (500) near 135 keeps the earlier visit rate.
+
 ## Fuel used per flight is stored (meta#392)
 
 Only a fleet-wide fuel price was calibrated; how much fuel a flight burns was not kept. Step 1 of meta#45's sell-leg route awareness.
