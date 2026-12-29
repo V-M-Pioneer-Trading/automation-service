@@ -1,4 +1,4 @@
-import type { GameClients } from "../gameClients";
+import type { GameClients, UnlabelledClients } from "../gameClients";
 
 /**
  * The test adapter for the `GameClients` seam.
@@ -17,10 +17,17 @@ import type { GameClients } from "../gameClients";
  * instead of a silent `undefined` that surfaces three awaits later as
  * something unrelated.
  */
-export const fakeGameClients = (stubs: Partial<GameClients>): GameClients =>
-  new Proxy(stubs as GameClients, {
+export const fakeGameClients = (stubs: Partial<FakeClients>): FakeClients => {
+  const fake: FakeClients = new Proxy(stubs as FakeClients, {
     get: (target, prop: string) => {
-      if (prop in target) return target[prop as keyof GameClients];
+      if (prop in target) return target[prop as keyof FakeClients];
+      // A labelled client is the same fake: what the label puts on the wire is workLabel.test.ts's, over the real clients.
+      if (prop === "forWork") return () => fake;
       return () => Promise.reject(new Error(`unexpected client call: ${prop}`));
     },
   });
+  return fake;
+};
+
+/** Both sides of the seam at once, so one fake serves whichever a test hands it to. */
+export type FakeClients = GameClients & UnlabelledClients;

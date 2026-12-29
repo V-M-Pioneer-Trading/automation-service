@@ -4,7 +4,7 @@ import { listContractDecisions } from "../contractDecisions";
 import { ContractRepo, type ContractRecord } from "../contractRepo";
 import { startContractTask } from "../contractTask";
 import { createPool, migrate } from "../db";
-import type { GameClients, ShipSnapshot, WaypointSummary } from "../gameClients";
+import type { ShipSnapshot, WaypointSummary } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
 import { ObservationRepo } from "../observations";
@@ -12,7 +12,7 @@ import { Planner, contextOf } from "../planner";
 import { fuelAwareRoute } from "../routeCost";
 import { ShipTaskRepo, type ContractPhase, type TaskKind } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
-import { fakeGameClients } from "../testSupport/fakeGameClients";
+import { fakeGameClients, type FakeClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
 
@@ -74,7 +74,7 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
   let planner: Planner;
   let credits: number;
   let copyShips: ShipSnapshot[];
-  let clients: GameClients;
+  let clients: FakeClients;
 
   beforeAll(async () => {
     pool = createPool(databaseUrl());

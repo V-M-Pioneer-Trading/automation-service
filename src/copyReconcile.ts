@@ -1,7 +1,7 @@
 import type { Clock } from "./clock";
 import type { EventLog } from "./eventLog";
 import { logFailure } from "./failureDetail";
-import { UpstreamCallError, type CopyStatus, type GameClients } from "./gameClients";
+import { UpstreamCallError, type CopyStatus, type UnlabelledClients } from "./gameClients";
 import { IntervalLoop } from "./intervalLoop";
 import type { KnobRepo } from "./knobs";
 
@@ -40,7 +40,7 @@ const instantOf = (value: string | null): number | null => {
 const isAbsent = (err: unknown): boolean => err instanceof UpstreamCallError && err.status === 404;
 
 export interface CopyReconcilerDeps {
-  clients: Pick<GameClients, "getCopyStatus" | "reconcileCopy">;
+  clients: Pick<UnlabelledClients, "getCopyStatus" | "reconcileCopy">;
   knobs: KnobRepo;
   events: EventLog;
   clock: Clock;

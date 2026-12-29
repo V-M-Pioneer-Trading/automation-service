@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import { MARKET_ACTIVE_USE_LOOKBACK_MS, PROFIT_TREND_WINDOW_MS } from "../anomaly";
+import { MARKET_ACTIVE_USE_LOOKBACK_MS } from "../anomaly";
 import { MAX_DIGEST_WINDOW_MINUTES } from "../controllers/observability.controller";
 import { createPool, migrate } from "../db";
 import { EventLog, MAX_EVENT_PAGE, pruneEventsStatement } from "../eventLog";
@@ -107,7 +107,6 @@ describe("retention pruning (meta#42)", () => {
     const windows: Record<string, number> = {
       "digest windowMinutes max": MAX_DIGEST_WINDOW_MINUTES * MINUTE,
       "market_stale lookback": MARKET_ACTIVE_USE_LOOKBACK_MS,
-      "profit_drop trailing window": PROFIT_TREND_WINDOW_MS,
       "replay --since default": parseArgs([]).sinceMs,
       "anomaly.creditsFlatWindowHours max": knobMax("anomaly.creditsFlatWindowHours") * HOUR,
       "anomaly.noEarningsMinutes max": knobMax("anomaly.noEarningsMinutes") * MINUTE,
@@ -229,12 +228,11 @@ describe("retention pruning (meta#42)", () => {
       expect(await count("metrics_rollup")).toBe(MAX_ROLLUP_PAGE);
     });
 
-    it("leaves the profit-drop window, the newest page and the restart point intact", async () => {
+    it("leaves the newest page and the restart point intact", async () => {
       const metrics = new MetricsRepo(pool, clock);
       await insertRollups(MAX_ROLLUP_PAGE + 400, NOW); // ~10h of minutes
       for (let d = 31; d < 35; d++) await insertRollup(ago(d * DAY));
       const ask = async () => ({
-        trend: await metrics.latestAgainstTrailingAverage(NOW, PROFIT_TREND_WINDOW_MS),
         page: await metrics.list(MAX_ROLLUP_PAGE),
         latest: await metrics.latestWindowEnd(),
       });

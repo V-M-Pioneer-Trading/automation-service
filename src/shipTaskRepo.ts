@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { Clock } from "./clock";
 import type { SurveyData } from "./gameClients";
@@ -58,6 +59,11 @@ export interface ShipTask {
   cycleRevenue: number;
   cycleTravelDistance: number;
   cycleUnitsExtracted: number;
+  /**
+   * The identity of the work under way (meta#476), sent with every action as `X-Work-Cycle`: one mining cycle, one
+   * contract trip with its delivery, one scout assignment. Null until the next step makes one (`ensureCycle`).
+   */
+  cycleId: string | null;
   /** Last time this task's row changed — drives the ship-idle anomaly check. */
   updatedAt: Date;
   /**
@@ -112,11 +118,12 @@ export const idleTask = (task: ShipTask): ShipTask => ({
   cycleRevenue: 0,
   cycleTravelDistance: 0,
   cycleUnitsExtracted: 0,
+  cycleId: null,
 });
 
 const TASK_COLUMNS = `ship_symbol, task_kind, phase, waiting_until, survey, trade_symbol, market_waypoint,
        asteroid_waypoint, failure_count, unrelated_failure_count, contract_id, destination_waypoint, units_delivered,
-       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind`;
+       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind, cycle_id`;
 
 interface TaskRow extends QueryResultRow {
   ship_symbol: string;
@@ -139,6 +146,7 @@ interface TaskRow extends QueryResultRow {
   updated_at: Date;
   manual: boolean;
   pinned_kind: TaskKind | null;
+  cycle_id: string | null;
 }
 
 function rowToTask(row: TaskRow): ShipTask {
@@ -160,6 +168,7 @@ function rowToTask(row: TaskRow): ShipTask {
     cycleRevenue: Number(row.cycle_revenue),
     cycleTravelDistance: Number(row.cycle_travel_distance),
     cycleUnitsExtracted: Number(row.cycle_units_extracted),
+    cycleId: row.cycle_id,
     updatedAt: row.updated_at,
     manual: row.manual,
     pinnedKind: row.pinned_kind,
@@ -256,7 +265,7 @@ export class ShipTaskRepo {
        SET task_kind = $2, phase = $3, waiting_until = $4, survey = $5, trade_symbol = $6, market_waypoint = $7,
            asteroid_waypoint = $8, failure_count = $9, contract_id = $10, destination_waypoint = $11,
            units_delivered = $12, cycle_started_at = $13, cycle_revenue = $14, cycle_travel_distance = $15,
-           cycle_units_extracted = $16, unrelated_failure_count = $17, updated_at = $18
+           cycle_units_extracted = $16, unrelated_failure_count = $17, updated_at = $18, cycle_id = $19
        WHERE ship_symbol = $1`,
       [
         task.shipSymbol,
@@ -277,8 +286,21 @@ export class ShipTaskRepo {
         task.cycleUnitsExtracted,
         task.unrelatedFailureCount,
         this.clock.now(),
+        task.cycleId,
       ]
     );
+  }
+
+  /**
+   * The ship's cycle identity, made here when it has none (meta#476): a new task, the next trip and a row running at the
+   * deploy are one case. `updated_at` is left alone, because `ship_idle` measures from it.
+   */
+  async ensureCycle(shipSymbol: string): Promise<string> {
+    const { rows } = await this.pool.query<{ cycle_id: string }>(
+      `UPDATE ship_task SET cycle_id = COALESCE(cycle_id, $2) WHERE ship_symbol = $1 RETURNING cycle_id`,
+      [shipSymbol, randomUUID()]
+    );
+    return rows[0].cycle_id;
   }
 
   /**

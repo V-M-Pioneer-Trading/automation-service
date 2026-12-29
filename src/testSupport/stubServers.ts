@@ -24,7 +24,8 @@ export interface Stub {
 }
 
 /** A string body is sent verbatim, for answers JSON.stringify cannot produce (a repeated key). */
-type Reply = (req: Recorded) => { status: number; body: unknown };
+/** `until` holds the answer back until it resolves: a call still in flight. */
+type Reply = (req: Recorded) => { status: number; body: unknown; until?: Promise<void> };
 
 export async function startStub(reply: Reply): Promise<Stub> {
   const calls: Recorded[] = [];
@@ -36,9 +37,13 @@ export async function startStub(reply: Reply): Promise<Stub> {
     req.on("end", () => {
       const recorded = { method: req.method ?? "", url: req.url ?? "", headers: req.headers, body };
       calls.push(recorded);
-      const { status, body: out } = reply(recorded);
-      res.writeHead(status, { "Content-Type": "application/json" });
-      res.end(typeof out === "string" ? out : JSON.stringify(out));
+      const { status, body: out, until } = reply(recorded);
+      const send = () => {
+        res.writeHead(status, { "Content-Type": "application/json" });
+        res.end(typeof out === "string" ? out : JSON.stringify(out));
+      };
+      if (until === undefined) send();
+      else void until.then(send);
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

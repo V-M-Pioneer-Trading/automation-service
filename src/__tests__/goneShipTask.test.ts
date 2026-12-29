@@ -3,7 +3,7 @@ import { AutopilotState } from "../autopilotState";
 import { ContractRepo, type ContractRecord } from "../contractRepo";
 import { createPool, migrate } from "../db";
 import { EventLog } from "../eventLog";
-import type { Contract, GameClients, ShipSnapshot } from "../gameClients";
+import type { Contract, ShipSnapshot } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
 import { ObservationRepo } from "../observations";
@@ -11,7 +11,7 @@ import type { Planner, TargetAssignment } from "../planner";
 import { FleetScheduler } from "../scheduler";
 import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
-import { fakeGameClients } from "../testSupport/fakeGameClients";
+import { fakeGameClients, type FakeClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
 
@@ -107,7 +107,7 @@ describe("the task of a ship that is gone (meta#372)", () => {
   } as unknown as Planner;
 
   const build = (): FleetScheduler => {
-    const clients: GameClients = fakeGameClients({
+    const clients: FakeClients = fakeGameClients({
       getShips: () => fleet(),
       getContracts: () => offered(),
       getKnownSystems: () => Promise.resolve([{ symbol: "X1", charted: true }]),

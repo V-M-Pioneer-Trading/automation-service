@@ -45,6 +45,14 @@ const respondJson = (res: http.ServerResponse, status: number, data: unknown) =>
   res.end(JSON.stringify(data));
 };
 
+/** A covered hour of `GET /earnings`, `autopilot` being what is left of net without the hand and unattributed money. */
+const hour = (autopilot: number, money: { net?: unknown; byHandNet?: number; unattributedNet?: number } = {}) => {
+  const byHandNet = money.byHandNet ?? 100;
+  const unattributedNet = money.unattributedNet ?? 30;
+  return { covered: true, money: { net: autopilot + byHandNet + unattributedNet, byHandNet, unattributedNet, ...money.net !== undefined ? { net: money.net } : {} } };
+};
+const UNCOVERED = { covered: false, money: null };
+
 describe("automation-service anomaly detection (meta#15)", () => {
   let pool: Pool;
   let clock: FakeClock;
@@ -52,6 +60,7 @@ describe("automation-service anomaly detection (meta#15)", () => {
   let webhookUrl: string;
   let webhookStatus = 200;
   let credits = 100_000;
+  let earnings: { status?: number; body?: unknown; delayMs?: number };
 
   let agent: ReturnType<typeof startStubServer>;
   let agentUrl: string;
@@ -70,6 +79,7 @@ describe("automation-service anomaly detection (meta#15)", () => {
     clock = new FakeClock(new Date("2026-01-01T00:00:00Z"));
     webhookStatus = 200;
     credits = 100_000;
+    earnings = { status: 200, body: { buckets: [] } };
 
     webhook = startStubServer((_req, _body, res) => {
       res.writeHead(webhookStatus);
@@ -78,6 +88,11 @@ describe("automation-service anomaly detection (meta#15)", () => {
     agent = startStubServer((req, _body, res) => {
       if (req.url === "/copy/agent" && req.method === "GET") {
         respondJson(res, 200, { credits });
+        return;
+      }
+      if (req.url === "/earnings?hours=6" && req.method === "GET") {
+        const { status = 200, body = {}, delayMs = 0 } = earnings;
+        setTimeout(() => { respondJson(res, status, body); }, delayMs);
         return;
       }
       // The per-ship checks read the fleet from the copy (meta#198): one ship, the one these tests give a row.
@@ -142,7 +157,7 @@ describe("automation-service anomaly detection (meta#15)", () => {
    *
    * The arrangement matters as much as the assertion. Three of the eight reads
    * sit behind early returns — `checkShipIdle` needs a live ship,
-   * `detectNoEarnings` an armed autopilot, `detectProfitDrop` enough rollups to
+   * `detectNoEarnings` an armed autopilot, `detectProfitDrop` enough covered hours to
    * compare against — so on an idle, shipless fixture a check reading its own
    * knob goes unnoticed. This one reaches all eight.
    */
@@ -159,16 +174,8 @@ describe("automation-service anomaly detection (meta#15)", () => {
         `INSERT INTO ship_task (ship_symbol, phase, asteroid_waypoint, updated_at) VALUES ($1, 'TRAVEL_TO_ASTEROID', 'X1-BELT', $2)`,
         ["MINING-1", clock.now()]
       );
-      // Three rollups: `detectProfitDrop` needs a latest plus at least two
-      // behind it before it reads `profitDropFraction`.
-      for (let h = 3; h >= 1; h--) {
-        const end = new Date(clock.now().getTime() - h * 3_600_000);
-        await pool.query(
-          `INSERT INTO metrics_rollup (window_start, window_end, computed_at, credits_per_hour, extraction_units, error_rate)
-           VALUES ($1, $2, $2, $3, 0, 0)`,
-          [new Date(end.getTime() - 3_600_000), end, 1000]
-        );
-      }
+      // Three covered hours: `profit_drop` needs a newest plus two behind it before it reads `profitDropFraction`.
+      earnings = { status: 200, body: { buckets: [hour(1000), hour(1000), hour(1000)] } };
 
       getValues.mockClear();
       get.mockClear();
@@ -182,6 +189,7 @@ describe("automation-service anomaly detection (meta#15)", () => {
       const snapshot = runChecks.mock.calls[0][0];
       expect(Object.keys(snapshot).sort()).toEqual([...KNOB_NAMES].sort());
 
+      expect(agent.calls.map((x) => x.url)).toContain("/earnings?hours=6");
       expect(getValues).toHaveBeenCalledTimes(1);
       expect(get).not.toHaveBeenCalled();
     } finally {
@@ -281,43 +289,67 @@ describe("automation-service anomaly detection (meta#15)", () => {
     await expectNoAnomaly(gateway, "ship_idle");
   }, 10_000);
 
-  it("fires earnings_stalled (reason: profit_drop) when the latest rollup is well below the trailing 6h average", async () => {
-    // Seed 6 hourly rollups averaging 1000 credits/hour, then one much lower.
-    for (let i = 6; i >= 1; i--) {
-      const windowEnd = new Date(clock.now().getTime() - i * 60 * 60 * 1000);
-      const windowStart = new Date(windowEnd.getTime() - 60 * 60 * 1000);
-      await pool.query(
-        `INSERT INTO metrics_rollup (window_start, window_end, computed_at, credits_per_hour, extraction_units, error_rate)
-         VALUES ($1, $2, $2, $3, 0, 0)`,
-        [windowStart, windowEnd, 1000]
-      );
-    }
-    await pool.query(
-      `INSERT INTO metrics_rollup (window_start, window_end, computed_at, credits_per_hour, extraction_units, error_rate)
-       VALUES ($1, $2, $2, $3, 0, 0)`,
-      [new Date(clock.now().getTime() - 60_000), clock.now(), 100] // way under 50% of the 1000 average
-    );
+  /**
+   * `profit_drop` (meta#476): judged on the autopilot's own money in agent-service's hourly ledger, newest hour first.
+   * A bucket's number is net less what was bought or sold by hand and what nothing says.
+   */
+  describe("profit_drop on agent-service's earnings", () => {
+    const judge = async (buckets: unknown[] | { status?: number; body?: unknown }) => {
+      earnings = Array.isArray(buckets) ? { status: 200, body: { buckets } } : { status: 200, body: {}, ...buckets };
+      const gateway = app({ withMining: true });
+      await forceAnomalyTick(gateway);
+      const res = await request(gateway).get("/api/automation/v1/anomalies/digest?windowMinutes=10080");
+      expect(agent.calls.map((c) => c.url)).toContain("/earnings?hours=6"); // judged, not merely quiet
+      return digestAnomalies(res).find((x) => x.type === "earnings_stalled")?.detail;
+    };
 
-    const gateway = app();
-    const anomaly = await waitForAnomaly(gateway, "earnings_stalled");
-    expect(anomaly.detail.reasons).toContain("profit_drop");
-    expect(anomaly.detail.latestCreditsPerHour).toBe(100);
-    expect(anomaly.detail.avg6hCreditsPerHour).toBeCloseTo(1000, 5);
-  }, 10_000);
+    it("fires when the newest hour is below half the mean of the other covered hours", async () => {
+      expect(await judge([hour(499), hour(1000), hour(1400), hour(600), UNCOVERED, UNCOVERED])).toEqual({
+        reasons: ["profit_drop"],
+        latestCreditsPerHour: 499,
+        avg6hCreditsPerHour: 1000,
+        fraction: 0.5,
+      });
+    });
 
-  it("does not fire earnings_stalled on a profit drop when the latest rollup is healthy", async () => {
-    for (let i = 6; i >= 0; i--) {
-      const windowEnd = new Date(clock.now().getTime() - i * 60 * 60 * 1000);
-      const windowStart = new Date(windowEnd.getTime() - 60 * 60 * 1000);
+    it("fires on a negative newest hour", async () => {
+      expect(await judge([hour(-200), hour(1000), hour(1000)])).toMatchObject({ latestCreditsPerHour: -200 });
+    });
+
+    it.each<[string, unknown[]]>([
+      ["the newest hour is at half the mean", [hour(500), hour(1000), hour(1000)]],
+      ["the newest hour is healthy", [hour(1000), hour(1000), hour(1000)]],
+      ["a purchase by hand is in the newest hour", [hour(800, { byHandNet: -90_000 }), hour(1000), hour(1000)]],
+      ["an unattributed purchase is in the newest hour", [hour(800, { unattributedNet: -90_000 }), hour(1000), hour(1000)]],
+      ["only one earlier hour is covered", [hour(0), hour(1000), UNCOVERED]],
+      ["the mean is not positive", [hour(-5000), hour(1000), hour(-1000)]],
+      ["the newest hour is not covered", [UNCOVERED, hour(1000), hour(1000)]],
+      ["the ledger has no hour", []],
+    ])("says nothing when %s", async (_name, buckets) => {
+      expect(await judge(buckets)).toBeUndefined();
+    });
+
+    it.each<[string, { status?: number; body?: unknown; delayMs?: number }]>([
+      ["answers 404", { status: 404 }],
+      ["answers without buckets", { body: { total: {} } }],
+      ["drops `net`", { body: { buckets: [{ covered: true, money: { byHandNet: 0, unattributedNet: 0 } }, hour(1000), hour(1000)] } }],
+      ["sends `net` as a string", { body: { buckets: [hour(1, { net: "0" }), hour(1000), hour(1000)] } }],
+      ["drops `covered`", { body: { buckets: [{ money: {} }, hour(1000), hour(1000)] } }],
+      // A body that would fire: only giving up after 5 s keeps it quiet.
+      ["does not answer in time", { delayMs: 6000, body: { buckets: [hour(0), hour(1000), hour(1000)] } }],
+    ])("says nothing, logs one line and judges the rest when agent-service %s", async (_name, answer) => {
+      const log = jest.spyOn(console, "error").mockImplementation(() => undefined);
       await pool.query(
-        `INSERT INTO metrics_rollup (window_start, window_end, computed_at, credits_per_hour, extraction_units, error_rate)
-         VALUES ($1, $2, $2, $3, 0, 0)`,
-        [windowStart, windowEnd, 1000]
+        `INSERT INTO ship_task (ship_symbol, phase, asteroid_waypoint, failure_count, updated_at) VALUES ('MINING-1', 'EXTRACT', 'X1-BELT', 99, $1)`,
+        [clock.now()]
       );
-    }
-    const gateway = app();
-    await expectNoAnomaly(gateway, "earnings_stalled");
-  }, 10_000);
+      expect(await judge(answer)).toBeUndefined();
+      expect(log.mock.calls.filter((c) => String(c[0]).includes("earnings_read_error"))).toHaveLength(1);
+      log.mockRestore();
+      const res = await request(gateways[0]).get("/api/automation/v1/anomalies/digest?windowMinutes=10080");
+      expect(digestAnomalies(res).map((x) => x.type)).toContain("consecutive_failures");
+    }, 20_000);
+  });
 
   it("fires consecutive_failures once a ship's failure_count reaches the knob limit", async () => {
     await pool.query(

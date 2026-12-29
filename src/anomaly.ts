@@ -8,7 +8,7 @@ import type { ShipTask } from "./shipTaskRepo";
 import { isIdle } from "./shipTaskRepo";
 import type { EventLog } from "./eventLog";
 import { legacyErrorTextRemoved, REPEATED_DENIED_ANOMALY, REPEATED_DENIED_EVENT } from "./fleetEvents";
-import type { MetricsRepo } from "./metrics";
+import { logFailure } from "./failureDetail";
 
 /**
  * Every anomaly type the service emits. Plain string literals (not `typeof` the emitters' constants):
@@ -44,8 +44,22 @@ export interface AnomalyCandidate {
 
 export const MARKET_ACTIVE_USE_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 
-/** How far back `profit_drop` looks for the history it judges the latest rollup against. */
-export const PROFIT_TREND_WINDOW_MS = 6 * 60 * 60 * 1000;
+/**
+ * What `profit_drop` judges in one hour of agent-service's ledger (meta#476): the autopilot's own money, so net less
+ * what was traded by hand and what nothing says. Null for an hour the ledger does not cover. Throws on any other shape:
+ * a renamed field would otherwise read as `NaN`, pass every comparison and fire.
+ */
+function autopilotNet(bucket: unknown): number | null {
+  const { covered, money } = bucket as { covered?: unknown; money?: Record<string, unknown> | null };
+  if (typeof covered !== "boolean") throw new Error("an earnings bucket without `covered`");
+  if (!covered) return null;
+  const figure = (name: string): number => {
+    const value = money?.[name];
+    if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`an earnings bucket without a number in \`money.${name}\``);
+    return value;
+  };
+  return figure("net") - figure("byHandNet") - figure("unattributedNet");
+}
 
 const ANOMALY_SELECT = "SELECT id, type, dedupe_key, detected_at, detail, delivered_at, delivery_attempts FROM anomaly";
 
@@ -155,8 +169,8 @@ interface Reason { reason: string; detail: Record<string, unknown> }
  * webhook delivery are the caller's (AnomalyScheduler's) job, so these checks
  * stay simple functions of "what does the data say right now."
  *
- * It has no `Pool` and no `KnobRepo`. It used to have both, and used them to run
- * six queries against `event_log`, two against `metrics_rollup`, and eight
+ * It has no `Pool` and no `KnobRepo`. The earnings, which agent-service counts, arrive through a function it is given. It used to have a pool and a knob repo,
+ * and used them to run six queries against `event_log`, two against `metrics_rollup`, and eight
  * separate reads of the knob table — tables owned by `EventLog`, `MetricsRepo`
  * and `KnobRepo`, whose vocabulary it therefore had to know and keep in step by
  * hand. Those modules answer the questions instead, and the thresholds arrive as
@@ -169,7 +183,8 @@ export class AnomalyChecker {
     private state: AutopilotState,
     private marketIntel: MarketIntelRepo,
     private events: EventLog,
-    private metrics: MetricsRepo
+    /** agent-service's hourly ledger, newest hour first; null without game clients, and then `profit_drop` never fires. */
+    private readEarnings: (() => Promise<unknown>) | null
   ) {}
 
   /**
@@ -258,8 +273,8 @@ export class AnomalyChecker {
    * "The money stopped." Three independent readings of the same underlying
    * problem, any of which is enough to fire:
    *
-   *  - **profit_drop** — the latest hourly rate collapsed against its own
-   *    recent history. Catches a fleet that's still working but earning less.
+   *  - **profit_drop** — the autopilot's earnings of the newest hour collapsed
+   *    against their own recent history (agent-service's ledger). Catches a fleet that's still working but earning less.
    *  - **credits_flat** — total credits haven't grown at all over a window.
    *    Catches a fleet that looks busy but nets nothing, which a rate compared
    *    only against itself can miss.
@@ -272,7 +287,7 @@ export class AnomalyChecker {
    */
   private async checkEarningsStalled(now: Date, knobs: KnobValues): Promise<AnomalyCandidate | null> {
     const readings = await Promise.all([
-      this.detectProfitDrop(now, knobs),
+      this.detectProfitDrop(knobs),
       this.detectCreditsFlat(now, knobs),
       this.detectNoEarnings(now, knobs),
     ]);
@@ -285,18 +300,24 @@ export class AnomalyChecker {
     };
   }
 
-  private async detectProfitDrop(now: Date, knobs: KnobValues): Promise<Reason | null> {
-    const trend = await this.metrics.latestAgainstTrailingAverage(now, PROFIT_TREND_WINDOW_MS);
-    if (trend === null) return null;
-    if (trend.sampleCount < 2) return null; // not enough history to judge a drop yet
-    if (trend.trailingAverage <= 0) return null;
-
-    const fraction = knobs["anomaly.profitDropFraction"];
-    if (trend.latest >= trend.trailingAverage * fraction) return null;
-    return {
-      reason: "profit_drop",
-      detail: { latestCreditsPerHour: trend.latest, avg6hCreditsPerHour: trend.trailingAverage, fraction },
-    };
+  /** A read that fails or cannot be understood says nothing: a throw would end the tick and every other alarm with it. */
+  private async detectProfitDrop(knobs: KnobValues): Promise<Reason | null> {
+    if (this.readEarnings === null) return null;
+    try {
+      const { buckets } = (await this.readEarnings()) as { buckets?: unknown };
+      if (!Array.isArray(buckets)) throw new Error("an earnings answer without `buckets`");
+      const [latest, ...earlier] = buckets.map(autopilotNet);
+      const history = earlier.filter((net): net is number => net !== null);
+      // Not enough history, or no newest hour, to judge a drop yet.
+      if (latest === null || history.length < 2) return null; // no hour at all leaves no history either
+      const average = history.reduce((sum, net) => sum + net, 0) / history.length;
+      const fraction = knobs["anomaly.profitDropFraction"];
+      if (average <= 0 || latest >= average * fraction) return null;
+      return { reason: "profit_drop", detail: { latestCreditsPerHour: latest, avg6hCreditsPerHour: average, fraction } };
+    } catch (err) {
+      logFailure("earnings_read_error", err);
+      return null;
+    }
   }
 
   private async detectCreditsFlat(now: Date, knobs: KnobValues): Promise<Reason | null> {

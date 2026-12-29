@@ -11,7 +11,7 @@ import { DwellTracker } from "./dwellTracker";
 import { describeFailure, logFailure } from "./failureDetail";
 import { advanceContractTask, contractCargoAtStake, startContractTask } from "./contractTask";
 import { EventLog } from "./eventLog";
-import type { Contract, GameClients, ShipSnapshot, UpstreamFailureKind } from "./gameClients";
+import type { Contract, ShipSnapshot, UnlabelledClients, UpstreamFailureKind } from "./gameClients";
 import { UNRELATED_FAILURE_KINDS, UpstreamCallError } from "./gameClients";
 import { REPEATED_DENIED_EVENT } from "./fleetEvents";
 import { IntervalLoop } from "./intervalLoop";
@@ -90,7 +90,7 @@ export interface FleetSchedulerDeps {
   state: AutopilotState;
   tasks: ShipTaskRepo;
   events: EventLog;
-  clients: GameClients;
+  clients: UnlabelledClients;
   clock: Clock;
   planner: Planner;
   knobs: KnobRepo;
@@ -578,7 +578,7 @@ export class FleetScheduler {
       return;
     }
 
-    const task = current ?? (await tasks.getOrCreate(shipSymbol));
+    let task = current ?? (await tasks.getOrCreate(shipSymbol));
     if (isIdle(task)) {
       if (status !== "armed") return; // never start a new assignment while paused
       // No planning, and so no discovery, outside a charted system (meta#198): the planner's waypoint read would walk it.
@@ -603,6 +603,14 @@ export class FleetScheduler {
     if (status === "paused" && !hasPendingWait(task)) return; // idle between steps
     // A wait that has not elapsed needs no step (meta#312). Same operator as resolveWaitIfElapsed; the clock only moves forward.
     if (task.waitingUntil !== null && this.deps.clock.now() < task.waitingUntil) return;
+
+    // The identity is stored before anything can be sent with it (meta#476), so a restart or an abort mid-send keeps it.
+    // Outside the try around `advance`: a failed write sends nothing and counts nothing against the target. From here
+    // on the step works with the task that holds it, or a save would write null back.
+    if (task.cycleId === null) {
+      task = { ...task, cycleId: await tasks.ensureCycle(shipSymbol) };
+      if (!this.mayGoOn(walk)) return;
+    }
 
     // A Pause landing during the awaits above must not start a new step (meta#197): the status read at the top of the
     // step is stale by now. Only a recorded wait may still be resolved. An abort is not handled here: its dispatch
@@ -704,7 +712,9 @@ export class FleetScheduler {
   /** One FSM step for whatever kind of task the ship is running. */
   private async advance(task: ShipTask, ship: ShipSnapshot): Promise<TickResult | null> {
     const { clients, clock, contracts } = this.deps;
-    const ctx = { task, ship, clients, clock};
+    if (task.cycleId === null) throw new Error(`task of ${task.shipSymbol} has no cycle identity`);
+    const labelled = clients.forWork({ kind: task.taskKind, cycle: task.cycleId, contract: task.contractId });
+    const ctx = { task, ship, clients: labelled, clock };
     switch (task.taskKind) {
       case "mining":
         return advanceMiningTask({ ...ctx, sellModel: (s) => this.sellModel(s) });

@@ -5,11 +5,11 @@ import { ContractRepo, type ContractRecord } from "../contractRepo";
 
 import { createPool, migrate } from "../db";
 import { EventLog } from "../eventLog";
-import { CopyNotFilledError, UpstreamCallError, type Contract, type CopyStatus, type GameClients } from "../gameClients";
+import { CopyNotFilledError, UpstreamCallError, type Contract, type CopyStatus } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { ShipTaskRepo } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
-import { fakeGameClients } from "../testSupport/fakeGameClients";
+import { fakeGameClients, type FakeClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
 
@@ -61,7 +61,7 @@ describe("Contracts read and hand accept (meta#193)", () => {
   const count = (name: string): void => {
     counts[name] = (counts[name] ?? 0) + 1;
   };
-  const clients = (): GameClients =>
+  const clients = (): FakeClients =>
     fakeGameClients({
       getContracts: () => {
         count("getContracts");

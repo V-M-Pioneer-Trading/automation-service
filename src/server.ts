@@ -280,7 +280,7 @@ export function createApp(options: AppOptions) {
       ? new AnomalyScheduler({
           state,
           repo: anomalyRepo,
-          checker: new AnomalyChecker(clock, state, marketIntel, events, metricsRepo),
+          checker: new AnomalyChecker(clock, state, marketIntel, events, gameClients === null ? null : () => gameClients.getEarnings()),
           webhook: anomaly.webhookUrl
             ? new WebhookDelivery({ url: anomaly.webhookUrl, format: anomaly.webhookFormat, telegramChatId: anomaly.telegramChatId ?? undefined })
             : null,

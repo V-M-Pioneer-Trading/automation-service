@@ -1,7 +1,7 @@
 import type { Pool } from "pg";
 import type { AnomalyCandidate } from "./anomaly";
 import { logFailure } from "./failureDetail";
-import { UpstreamCallError, type CopyDifference, type GameClients } from "./gameClients";
+import { UpstreamCallError, type CopyDifference, type GameReads } from "./gameClients";
 
 /** agent-service answers at most this many differences per read; fewer means the walk is done. */
 const PAGE_SIZE = 100;
@@ -63,7 +63,7 @@ export class CopyDifferenceSource {
   private readFailing = false;
 
   constructor(
-    private readonly clients: Pick<GameClients, "getCopyStatus" | "getCopyDifferences">,
+    private readonly clients: Pick<GameReads, "getCopyStatus" | "getCopyDifferences">,
     private readonly cursor: CopyDifferenceCursor
   ) {}
 

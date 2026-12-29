@@ -8,7 +8,6 @@ import { EventLog } from "../eventLog";
 import type { ShipSnapshot } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
-import { MetricsRepo } from "../metrics";
 import { ShipTaskRepo } from "../shipTaskRepo";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { FakeClock } from "../testSupport/fakeClock";
@@ -60,7 +59,7 @@ describe("anomaly tick over a fleet", () => {
     const s = new AnomalyScheduler({
       state,
       repo,
-      checker: new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), new EventLog(pool, clock), new MetricsRepo(pool, clock)),
+      checker: new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), new EventLog(pool, clock), null),
       webhook,
       events: new EventLog(pool, clock),
       clock,

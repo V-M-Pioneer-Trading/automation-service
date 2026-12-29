@@ -53,7 +53,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `intervalLoop.ts` | `IntervalLoop`: the one guarded timer every scheduler runs on | nothing |
 | `dispatchLock.ts` | `DispatchLock`: Postgres advisory lock making "one process drives the fleet" true across processes. Two users, one key each: `dispatch:fleet` (the scheduler) and `metrics:rollup` (`MetricsScheduler`, meta#127) | pg, crypto |
 | `fleetEvents.ts` | The event vocabulary: task progress, failed actions, credits arriving. SQL predicates only, no I/O | nothing |
-| `anomaly.ts` | `AnomalyRepo` (owns the `anomaly` table), and `AnomalyChecker` — six read-only checks that take **no `Pool` and no `KnobRepo`**: they judge, they don't retrieve | knobs (types only), marketIntel, eventLog, metrics |
+| `anomaly.ts` | `AnomalyRepo` (owns the `anomaly` table), and `AnomalyChecker` — six read-only checks that take **no `Pool` and no `KnobRepo`**: they judge, they don't retrieve | knobs (types only), marketIntel, eventLog, failureDetail. The earnings come through a function (`readEarnings`, meta#476) |
 | `anomalyScheduler.ts` | Runs checks (fleet-wide `runFleetChecks` once; `runShipChecks` for each non-manual ship of the stored copy, one `getShips` read per tick, skipped for that tick when the read fails, meta#198), dedupes, persists, delivers, requests replans | anomaly, webhookDelivery |
 | `webhookDelivery.ts` | `WebhookDelivery` (POST with retry/backoff) and the body formats (`generic`, `telegram`). `telegram` is a Bot API `sendMessage` body, plain text (never add `parse_mode`); delivered means 2xx **and** `"ok": true`, and `error_code` 429's `retry_after` counts as a `Retry-After`. **The URL holds the bot token: never log it, `String(err)` or an error's message** (undici quotes the URL in some); failed attempts log only through `describeFetchFailure` and the status/`error_code`. The chat format builds one line from fields chosen per type in `SUMMARIES`; **never the raw `detail`** (free text; before #45, upstream error text). `repeated_denied`'s `request` stays out too, as defense in depth. `deliver(anomaly, signal)` takes the anomaly scheduler's stop signal, so a shutdown never waits out a backoff or a 429 `Retry-After`; a 429 ends the tick's sending. A new anomaly type that should say more than its name adds an entry there, with only short-token or numeric fields | anomaly (types only) |
 | `metrics.ts`, `metricsScheduler.ts` | Rollups over `event_log` windows. `MetricsScheduler` takes a `Pool` and a `DispatchLock` on `metrics:rollup` each tick before any read; a standby keeps no `windowStart` and logs once; `stop()` drains, then releases (meta#127) | eventLog table, fleetEvents |
@@ -61,7 +61,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `retentionScheduler.ts` | `RetentionScheduler`: one bounded prune of `event_log`, `metrics_rollup` and `flight_observation` per tick, fixed `RETENTION_DAYS` (meta#42). What may never be deleted is the repos' call (`pruneBefore`, `pruneFlightsBefore`) | eventLog, metrics, observations |
 | `testSupport/routeOverrides.ts` | `createAppWithRoutes`: `createApp` with its route policy or route registration swapped, for tests only (meta#158) | test-only |
 | `testSupport/fakeClock.ts`, `testSupport/fakeGameClients.ts` | The adapters for the `Clock` and `GameClients` seams. One each, shared — not one per test file | test-only |
-| `testSupport/pauseHarness.ts` | Not a second adapter: `fakeGameClients` fed an exhaustive `Record<keyof GameClients, …>` that counts every call (a new client method fails to compile until it is counted) and can hold one, plus a `Rig` (real app, Postgres, routes) for the pause suites (meta#197). Suites swap the app's clients with `jest.mock("../gameClients")` | fakeGameClients, createTestApp |
+| `testSupport/pauseHarness.ts` | Not a second adapter: `fakeGameClients` fed an exhaustive `Record<Exclude<keyof FakeClients, "forWork">, …>` (its labelled client is itself) that counts every call (a new client method fails to compile until it is counted) and can hold one, plus a `Rig` (real app, Postgres, routes) for the pause suites (meta#197). Suites swap the app's clients with `jest.mock("../gameClients")` | fakeGameClients, createTestApp |
 | `eventLog.ts` | Appends events, and **answers the questions asked of the log** — what the balance read, what the operator last asked for, what was earned, how much failed, which markets are priced against | clock, fleetEvents |
 | `plannerDecision.ts` | The decision record: the scoring block's type, the two `event_log.detail` layouts, and the writer/reader pair for them. Imports nothing local | nothing |
 | `pauseState.ts` | `pauseStateOf`: the pure per-ship pause read (`finishing`/`waiting`/`null`, meta#197), the mirror of the tick under Pause | autopilotState (types), shipTaskRepo (`isIdle`, `hasPendingWait`) |
@@ -73,7 +73,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `shutdown.ts` | `shutdownGracefully` (the four steps, in order, under a deadline) and `installShutdownHandlers` (SIGTERM/SIGINT → exit code) | nothing |
 | `auth.ts` | `SCOPE_FLEET_CONTROL`, `SCOPE_EVENTS_WRITE`, `SCOPE_PLANNER_ADVISE`: the three scopes this service declares, one literal per route (decisions 20, 22). No verification: auth-service does that (decision 21) | nothing |
 | `config.ts` | `configFromEnv()`; every numeric env var validated positive; `ANOMALY_WEBHOOK_FORMAT` validated against `WEBHOOK_FORMATS`, `ANOMALY_TELEGRAM_CHAT_ID` required iff `telegram`, a `telegram` URL shape-checked (errors never quote it); `loadIntrospectionConfig()` for the center | fs, clerk-client, webhookDelivery (format list) |
-| `gameClients.ts` | Typed fetch wrappers for the three upstream services, 15s timeout (`HAND_ACCEPT_TIMEOUT_MS` 35 s for the operator's accept press only). **Owns the failure taxonomy**: every upstream error is classified here into one `UpstreamFailureKind` | fetch |
+| `gameClients.ts` | Typed fetch wrappers for the three upstream services, 15s timeout (`HAND_ACCEPT_TIMEOUT_MS` 35 s for the operator's accept press only). **Owns the failure taxonomy**: every upstream error is classified here into one `UpstreamFailureKind`. **Owns the work label** (meta#476): `createGameClients` returns `UnlabelledClients` (reads, `getEarnings`, `reconcileCopy`, `forWork(label)`); only `forWork` has actions, and one private `send` makes every non-GET request | fetch |
 | `replay.ts` | CLI: re-score logged decisions under knob overrides | scoring, knobs, plannerDecision, db, lookup |
 | `failureDetail.ts` | `describeFailure` (what a failure may say outside the process: an `UpstreamCallError`'s `requestLine`, else an identifier-shaped `code`/class name — never error text) and `logFailure` (full text to the container log, returns the public one) | gameClients (the error class) |
 
@@ -431,6 +431,30 @@ for callers who look there first.
   more); pin, unpin, pin again between two ticks of a ship that reported `none` is not reported a second time;
   contracts are scored per ship from that ship's own position (meta#321). **Capability (meta#320):** the pin route refuses (409) a kind `cannotDo` rules out, after one `readShip` (`getShip`, wrapped in `copyRead`, read before the transaction: no HTTP under the row lock; 404 / 503 / 502 as Evaluate answers). `assignTarget` masks capability for pinned and unpinned ships alike (meta#198), so a ship pinned then losing a part gets `none`, never the pinned kind it can no longer do.
 
+## The work label and the cycle identity (meta#476)
+
+- **Every action that can move credits is labelled.** `X-Work-Kind` (the task's kind), `X-Work-Cycle`,
+  `X-Work-Contract` on contract work. Orbit, dock, navigate, survey, extract and deliver carry them too. An action on
+  the unlabelled client does not compile; the FSMs get a labelled one from `FleetScheduler.advance`. `forWork` is called
+  in three places: `advance`, discovery's accept and the press. Never add a non-GET request beside `send`:
+  `workLabel.test.ts` walks the clients' keys.
+- **No step without a stored identity.** `ship_task.cycle_id` is made in one place, `ShipTaskRepo.ensureCycle`, called
+  by `stepShip` when the row has none: after the wait check, before the last Pause check, outside the `try` around
+  `advance` (a failed write sends nothing and counts nothing against the target), followed by `mayGoOn`. It leaves
+  `updated_at` alone. From there the step uses the task that holds it, or `save()` would write null back.
+- **One cycle** is a mining run, a contract trip with its delivery (the last includes the fulfil) or a scout assignment.
+  It ends where the task goes idle (`idleTask`) and, in `dispatchDeliver`, when units are still owed or the delivery is
+  skipped. Restart, pause, abort, a step back to travel and hand work that keeps the task keep it.
+  **Known limit:** after a lost answer to the last delivery with a lagging copy, the fulfil can carry an identity of its
+  own; the contract id still ties it to its contract.
+- **An accept** is one send with no ship task: cycle `accept-<contractId>` (`acceptLabel`).
+- **Roll forward only.** An older image sends no labels, so its money is booked as by hand, and it leaves identities on
+  the rows that a later cycle would reuse. If it was rolled back anyway, run `UPDATE ship_task SET cycle_id = NULL` with
+  the service stopped before the new image starts.
+- **`profit_drop`** judges `money.net - byHandNet - unattributedNet` per hour of `GET /earnings?hours=6` (5 s). The
+  answer is checked before it is judged, and every failure is one `earnings_read_error` line and no reason: a throw
+  would end the anomaly tick, and a renamed field would read as `NaN` and fire.
+
 ## Autopilot lifecycle and restarts (Q29)
 
 - **Status and mode are persisted; live never survives a restart.** One row in
@@ -490,7 +514,7 @@ ship, reset on arm, switch, pause and stop; each ship previewed alone, so severa
 load/create task; idle (armed only) → system not charted → next (meta#198), discovery once
 per tick for the first ship that may take and can work a contract, the walk's planner read, assign; paused and no pending wait
 (`hasPendingWait`) → next; wait not elapsed (`waitingUntil` after `clock.now()`) → next (meta#312; armed and paused
-alike); Pause re-check; `advance` on the snapshot (a throw: `reconcileHandWork` for a contract task at
+alike); no `cycleId` → `ensureCycle`, then `mayGoOn` (meta#476); Pause re-check; `advance` on the snapshot (a throw: `reconcileHandWork` for a contract task at
 DELIVER/FULFILL, else `handleTickFailure`); discard check; a `handWork` result (the purchase found the contract settled
 by hand, meta#353) → `applyHandWork`, no persist; persist.
 
@@ -741,7 +765,7 @@ ai-service); treat them as public. Things that depend on specific types:
 | `fleetEvents.ts` | **Owns the vocabulary.** Which types mean task progress, a failed action, credits arriving, a balance reading, a market selection, and the operator's stated intent |
 | `EventLog` | Turns that vocabulary into the questions callers actually ask (`creditsAt`, `lastLifecycleTransitionAt`, `earningsBetween`, `taskOutcomesBetween`, `marketsPricedSince`). Everything about *which rows mean what* goes here |
 | `MetricsRepo` | `mining_extract.units`, plus `fleetEvents`' revenue and error-rate predicates |
-| `AnomalyChecker` | Asks `EventLog` and `MetricsRepo`; issues no SQL of its own |
+| `AnomalyChecker` | Asks `EventLog` (and agent-service's `/earnings`); issues no SQL of its own |
 | `plannerDecision.ts` | `planner_assignment`, `planner_shadow_assignment` and the layout of their `detail` |
 | `/anomalies/digest` | `NOTABLE_EVENT_TYPES` in `controllers/observability.controller.ts`. The test for inclusion is "would someone be wrong about the fleet without it, and does nothing else say it?" — not "is it an error". Routine per-tick events stay out; a bounded list nobody reads is worse than no list |
 
@@ -837,7 +861,7 @@ that keep it from changing any reader's answer:
 - `RETENTION_DAYS` is behind the longest window read from either of those two tables. **A new
   reader, or a wider window on an existing one, must stay inside it** —
   `retention.test.ts` lists every window (digest max, anomaly window knob
-  maxes, `market_stale`'s 24h, replay's default `--since`, the 6h profit trend)
+  maxes, `market_stale`'s 24h, replay's default `--since`)
   and fails when one outgrows it.
 - The newest `MAX_EVENT_PAGE` / `MAX_ROLLUP_PAGE` rows are never deleted;
   the controllers' list limits are those constants, so a page can never ask for
@@ -911,6 +935,7 @@ any `detail.actor` in the body.
   `save()` and `recordFailure()` never list it, and back stamps `updated_at`.
   `ship_task.pinned_kind` (meta#192) is the same: only the pin routes write it (`setPin`),
   `save()` and `recordFailure()` never list it, unpin stamps `updated_at`; no CHECK, the route validates.
+  `ship_task.cycle_id` (meta#476) is made by `ensureCycle` only, without stamping `updated_at`, and cleared by `save()` of an ended cycle.
 
 ## Upstream services and SpaceTraders facts
 
@@ -923,10 +948,10 @@ any `detail.actor` in the body.
   go to **fleet-service** (`/ships/:s/orbit|dock|navigate|survey|extract/survey|refuel`,
   `/contracts/:id/deliver`); waypoints and markets go to
   **navigation-service**.
-- **One header on every outbound call** (auth-design.md decisions 5/22).
+- **One credential header on every outbound call** (auth-design.md decisions 5/22; actions add the work label, meta#476).
   `Authorization: Bearer <M2M token>` is *this service's own* machine
   token, minted by auth-service, cached by the package's
-  `createCentralM2MTokenSource` and fetched inside `callJson`. No
+  `createCentralM2MTokenSource` and fetched inside `gameClients.ts`'s one request function. No
   game credential exists in this service: st-gateway injects it. Nothing is
   threaded through the scheduler, planner or FSMs for auth — `TaskContext` has
   no token field and `AutopilotState` holds only status and mode. Reintroducing

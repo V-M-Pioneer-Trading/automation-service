@@ -14,7 +14,7 @@ flowchart LR
     AS[automation-service] -->|ship state, agent, contracts,<br/>buy / sell| AG[agent-service]
     AS -->|orbit, dock, navigate,<br/>survey, extract, refuel, deliver| FL[fleet-service]
     AS -->|waypoints, markets| NAV[navigation-service]
-    AS -.->|every outbound call carries one header:<br/>its own machine token| AG
+    AS -.->|every outbound call carries<br/>its own machine token, actions also their work label| AG
     AS -.->|what does this caller's bearer carry?<br/>guarded routes only| AUTH[auth-service]
     AS --- DB[(Postgres<br/>tasks, knobs, events,<br/>observations, anomalies)]
     AS -->|anomaly webhook| WH[operator webhook]
@@ -268,7 +268,7 @@ change lands in the event log with the caller's verified `sub` as its actor.
 | Knob | Default | Meaning |
 |---|---|---|
 | `anomaly.shipIdleMinutes` | `10` | Minutes without progress (outside a known wait) before a ship is flagged idle. |
-| `anomaly.profitDropFraction` | `0.5` | Earnings stalled if the latest rate falls below this fraction of the 6h average. |
+| `anomaly.profitDropFraction` | `0.5` | Earnings stalled if the newest hour's earnings fall below this fraction of the mean of the earlier hours of the last 6. |
 | `anomaly.creditsFlatWindowHours` | `2` | Earnings also stalled if credits show no net increase across this window. |
 | `anomaly.noEarningsMinutes` | `60` | Earnings also stalled if nothing at all sells across this window while armed or paused. |
 | `anomaly.consecutiveFailureLimit` | `3` | Consecutive failures on one ship that raise an anomaly. |
@@ -677,7 +677,7 @@ armed. A broken ship stays worth reporting while an operator investigates.
 | Check | Fires when |
 |---|---|
 | `ship_idle` | A ship's task hasn't progressed in N minutes (while armed and live), checked for each ship of the stored copy. A ship with no task (the idle pool) and a manual ship never fire it. Time inside a flight or cooldown it was told to wait out doesn't count, so a long transit never pages. That includes a flight the task did not start (a ship handed back mid-flight): the stored copy says when it lands or landed, and the idle time counts from there. |
-| `earnings_stalled` | The money stopped: the hourly rate collapsed against its own history, **or** credits show no net increase across a window, **or** nothing sold at all for a window while the fleet was meant to be working. |
+| `earnings_stalled` | The money stopped: the autopilot's earnings of the newest hour collapsed against its own history, **or** credits show no net increase across a window, **or** nothing sold at all for a window while the fleet was meant to be working. |
 | `consecutive_failures` | One ship (any ship of the stored copy) accumulates N consecutive failures. |
 | `error_rate` | The error fraction of recent mining events exceeds a threshold. |
 | `market_stale` | A market the sell leg priced in the last 24h hasn't been read in person by a ship within N minutes (or ever). |
@@ -687,6 +687,16 @@ armed. A broken ship stays worth reporting while an operator investigates.
 `detail.reasons` and separately tunable. `profit_drop` and `credits_flat` were
 once separate checks; a fleet that stops earning trips both, so paging twice
 made the digest look busier than the fleet was.
+
+`profit_drop` reads agent-service's ledger (`GET /earnings?hours=6`, meta#476)
+and judges the autopilot's own money: each hour's net less what was bought or
+sold by hand and what nothing says. The newest hour is compared with the mean
+of the other hours the ledger covers (at least two, mean above 0). A read that
+fails or times out (5 s), or an answer it cannot understand, raises nothing and
+logs `earnings_read_error`; the other two readings judge as before. A load
+bought now and paid later can push the newest hour below the line: that raises
+a problem entry and stops nothing. After a universe reset it is silent for
+about 3 hours.
 
 The third, `no_earnings`, exists because the other two compare the fleet only
 against its own recent history. A fleet that has been dead long enough for
@@ -768,9 +778,8 @@ than the **horizon**: 30 days ago, or the oldest row of the newest page if that
 is older.
 
 - 30 days is far behind the longest window read from either of those two tables (the
-  digest's 7 days; every anomaly window, whose knobs top out at 48 hours; the
-  profit-drop check's 6 hours), and a test fails if a reader's window outgrows
-  it;
+  digest's 7 days; every anomaly window, whose knobs top out at 48 hours), and
+  a test fails if a reader's window outgrows it;
 - the newest page — 1,000 events and 200 rollups, the most
   `GET /autopilot/events` and `GET /metrics/context` serve, and the rollup a
   restart resumes from — stays whatever its age;
@@ -1010,11 +1019,19 @@ retuned or logged an `ai_` event.
 
 The sibling services gate their own routes the same way, so this service is
 itself a caller that has to prove who it is. Every outbound call carries one
-header:
+credential header:
 
 | Header | Carries | Answers |
 |---|---|---|
 | `Authorization` | This service's own machine token, fetched from auth-service and cached until half its lifetime has passed rather than per tick | "May automation-service act here?" |
+
+Every action that can move credits also says what it was for (meta#476), so
+agent-service can count it: `X-Work-Kind` (`mining`, `contract`, `scout`),
+`X-Work-Cycle` and, on contract work, `X-Work-Contract`. One cycle is one
+mining run (fill and sell), one contract trip with its delivery (the last trip
+includes the fulfil), or one scout assignment; it keeps its identity over
+restart, pause, abort and re-arm. An accept has a cycle of its own,
+`accept-<contractId>`. An action without these headers counts as made by hand.
 
 "Which agent is this acting for?" is no longer this service's question:
 st-gateway injects the fleet's agent token itself (auth-design.md decision 5).

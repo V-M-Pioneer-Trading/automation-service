@@ -157,7 +157,8 @@ async function dispatchDeliver(ctx: TaskContext, contract: ContractRecord): Prom
     // either error or no-op forever. Send the ship back to buy the right good
     // instead of burning failure budget on a call that can never progress.
     return {
-      task: withPhase(task, "CONTRACT_TRAVEL_TO_MARKET"),
+      // Nothing aboard (a lost answer or sold by hand): the next load is a new trip (meta#476).
+      task: { ...withPhase(task, "CONTRACT_TRAVEL_TO_MARKET"), cycleId: null },
       event: "contract_deliver_skipped",
       detail: { shipSymbol: task.shipSymbol, contractId, tradeSymbol, reason: "cargo hold has none of the contract good" },
     };
@@ -169,7 +170,8 @@ async function dispatchDeliver(ctx: TaskContext, contract: ContractRecord): Prom
   const unitsDelivered = task.unitsDelivered + units;
   const done = unitsDelivered >= unitsRequired;
   return {
-    task: { ...withPhase(task, done ? "CONTRACT_FULFILL" : "CONTRACT_TRAVEL_TO_MARKET"), unitsDelivered },
+    // A trip ends with its delivery; the last one goes on to the fulfil (meta#476).
+    task: { ...withPhase(task, done ? "CONTRACT_FULFILL" : "CONTRACT_TRAVEL_TO_MARKET"), unitsDelivered, cycleId: done ? task.cycleId : null },
     event: "contract_deliver",
     detail: { shipSymbol: task.shipSymbol, contractId, tradeSymbol, units, unitsDelivered, unitsRequired },
   };

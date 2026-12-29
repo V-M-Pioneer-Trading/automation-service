@@ -2,14 +2,13 @@ import type { Pool } from "pg";
 import type { Anomaly } from "../anomaly";
 import { AnomalyChecker, AnomalyRepo } from "../anomaly";
 import { AnomalyScheduler } from "../anomalyScheduler";
-import { MetricsRepo } from "../metrics";
 import type { DeliveryResult, WebhookDelivery } from "../webhookDelivery";
 import { AutopilotState } from "../autopilotState";
 import { ContractRepo } from "../contractRepo";
 import { createPool, migrate } from "../db";
 import { EventLog } from "../eventLog";
-import type { GameClients, ShipSnapshot } from "../gameClients";
-import { createGameClients, UpstreamCallError } from "../gameClients";
+import type { ShipSnapshot } from "../gameClients";
+import { createGameClients, UpstreamCallError, type UnlabelledClients } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
 import { ObservationRepo } from "../observations";
@@ -77,7 +76,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     cargo: { units: 0, capacity: 10, inventory: [] },
   });
 
-  const build = (clients: GameClients, replanIntervalMs: number) => {
+  const build = (clients: UnlabelledClients, replanIntervalMs: number) => {
     const tasks = new ShipTaskRepo(pool, clock);
     const events = new EventLog(pool, clock);
     const knobs = new KnobRepo(pool);
@@ -204,7 +203,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       const a = new AnomalyScheduler({
         state,
         repo: new AnomalyRepo(pool, clock),
-        checker: new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), events, new MetricsRepo(pool, clock)),
+        checker: new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), events, null),
         webhook: { deliver } as unknown as WebhookDelivery,
         events,
         clock,
@@ -407,7 +406,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     it("the checker's event window closes at the cooldown: seen just inside it, gone just past it", async () => {
       const events = new EventLog(pool, clock);
       await events.append("repeated_denied_tripped", { shipSymbol: SHIP });
-      const checker = new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), events, new MetricsRepo(pool, clock));
+      const checker = new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), events, null);
       const knobs = await new KnobRepo(pool).getValues();
       const cooldownMs = knobs["anomaly.dedupeCooldownMinutes"] * 60_000;
       const types = async () => (await checker.runFleetChecks(knobs)).filter((c) => c.type === "repeated_denied");
