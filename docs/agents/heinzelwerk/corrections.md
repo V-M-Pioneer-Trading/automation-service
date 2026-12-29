@@ -38,7 +38,7 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-29 README.md:131: was mining and travel only → now also `dwell_observation` in the diagram; why: meta#132
 - 2026-12-29 README.md:146: was (no entry) → now what is measured and how it moves the choice, see src/scheduler.ts `recordDwell`; why: meta#132
 - 2026-12-29 README.md:192: was the example answer without the dock time fields → now with them, see src/observations.ts; why: meta#132
-- 2026-12-29 README.md:123: was "Not measured." → now the cold-start value, see src/knobs.ts; why: meta#132
+- 2026-12-29 README.md:244: was "Not measured." → now the cold-start value, see src/knobs.ts; why: meta#132
 - 2026-12-29 README.md:1071: was "assumed, not measured" → now one measured figure and its limits; why: meta#132
 - 2026-12-29 CLAUDE.md:567: was (no entry) → now the `dwell_observation` bullet, see src/dwellTracker.ts; why: meta#132
 - 2026-12-29 CLAUDE.md:594: was charged the knob → now the measured figure, see src/planner.ts; why: meta#132
