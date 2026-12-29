@@ -44,6 +44,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `builtInRoutines.ts` | The built-in routines, data only (today `scoutRoutine`) | routine (types only) |
 | `miningTask.ts`, `contractTask.ts`, `scoutTask.ts` | Per kind: `start*Task` (how one begins), `advance*Task(ctx)` (one action per call), `*CargoAtStake(task)` (what it means by the shared columns). All three answer for the kind; none of them lives in the scheduler. Mining and contract advance by a hand-written FSM; scout's advance function is `scoutRoutine` loaded by the interpreter | taskFsm; scout also routine, builtInRoutines |
 | `observations.ts` | `ObservationRepo` + `calibrate()`: measured model with priors as fallback | knobs (types only) |
+| `dwellTracker.ts` | `DwellTracker`: ship -> start of the scout or contract task being timed (meta#132), in memory | nothing |
 | `knobs.ts` | `KNOB_DEFINITIONS` (source of `KnobName`), `KnobRepo`, `syncKnobDefinitions` | transaction |
 | `db.ts` | `createPool`, `migrate` (idempotent DDL only — it runs before listen and must stay fast whatever the table sizes) | knobs (for the sync) |
 | `legacyScrub.ts` | `LegacyErrorTextScrubber`: the #45 background walk that removes pre-#45 error text from old rows, in small batches after listen; progress in `maintenance_progress` | fleetEvents |
@@ -563,6 +564,15 @@ wraps an `IntervalLoop`. Semantics you can rely on:
   is one distance, so `calibrate` multiplies the fuel ratio's denominator by
   `FUEL_PER_MARKET_UNIT` (100, applied on read; stored rows keep market units,
   meta#459). Each calibration reads only the rows that carry its field.
+- `dwell_observation` (meta#132) is one row per scout or contract task that went
+  from assigned to idle through its own step: task hours and travelled distance.
+  The start time is in `DwellTracker` (memory); an entry is opened only after a
+  saved assignment of a ship not `IN_TRANSIT`, and dropped on every assignment
+  and failed or hand-settled step, and all are cleared on start, stop, a lifecycle
+  change, a failed tick and standby: **a new interruption path must clear or drop
+  it too**, or waiting is scored as dock time. `calibrate` reads 500 rows per
+  `task_kind` and takes one mean of `max(0, hours − distance/speed)` over both.
+  Not emptied on a universe reset and not pruned.
 - `mining_observation` is written once per completed cycle from the task's
   running tallies (`cycleStartedAt` starts at the first *navigate*, not at
   assignment; `cycleTravelDistance` and `cycleUnitsExtracted` accumulate).
@@ -581,7 +591,8 @@ wraps an `IntervalLoop`. Semantics you can rely on:
   outweigh it deliberately, so re-tune both together.
 - Mining overhead (`cycle.overheadHoursPrior`, measured as a residual)
   includes survey, extraction and cooldown. Scout and contract cycles do none
-  of those and are charged `cycle.transactOverheadHoursPrior` instead. Do not
+  of those and are charged `transactOverheadHours` instead: measured from
+  `dwell_observation`, else `cycle.transactOverheadHoursPrior`. Do not
   reuse the mining figure for a task kind that only docks and transacts.
 - A contract's `expectedProfit` and `travel_distance` are the discovering ship's
   baseline, frozen at discovery (the profit depends on prices the decision has

@@ -9,6 +9,7 @@ const PRIORS = {
   creditsPerCyclePrior: 5000,
   speedUnitsPerHourPrior: 30,
   overheadHoursPrior: 0.3,
+  transactOverheadHoursPrior: 0.1,
   fuelCreditsPerUnitDistancePrior: 5,
   halfLifeHours: 6,
 };
@@ -228,5 +229,46 @@ describe("ObservationRepo.calibrate", () => {
 
     const model = await repo.calibrate(PRIORS);
     expect(model.overheadHours).toBe(0);
+  });
+
+  describe("transact overhead (meta#132)", () => {
+    it("is the knob until a scout or contract task has been timed", async () => {
+      const model = await repo.calibrate(PRIORS);
+      expect(model.transactOverheadHours).toBe(0.1);
+      expect(model.provenance).toMatchObject({ transactOverhead: "prior", dwellSampleCount: 0 });
+    });
+
+    it("is one mean over both kinds of task time minus the flight at the calibrated speed, floored at 0", async () => {
+      await repo.recordTravel({ distance: 60, hours: 2 }); // 30 units/hour
+      await repo.recordDwell({ shipSymbol: "A", taskKind: "scout", taskHours: 1.04, travelDistance: 30 }); // 0.04
+      await repo.recordDwell({ shipSymbol: "B", taskKind: "contract", taskHours: 2.08, travelDistance: 60 }); // 0.08
+      await repo.recordDwell({ shipSymbol: "C", taskKind: "scout", taskHours: 0.5, travelDistance: 60 }); // 0, not -1.5
+
+      const model = await repo.calibrate(PRIORS);
+      expect(model.transactOverheadHours).toBeCloseTo(0.04);
+      // Mining is not moved by these samples.
+      expect(model.provenance).toMatchObject({ transactOverhead: "measured", dwellSampleCount: 3, overhead: "prior", miningSampleCount: 0 });
+      expect(model.overheadHours).toBe(0.3);
+    });
+
+    it("takes nothing from mining cycles", async () => {
+      await repo.recordMiningCycle({ shipSymbol: "M", asteroidWaypoint: "X1-BELT", revenue: 1, cycleHours: 2, travelDistance: 0, unitsExtracted: 1 });
+      const model = await repo.calibrate(PRIORS);
+      expect(model.transactOverheadHours).toBe(0.1);
+      expect(model.provenance.dwellSampleCount).toBe(0);
+    });
+
+    it("caps the window per task kind, so frequent scouts do not push contracts out", async () => {
+      await repo.recordDwell({ shipSymbol: "C", taskKind: "contract", taskHours: 1, travelDistance: 0 });
+      clock.advance(1000);
+      await pool.query(
+        `INSERT INTO dwell_observation (observed_at, ship_symbol, task_kind, task_hours, travel_distance)
+         SELECT $1, 'S', 'scout', 0, 0 FROM generate_series(1, 501)`,
+        [clock.now()]
+      );
+      const model = await repo.calibrate(PRIORS);
+      expect(model.provenance.dwellSampleCount).toBe(501);
+      expect(model.transactOverheadHours).toBeGreaterThan(0);
+    });
   });
 });

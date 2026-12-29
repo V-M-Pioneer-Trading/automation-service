@@ -2,7 +2,7 @@ import type { ContractRecord, ContractRepo } from "./contractRepo";
 import type { Contract, GameClients, MarketData, ShipSnapshot, WaypointSummary } from "./gameClients";
 import type { KnobRepo, KnobValues } from "./knobs";
 import type { MarketIntel, MarketIntelRepo } from "./marketIntelRepo";
-import type { CalibratedModel, ObservationRepo } from "./observations";
+import type { ObservationRepo, ScoringModel } from "./observations";
 import { priorsFromKnobs } from "./observations";
 import type { RouteWaypoint } from "./routeCost";
 import { fuelAwareRoute } from "./routeCost";
@@ -124,7 +124,7 @@ export interface DecisionContext {
   /** Money already committed to assigned contracts that have not bought yet (meta#198); the floor is judged on `credits` minus this. */
   committedCredits: number;
   knobs: KnobValues;
-  model: CalibratedModel;
+  model: ScoringModel;
 }
 
 /**
@@ -148,7 +148,7 @@ export interface SharedContext {
   credits: number;
   committedCredits: number;
   knobs: KnobValues;
-  model: CalibratedModel;
+  model: ScoringModel;
 }
 
 const toRouteWaypoints = (waypoints: WaypointSummary[], refuelPoints: ReadonlySet<string>): RouteWaypoint[] =>
@@ -169,9 +169,10 @@ export const contextOf = (
 });
 
 /** The subset of the calibrated model a decision is logged with, so a replay can reproduce the beliefs it ran on. */
-const modelSummary = (model: CalibratedModel) => ({
+const modelSummary = (model: ScoringModel) => ({
   speedUnitsPerHour: model.speedUnitsPerHour,
   overheadHours: model.overheadHours,
+  transactOverheadHours: model.transactOverheadHours,
   fuelCreditsPerUnitDistance: model.fuelCreditsPerUnitDistance,
   fleetCreditsPerCycle: model.fleetCreditsPerCycle,
   provenance: model.provenance,
@@ -587,7 +588,7 @@ export class Planner {
       hours = cycleHours({
         distance: travelDistance,
         speedUnitsPerHour: model.speedUnitsPerHour,
-        overheadHours: knobs["cycle.transactOverheadHoursPrior"],
+        overheadHours: model.transactOverheadHours,
       });
     }
     return { score: contractScore({ expectedProfit, cycleHours: hours, taskWeight: knobs["contract.taskWeight"] }), expectedProfit, travelDistance };
@@ -663,7 +664,7 @@ export class Planner {
       // scout never performs. Charging it here inflated a ten-minute
       // pricing trip to something like half an hour and biased every
       // comparison toward mining, systematically rather than as noise.
-      overheadHours: knobs["cycle.transactOverheadHoursPrior"],
+      overheadHours: model.transactOverheadHours,
     });
     return { score, elapsedHours };
   }
@@ -721,7 +722,7 @@ export class Planner {
     const hours = cycleHours({
       distance: travelDistance,
       speedUnitsPerHour: model.speedUnitsPerHour,
-      overheadHours: context.knobs["cycle.transactOverheadHoursPrior"],
+      overheadHours: model.transactOverheadHours,
     });
     const travelCost = travelDistance * model.fuelCreditsPerUnitDistance;
     const procurementCost = unitsRequired * cheapest.price;

@@ -108,9 +108,9 @@ the next section.
 
 ## What the fleet has learned
 
-The scoring model needs four facts about the universe: what a mining cycle
-earns, how fast ships fly, how long the non-flying part of a cycle takes, and
-what fuel costs.
+The scoring model needs five facts about the universe: what a mining cycle
+earns, how fast ships fly, how long the non-flying part of a mining cycle and of
+a scout or contract task takes, and what fuel costs.
 
 These used to be hand-typed constants. They're now **measured from the fleet's
 own history**:
@@ -120,6 +120,7 @@ own history**:
 | Credits per mining cycle, **per field** | Every completed cycle: what it sold, at which field | `mine.creditsPerCyclePrior` |
 | Ship speed | Real flights: the game reports both endpoints' coordinates and both timestamps | `travel.speedUnitsPerHourPrior` |
 | Fixed cycle overhead | Measured cycle time minus the travel that cycle's distance accounts for | `cycle.overheadHoursPrior` |
+| Dock time of scout and contract tasks, one figure | Each finished task: time from assignment to idle minus the flight its distance accounts for, floored at 0 | `cycle.transactOverheadHoursPrior` |
 | Fuel credits per unit distance | Real refuel purchases: credits paid per market unit bought; one market unit is 100 fuel, and one fuel is one unit of distance in cruise flight | `fuel.creditsPerUnitDistancePrior` |
 
 ```mermaid
@@ -127,7 +128,8 @@ flowchart LR
     F[flight completes] -->|distance, hours| T[(travel_observation)]
     R[ship refuels] -->|market units, credits| T
     C[mining cycle completes] -->|field, revenue,<br/>hours, distance| M[(mining_observation)]
-    T & M -->|recency-weighted<br/>half-life decay| CAL[calibrated model]
+    S[scout or contract task completes] -->|hours, distance| D[(dwell_observation)]
+    T & M & D -->|recency-weighted<br/>half-life decay| CAL[calibrated model]
     P[model knobs<br/>*Prior] -->|only where nothing<br/>has been observed| CAL
     CAL --> PL[planner scores]
 ```
@@ -140,6 +142,24 @@ here reads it yet; meta#393 will, for fuel per distance per ship and flight
 mode. Hand flights through fleet-service are not in it. Rows are kept 30 days
 ([Retention](#retention)) and go with a [game reset](#after-a-game-reset-meta352).
 An older image, after a rollback, leaves the table alone at a reset.
+
+**Dock time** (meta#132) is what a scout or contract task takes apart from
+flying: docking, buying, delivering, fulfilling and the market read, plus the
+slow steps of other ships in the same walk, which is dock time as this fleet has
+it. Waiting for work is not measured. A task gives no sample when it was
+assigned to a ship in flight, or when during it the autopilot was paused,
+shadowed, stopped or restarted, the ship was taken manually, a tick or one of
+its steps failed, or it was released, abandoned or settled by hand. Times are
+kept per ship in memory, so a restart never counts downtime.
+
+The figure moves the choice between mining, contracts and scouting. A **shorter**
+dock time raises the scores of scouting and of short contracts against mining; a
+**longer** one lowers them. Real dock time is a few 5 s ticks, about 0.01 h (an
+estimate) against the 0.1 h assumed before: that raises a scout score about 3.7
+times at 0.023 h of flight, and up to 10 times between waypoints at the same
+coordinates, so miners may turn to scouting, with the extra flights and market
+reads that brings. To keep today's visit rate, lower
+`scout.creditsPerRefresh` from 500 to about 135.
 
 Older observations count for less, on a half-life set by
 `observation.halfLifeHours`, so a field that has got better recently outweighs
@@ -169,11 +189,13 @@ guessed at. `GET /planner/model` shows the current state of that:
     "fleetCreditsPerCycle": 4213.4,
     "speedUnitsPerHour": 27.6,
     "overheadHours": 0.42,
+    "transactOverheadHours": 0.02,
     "fuelCreditsPerUnitDistance": 4.1,
     "provenance": {
       "creditsPerCycle": "measured", "speed": "measured",
-      "overhead": "measured", "fuel": "prior",
+      "overhead": "measured", "transactOverhead": "measured", "fuel": "prior",
       "miningSampleCount": 14, "flightSampleCount": 28, "refuelSampleCount": 0,
+      "dwellSampleCount": 9,
       "waypointsWithOwnAverage": ["X1-AB12-BELT"]
     }
   }
@@ -219,7 +241,7 @@ change lands in the event log with the caller's verified `sub` as its actor.
 | `mine.creditsPerCyclePrior` | `5000` | Assumed revenue per mining cycle, until real cycles replace it. |
 | `travel.speedUnitsPerHourPrior` | `30` | Assumed ship speed, until real flights are timed. |
 | `cycle.overheadHoursPrior` | `0.3` | Assumed survey+extract+cooldown+sell time for a **mining** cycle, until real cycles replace it. |
-| `cycle.transactOverheadHoursPrior` | `0.1` | Non-travel time for a task that only docks and transacts: a scout's market read, a contract's purchase or delivery. Not measured. |
+| `cycle.transactOverheadHoursPrior` | `0.1` | Assumed non-travel time for a task that only docks and transacts (a scout's market read, a contract's purchase, delivery or fulfil), until such tasks finish and are timed ([What the fleet has learned](#what-the-fleet-has-learned)). |
 | `fuel.creditsPerUnitDistancePrior` | `5` | Assumed fuel cost per unit distance, until real refuels replace it. |
 | `observation.halfLifeHours` | `6` | How fast old observations stop counting. Lower adapts faster but is noisier. |
 
@@ -1046,10 +1068,9 @@ Everything the implementation deliberately doesn't do yet, in one place.
   model, from routes already stored (no game call). A contract with no route
   from a ship is skipped for that ship.
 - **`market_stale`'s "in active use" window** is a fixed 24h lookback, not a knob.
-- **Scout and contract overhead is assumed, not measured.** Both are charged
-  `cycle.transactOverheadHoursPrior` rather than mining's measured residual,
-  which at least stops them being billed for a survey and an extraction they
-  never perform. Nothing yet calibrates their real dock-and-transact time.
+- **Scout and contract dock time is one figure.** Both kinds share it, as they
+  shared one knob; a task with a flight whose distance the game did not say
+  counts that flight as dock time.
 - **The credits-flat half of `earnings_stalled`** reads credit snapshots that
   are only logged while armed and live, so an anomaly-only deployment with no
   fleet scheduler never gets them. Its `no_earnings` half is unaffected:

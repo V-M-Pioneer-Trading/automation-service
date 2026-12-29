@@ -7,6 +7,7 @@ import { decideHandWork } from "./contractHandWork";
 import type { HandWork } from "./contractHandWork";
 import { ContractRepo } from "./contractRepo";
 import { DispatchLock } from "./dispatchLock";
+import { DwellTracker } from "./dwellTracker";
 import { describeFailure, logFailure } from "./failureDetail";
 import { advanceContractTask, contractCargoAtStake, startContractTask } from "./contractTask";
 import { EventLog } from "./eventLog";
@@ -208,6 +209,8 @@ export class FleetScheduler {
   private readonly failedThisTick = new Set<string>();
   private replanError: unknown = null;
   private lifecycle: string | null = null;
+  // The scout and contract tasks being timed (meta#132). Cleared and dropped at every interruption.
+  private readonly dwell = new DwellTracker();
   // The last decision shadow mode logged per ship (meta#305, meta#198), in memory only; cleared on every arm, switch,
   // pause and stop, so the first preview after one is logged.
   private readonly lastShadowDecision = new Map<string, string>();
@@ -241,6 +244,7 @@ export class FleetScheduler {
     this.loop = new IntervalLoop(deps.intervalMs, () => this.runTick(), async (err) => {
       const source: FailureSource = err === this.replanError ? "replan" : "tick";
       if (source === "tick") this.failedThisTick.add(FLEET_STREAK);
+      this.dwell.clear();
       await this.recordStepFailure(err, source, this.requestedShipOf(err));
     });
   }
@@ -278,6 +282,7 @@ export class FleetScheduler {
       this.lifecycle = lifecycle;
       this.lastShadowDecision.clear();
       this.clearStreaks();
+      this.dwell.clear();
     }
     this.failedThisTick.clear();
     await this.tick();
@@ -329,6 +334,7 @@ export class FleetScheduler {
     this.clearStreaks();
     this.lifecycle = null;
     this.lastShadowDecision.clear();
+    this.dwell.clear();
     this.startedAt = this.deps.clock.now();
     this.loop.start();
   }
@@ -345,6 +351,7 @@ export class FleetScheduler {
     this.clearStreaks();
     this.lifecycle = null;
     this.lastShadowDecision.clear();
+    this.dwell.clear();
   }
 
   /**
@@ -425,6 +432,7 @@ export class FleetScheduler {
     // Only one process may drive the fleet. Another replica holding the lock
     // means this one stands by rather than double-dispatching alongside it.
     if (!(await this.dispatchLock.acquire())) {
+      this.dwell.clear();
       if (!this.standbyLogged) {
         this.standbyLogged = true;
         await events.append("dispatch_standby", { reason: "another instance holds the dispatch lock" });
@@ -508,6 +516,7 @@ export class FleetScheduler {
       await this.stepShip(ship, walk);
     } catch (err) {
       this.failedThisTick.add(ship.symbol);
+      this.dwell.drop(ship.symbol);
       try {
         await this.recordStepFailure(err, "tick", ship.symbol);
       } catch (logErr) {
@@ -587,6 +596,7 @@ export class FleetScheduler {
     try {
       result = await this.advance(task, ship);
     } catch (err) {
+      this.dwell.drop(shipSymbol);
       // A refusal the stored copy explains (meta#304) is applied, not counted.
       if (await this.reconcileHandWork(task)) return;
       await this.handleTickFailure(task, err);
@@ -609,6 +619,7 @@ export class FleetScheduler {
     // The contract FSM found the work done by hand before it bought (meta#353): apply that, keep the task, save and log
     // nothing of the step. An outcome that cannot be applied (the row moved on) is a counted failure, never a silent loop.
     if (result.handWork !== undefined) {
+      this.dwell.drop(shipSymbol);
       if (!(await this.applyHandWork(task, result.handWork))) {
         await this.handleTickFailure(
           task,
@@ -627,6 +638,7 @@ export class FleetScheduler {
     // Observations and the event land after the task write, so anything
     // reading them can trust the state they describe is already visible.
     await this.recordObservations(result.observations, shipSymbol);
+    if (!isIdle(task) && isIdle(result.task)) await this.recordDwell(task);
     await events.append(result.event, result.detail);
   }
 
@@ -693,9 +705,31 @@ export class FleetScheduler {
   /** Best-effort like `recordObservations`, and it never throws: nothing about a flight may depend on this row. */
   private async recordFlight(flight: FlightRecord | undefined): Promise<void> {
     if (flight === undefined) return;
-    const { observations, events } = this.deps;
+    await this.bestEffortWrite(() => this.deps.observations.recordFlight(flight));
+  }
+
+  /**
+   * The dock time of a scout or contract task that just finished (meta#132). `task` is the row before the finishing
+   * step: going idle resets its kind and travelled distance. Only a timed task, never a mining one, has a start.
+   */
+  private async recordDwell(task: ShipTask): Promise<void> {
+    const startedAt = this.dwell.close(task.shipSymbol);
+    if (startedAt === undefined) return;
+    const { observations, clock } = this.deps;
+    await this.bestEffortWrite(() =>
+      observations.recordDwell({
+        shipSymbol: task.shipSymbol,
+        taskKind: task.taskKind,
+        taskHours: (clock.now().getTime() - startedAt.getTime()) / 3_600_000,
+        travelDistance: task.cycleTravelDistance,
+      })
+    );
+  }
+
+  private async bestEffortWrite(write: () => Promise<void>): Promise<void> {
+    const { events } = this.deps;
     try {
-      await observations.recordFlight(flight);
+      await write();
     } catch (err) {
       try {
         await events.append("observation_write_error", { request: logFailure("observation_write_error", err) });
@@ -889,6 +923,7 @@ export class FleetScheduler {
   private async assignTarget(task: ShipTask, ship: ShipSnapshot, walk: Walk, plannerWalk: PlannerWalk): Promise<void> {
     const { planner, clock, state, events, pool } = this.deps;
 
+    this.dwell.drop(task.shipSymbol); // a new assignment is never timed from an earlier one's start
     const pin = task.pinnedKind;
     const assignment = await planner.assignTarget({ ship, now: clock.now(), pin, fleet: walk.ships, walk: plannerWalk });
 
@@ -942,7 +977,7 @@ export class FleetScheduler {
           // ship may have changed it since (meta#279). Null: not ours any more,
           // the ship stays idle and is replanned next tick.
           const claimed = await new ContractRepo(client, clock).claim(assignment.contract.contractId);
-          if (claimed === null) return "saved" as const;
+          if (claimed === null) return "claimLost" as const;
           await repo.save(startContractTask(task, claimed));
           return "saved" as const;
         }
@@ -970,6 +1005,10 @@ export class FleetScheduler {
       this.reportedNoTarget.set(task.shipSymbol, pin ?? NO_PIN);
     } else if (outcome !== "repeat") {
       this.reportedNoTarget.delete(task.shipSymbol);
+      // A flight already under way is not in the row's travelled distance, so it would be measured as dock time.
+      if (outcome === "saved" && assignment.kind !== "mine" && ship.nav.status !== "IN_TRANSIT") {
+        this.dwell.open(task.shipSymbol, clock.now());
+      }
     }
   }
 

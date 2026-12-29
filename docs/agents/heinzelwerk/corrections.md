@@ -33,3 +33,14 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-29 CLAUDE.md:611: was three tables → now four, see src/universeReset.ts `DROPPED_TABLES`; why: meta#392
 - 2026-12-29 CLAUDE.md:765: was two prunes → now three, see src/retentionScheduler.ts; why: meta#392
 - 2026-12-29 CHANGELOG.md:11: was (no entry) → now the entry "Fuel used per flight is stored (meta#392)"; why: CLAUDE.md Conventions ask for an entry
+- 2026-12-29 README.md:111: was four facts → now five, see src/observations.ts `calibrate`; why: meta#132
+- 2026-12-29 README.md:123: was (no row) → now the dock time row, table `dwell_observation` in src/db.ts; why: meta#132
+- 2026-12-29 README.md:131: was mining and travel only → now also `dwell_observation` in the diagram; why: meta#132
+- 2026-12-29 README.md:146: was (no entry) → now what is measured and how it moves the choice, see src/scheduler.ts `recordDwell`; why: meta#132
+- 2026-12-29 README.md:192: was the example answer without the dock time fields → now with them, see src/observations.ts; why: meta#132
+- 2026-12-29 README.md:123: was "Not measured." → now the cold-start value, see src/knobs.ts; why: meta#132
+- 2026-12-29 README.md:1071: was "assumed, not measured" → now one measured figure and its limits; why: meta#132
+- 2026-12-29 CLAUDE.md:567: was (no entry) → now the `dwell_observation` bullet, see src/dwellTracker.ts; why: meta#132
+- 2026-12-29 CLAUDE.md:594: was charged the knob → now the measured figure, see src/planner.ts; why: meta#132
+- 2026-12-29 CHANGELOG.md:11: was (no entry) → now the meta#132 entry; why: CLAUDE.md Conventions ask for an entry
+- 2026-12-29 CLAUDE.md:47: was (no row) → now the `dwellTracker.ts` module row; why: meta#132

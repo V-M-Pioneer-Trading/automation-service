@@ -234,6 +234,22 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
     CREATE INDEX IF NOT EXISTS travel_observation_observed_at_idx ON travel_observation (observed_at DESC)
   `);
 
+  // One row per finished scout or contract task (meta#132): calibration's measure of dock time. Apart from
+  // mining_observation, so the two figures cannot mix. Kept on a universe reset: it measures our tick rhythm.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS dwell_observation (
+      id BIGSERIAL PRIMARY KEY,
+      observed_at TIMESTAMPTZ NOT NULL,
+      ship_symbol TEXT NOT NULL,
+      task_kind TEXT NOT NULL,
+      task_hours DOUBLE PRECISION NOT NULL,
+      travel_distance DOUBLE PRECISION NOT NULL
+    )
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS dwell_observation_observed_at_idx ON dwell_observation (observed_at DESC)
+  `);
+
   // Contract loop (meta#11): one row per contract this agent has ever seen,
   // recording the deterministic evaluation decision and its inputs so a
   // contract is never re-evaluated (or re-accepted) once decided.

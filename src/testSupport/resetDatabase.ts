@@ -23,6 +23,7 @@ const STATE_TABLES = [
   "mining_observation",
   "travel_observation",
   "flight_observation",
+  "dwell_observation",
   "autopilot_state",
   "maintenance_progress",
   "copy_difference_cursor",
