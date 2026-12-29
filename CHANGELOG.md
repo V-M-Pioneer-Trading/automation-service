@@ -8,6 +8,13 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## The measured fuel price is per distance again (meta#459)
+
+A refuel answers in market units, and one market unit is 100 fuel. The units were read as fuel, so `fuelCreditsPerUnitDistance` came out about 100 times too high and trip costs in contract and mining scores with it.
+
+- `calibrate` multiplies a refuel row's units by 100. Applied on read: no row is rewritten or deleted, no schema change, no new game call, and rows from before the fix are read correctly.
+- Contracts evaluated before the fix keep the frozen `expected_profit` they got with the high price.
+
 ## Scout work runs as a routine (meta#425, meta#445)
 
 The hand-written scout state machine is gone. `advanceScoutTask` is the built-in `scoutRoutine` run by one interpreter (`routine.ts`), the first of the three task kinds to move.

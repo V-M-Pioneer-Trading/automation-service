@@ -120,12 +120,12 @@ own history**:
 | Credits per mining cycle, **per field** | Every completed cycle: what it sold, at which field | `mine.creditsPerCyclePrior` |
 | Ship speed | Real flights: the game reports both endpoints' coordinates and both timestamps | `travel.speedUnitsPerHourPrior` |
 | Fixed cycle overhead | Measured cycle time minus the travel that cycle's distance accounts for | `cycle.overheadHoursPrior` |
-| Fuel credits per unit distance | Real refuel purchases: credits paid per unit bought, and a unit of fuel is a unit of distance in cruise flight | `fuel.creditsPerUnitDistancePrior` |
+| Fuel credits per unit distance | Real refuel purchases: credits paid per market unit bought; one market unit is 100 fuel, and one fuel is one unit of distance in cruise flight | `fuel.creditsPerUnitDistancePrior` |
 
 ```mermaid
 flowchart LR
     F[flight completes] -->|distance, hours| T[(travel_observation)]
-    R[ship refuels] -->|units, credits| T
+    R[ship refuels] -->|market units, credits| T
     C[mining cycle completes] -->|field, revenue,<br/>hours, distance| M[(mining_observation)]
     T & M -->|recency-weighted<br/>half-life decay| CAL[calibrated model]
     P[model knobs<br/>*Prior] -->|only where nothing<br/>has been observed| CAL
@@ -987,6 +987,10 @@ Everything the implementation deliberately doesn't do yet, in one place.
 
 **Model**
 
+- **Contracts evaluated before meta#459 keep the old fuel cost.** The measured
+  price read about 100 times too high, and a contract's expected profit is
+  frozen when it is discovered. Declined contracts are not evaluated again;
+  see `GET /autopilot/contracts`, where an offer can still be accepted by hand.
 - **Fuel cost is measured only from refuels that report their transaction**
   (units and price). A response without one still refuels the ship and teaches
   nothing; `fuel.creditsPerUnitDistancePrior` stands until one does. It affects

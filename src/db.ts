@@ -196,8 +196,8 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
 
   // Two things are learned from moving a ship, and both are recorded here:
   // how long a flight of known distance took (hours), and what a refuel of so
-  // many units cost (fuel_credits, with `distance` holding the units bought —
-  // the distance they cover in cruise flight). A row carries whichever it
+  // many market units cost (fuel_credits, with `distance` holding the market
+  // units bought, 100 fuel each). A row carries whichever it
   // observed, so both columns are nullable and each calibration reads only
   // the rows that inform it.
   await pool.query(`

@@ -86,12 +86,25 @@ describe("ObservationRepo.calibrate", () => {
 
   it("measures fuel cost from real refuels, ignoring flights that carry no price", async () => {
     await repo.recordTravel({ distance: 100, hours: 2 });
-    await repo.recordTravel({ distance: 40, fuelCredits: 320 });
+    await repo.recordTravel({ distance: 4, fuelCredits: 320 }); // 4 market units = 400 fuel
 
     const model = await repo.calibrate(PRIORS);
-    expect(model.fuelCreditsPerUnitDistance).toBeCloseTo(8);
+    expect(model.fuelCreditsPerUnitDistance).toBeCloseTo(0.8);
     expect(model.provenance.fuel).toBe("measured");
     expect(model.provenance.refuelSampleCount).toBe(1);
+  });
+
+  it("reads a refuel row stored before meta#459 as market units, and leaves flight rows alone", async () => {
+    await pool.query(
+      `INSERT INTO travel_observation (observed_at, distance, hours, fuel_credits)
+       VALUES ($1, 3, NULL, 216), ($1, 100, 2, NULL)`,
+      [clock.now()]
+    );
+
+    const model = await repo.calibrate(PRIORS);
+    expect(model.fuelCreditsPerUnitDistance).toBeCloseTo(0.72);
+    expect(model.speedUnitsPerHour).toBeCloseTo(50);
+    expect(model.provenance.flightSampleCount).toBe(1);
   });
 
   const recordCycles = (waypoint: string, revenue: number, times = 1) =>

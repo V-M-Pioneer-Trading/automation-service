@@ -22,7 +22,7 @@ import type { ShipTask, TaskPhase } from "./shipTaskRepo";
 export interface TickObservations {
   /** A completed flight: how far it went, how long it took. */
   travel?: { distance: number; hours: number };
-  /** A refuel: what it cost, for how many units — which in cruise flight is the distance they cover. */
+  /** A refuel: what it cost, with `distance` holding the market units bought (100 fuel each, see observations.ts). */
   refuel?: { distance: number; fuelCredits: number };
   /** A finished mine-and-sell cycle: what the field was worth this time around. */
   miningCycle?: {
@@ -208,9 +208,9 @@ export async function refuelIfNeeded(ctx: TaskContext, prefix: EventPrefix): Pro
 /**
  * The refuel itself, for a caller that already knows FUEL is sold here.
  *
- * The purchase itself is the fuel-cost observation: the units bought are the
- * distance they cover (in cruise flight), so credits per unit is measured
- * directly rather than inferred from how far the ship happened to fly.
+ * The purchase itself is the fuel-cost observation: price and market units
+ * bought are recorded as they are, so the cost of fuel is measured directly
+ * rather than inferred from how far the ship happened to fly.
  */
 export async function refuelShip(ctx: TaskContext, prefix: EventPrefix): Promise<TickResult> {
   const { task, clients } = ctx;
