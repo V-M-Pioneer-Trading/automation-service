@@ -1,4 +1,4 @@
-import type { ShipSnapshot, WaypointSummary } from "./gameClients";
+import type { ShipSnapshot } from "./gameClients";
 import { sellsFuel } from "./refuelPoints";
 import { fuelAwareRoute, routeOut, toRouteWaypoints } from "./routeCost";
 import { rankSellMarkets, type SellBuyer, type SellModel } from "./scoring";

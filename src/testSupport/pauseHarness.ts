@@ -141,11 +141,15 @@ export class FakeGame {
       ]),
       getMarket: (async (waypoint: string) => {
         await this.record("getMarket");
-        return { symbol: waypoint, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
+        // A live read lists what the stored row does: FUEL here unless a test says otherwise (meta#456).
+        const exchange = this.stored === "failed" ? undefined : this.stored?.exchange;
+        return { symbol: waypoint, exchange, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
       }),
       getFreshMarket: async (waypoint: string) => {
         await this.record("getFreshMarket");
-        return { symbol: waypoint, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
+        // A live read lists what the stored row does: FUEL here unless a test says otherwise (meta#456).
+        const exchange = this.stored === "failed" ? undefined : this.stored?.exchange;
+        return { symbol: waypoint, exchange, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
       },
       getStoredMarket: async () => {
         await this.record("getStoredMarket");
