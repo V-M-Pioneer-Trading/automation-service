@@ -142,10 +142,11 @@ export class PlannerController extends Controller {
     if (symbols.length === 0 || symbols.length > MAX_EVALUATED_SHIPS || !symbols.every((s) => SHIP_SYMBOL_PATTERN.test(s))) {
       throw new HttpError(400, `ships must be a comma-separated list of 1 to ${String(MAX_EVALUATED_SHIPS)} distinct ship symbols`);
     }
-    // Never null here: the route is not registered without a scheduler (server.ts).
     const { evaluate } = plannerOf(req);
+    // The route is not registered without a scheduler (server.ts): reaching this is a wiring error.
+    if (evaluate === null) throw new Error("evaluation served without a fleet scheduler");
     try {
-      return { evaluations: (await evaluate?.(symbols)) ?? [] };
+      return { evaluations: await evaluate(symbols) };
     } catch (err) {
       if (!(err instanceof UpstreamCallError)) throw err;
       logFailure("planner_evaluation_error", err);
@@ -159,8 +160,10 @@ export class PlannerController extends Controller {
   @Extension("x-auth", SCOPE_PLANNER_ADVISE)
   @Post("replan")
   public replan(@Request() req: ExpressRequest): ReplanAnswer {
-    // Never null here: the route is not registered without a scheduler (server.ts).
-    plannerOf(req).scheduler?.requestReplan("manual");
+    const { scheduler } = plannerOf(req);
+    // The route is not registered without a scheduler (server.ts): reaching this is a wiring error.
+    if (scheduler === null) throw new Error("replan served without a fleet scheduler");
+    scheduler.requestReplan("manual");
     return { requested: true };
   }
 }

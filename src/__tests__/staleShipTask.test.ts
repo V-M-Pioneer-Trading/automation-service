@@ -45,7 +45,11 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
   let stub: Stub | null = null;
 
   beforeAll(async () => {
-    pool = createPool(databaseUrl());
+    // meta#162: these tests make thousands of small writes against a 5 s test timeout, and waiting for each commit's
+    // WAL flush was a third of their tick time. Nothing here depends on surviving a database crash.
+    const url = new URL(databaseUrl());
+    url.searchParams.set("options", "-c synchronous_commit=off");
+    pool = createPool(url.toString());
     await migrate(pool);
   });
   afterAll(async () => {
@@ -304,10 +308,12 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
         else await seedWaiting(tasks);
         denyNext = replanDue;
         await s.forceTick();
-        if (i < TICKS_PER_REPLAN * REPEATED_DENIED_THRESHOLD) expect(await trippedCount(events)).toBe(0);
       }
 
-      expect(await trippedCount(events)).toBe(1);
+      // One read, not one per tick (meta#162). The clock only advances and no event is deleted here, so a trip on any
+      // earlier tick would still be in the log, carrying that tick's time.
+      const tripped = (await events.list(500)).filter((e) => e.type === "repeated_denied_tripped");
+      expect(tripped.map((e) => e.occurredAt)).toEqual([clock.now().toISOString()]);
       await a.forceTick();
       expect(await anomalyCount()).toBe(1);
       expect(await errorDetails(events)).toHaveLength(REPEATED_DENIED_THRESHOLD); // one per replan; the clean ticks log only mining_wait_resolved
