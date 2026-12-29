@@ -790,8 +790,7 @@ Both the planner's scout scoring and the `market_stale` check read
 
 ## Events
 
-`event_log` is append-only and is the audit trail, the metrics source, and
-part of the API. Type names are consumed outside this repo (command-interface,
+`event_log` is append-only and is the audit trail and part of the API. Type names are consumed outside this repo (command-interface,
 ai-service); treat them as public. Things that depend on specific types:
 
 | Consumer | Reads |
@@ -935,7 +934,7 @@ any `detail.actor` in the body.
   JSON 404 is `notFound()`, last before the error handler.
 - **tsoa routes are declared from a table.** Every route of the service is in `src/controllers/` and is registered through `declaring()` in `auth.ts`, which gives each the declaration its `routePolicy` entry
   names (`"ignore"` or one of the three scope constants). A tsoa route with no entry, an unknown tier or `"ignore"` on a
-  mutation refuses startup. `GET .../autopilot/ships`, `GET .../autopilot/ships/:shipSymbol`, its `/hand-control` read and the `POST .../ships/:shipSymbol/manual|autopilot|pin|unpin|cycle` routes are registered only with a fleet scheduler, as is `POST .../planner/replan`; `GET .../planner/evaluation`, `GET .../autopilot/contracts` and `POST .../autopilot/contracts/:c/accept` only with a fleet scheduler too (they need the game clients); `GET .../metrics/context` only with metrics, `GET .../anomalies/digest` only with anomaly detection (`omit` in `createApp`; the policy entry is still required).
+  mutation refuses startup. `GET .../autopilot/ships`, `GET .../autopilot/ships/:shipSymbol`, its `/hand-control` read and the `POST .../ships/:shipSymbol/manual|autopilot|pin|unpin|cycle` routes are registered only with a fleet scheduler, as is `POST .../planner/replan`; `GET .../planner/evaluation`, `GET .../autopilot/contracts` and `POST .../autopilot/contracts/:c/accept` only with a fleet scheduler too (they need the game clients); `GET .../anomalies/digest` only with anomaly detection (`omit` in `createApp`; the policy entry is still required).
   Every controller route also states its requirement in `openapi.json` (`x-auth`: `public` or the scope), and a test
   holds the two sources equal. `npm run openapi` derives each operation's `security` (`[{clerk:[scope]}]`, none for a public read) from its `x-auth` and takes the `clerk` http-bearer scheme from `tsoa.json`; never use tsoa's `@Security`, which switches on a generated authentication hook (a second auth path, and a process crash without a module). Method names are the operationIds and must stay unique across controllers. Generated code (`src/generated/`, gitignored) is built by `npm run codegen`, which
   `lint`, `test`, `typecheck` and `build` run first. Controllers read body and query themselves (bodies are documented through `tsoa.json`'s spec merge; query parameters are declared `@Query() x?: unknown`): tsoa's typed binding
@@ -1065,7 +1064,7 @@ any `detail.actor` in the body.
 - **Tests drive every tick; nothing runs on a wall clock.** Both loops —
   fleet and anomaly — are created with an interval long enough never
   to fire, and the test advances them explicitly with
-  `app.locals.forceFleetTick()`, `forceAnomalyTick()`. Each forces exactly one tick and awaits it to
+  `app.locals.forceFleetTick()` and `forceAnomalyTick()`. Each forces exactly one tick and awaits it to
   completion, so a `FakeClock` jump can never be straddled by a background tick
   judging a half-arranged window.
 

@@ -308,9 +308,9 @@ export function createApp(options: AppOptions) {
   // Every route is a tsoa controller (src/controllers). Each gets the
   // declaration its routePolicy entry names, and one with no entry refuses
   // startup. Mounted after the cors and body passthroughs, before notFound().
-  // The ship and replan routes exist only with a fleet scheduler, metrics
-  // context only with metrics, the digest only with anomaly detection; without
-  // its collaborator the request falls through to notFound().
+  // The ship and replan routes exist only with a fleet scheduler, the digest
+  // only with anomaly detection; without its collaborator the request falls
+  // through to notFound().
   const decisionDeps = gameClients !== null && mining !== undefined ? { pool, clock, clients: gameClients, knobs, state, tasks } : null;
   app.locals[AUTOPILOT_LOCAL] = {
     state,
@@ -431,7 +431,7 @@ export function createApp(options: AppOptions) {
   };
   app.use(onError);
 
-  // Metrics and anomaly detection run independent of autopilot arm/abort by
+  // Anomaly detection runs independent of autopilot arm/abort by
   // design, so /autopilot/abort can't stop them — tests that spin up many
   // short-lived apps in one process need an explicit way to stop these
   // background timers, or a leaked scheduler from an earlier test keeps
