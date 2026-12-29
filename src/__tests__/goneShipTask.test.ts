@@ -102,6 +102,7 @@ describe("the task of a ship that is gone (meta#372)", () => {
 
   const planner = {
     openWalk: () => Promise.resolve({ shared: undefined, waypoints: new Map() }),
+    canGetAway: () => Promise.resolve(true),
     assignTarget: (snapshot: ShipSnapshot) => Promise.resolve(assignments(snapshot.symbol)),
   } as unknown as Planner;
 

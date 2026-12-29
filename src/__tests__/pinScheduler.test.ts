@@ -87,6 +87,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
   // The planner is not under test here: it answers whatever the test set, and counts as a call.
   const fakePlanner = {
     openWalk: () => Promise.resolve({ shared: undefined, waypoints: new Map() }),
+    canGetAway: () => Promise.resolve(true),
     assignTarget: async (params: { pin?: TaskKind | null }) => {
       calls.push("planner");
       plannerPins.push(params.pin ?? null);

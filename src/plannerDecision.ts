@@ -36,6 +36,8 @@ export interface PlannerCandidate {
   creditsPerCycleSource?: "measured-here" | "fleet-average" | "prior";
   score?: number;
   breachesReserveFloor?: boolean;
+  /** Why an unreachable field is so, where it is not the distance there (meta#456). */
+  reason?: "no-way-out";
 }
 
 /** The scoring block a replay can re-run: the same evidence, under different policy. */

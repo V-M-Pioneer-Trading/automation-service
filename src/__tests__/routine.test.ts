@@ -63,8 +63,9 @@ describe("a scout that is not where the step leaves it", () => {
       getSystemWaypoints: () =>
         Promise.resolve([
           { symbol: "X1-BELT", type: "PLANET", x: 0, y: 0, traits: [] },
-          { symbol: "X1-MARKET", type: "PLANET", x: 3, y: 4, traits: [] },
+          { symbol: "X1-MARKET", type: "PLANET", x: 3, y: 4, traits: [{ symbol: "MARKETPLACE" }] },
         ]),
+      getStoredMarket: () => Promise.resolve({ symbol: "X1-MARKET", exchange: [{ symbol: "FUEL" }] }),
       orbit: jest.fn(() => {
         calls.push("orbit");
         return Promise.resolve({});

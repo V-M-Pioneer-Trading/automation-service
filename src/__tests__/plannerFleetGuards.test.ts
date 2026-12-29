@@ -132,7 +132,7 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
     it("evaluateShip agrees with assignTarget: the probe's options carry no mining and no contract", async () => {
       await contracts.record(contract());
       const shared = await planner.loadShared([PROBE]);
-      const context = contextOf("X1", WAYPOINTS, new Set(), shared);
+      const context = contextOf("X1", { waypoints: WAYPOINTS, refuelPoints: new Set(), unreadMarkets: new Set() }, shared);
       const { options } = planner.evaluateShip({
         ship: PROBE,
         task: null,
@@ -256,7 +256,7 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
     it("evaluation and the Contracts read judge the floor on the same credits as the planner", async () => {
       await working("CONTRACT_PURCHASE");
       credits = 200_000;
-      const context = contextOf("X1", WAYPOINTS, new Set(), await planner.loadShared([worker(), MINER]));
+      const context = contextOf("X1", { waypoints: WAYPOINTS, refuelPoints: new Set(), unreadMarkets: new Set() }, await planner.loadShared([worker(), MINER]));
       const { options } = planner.evaluateShip({ ship: MINER, task: null, taskContract: null, context, accepted: await contracts.listAccepted(), marketIntel: [], claimedMarkets: new Set(), now: NOW });
       expect(options.map((o) => o.kind)).not.toContain("contract");
 

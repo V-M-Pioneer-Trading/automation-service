@@ -36,8 +36,10 @@ export async function discoverAndEvaluateContracts(deps: {
   now: Date;
   /** False once Pause, abort or shadow landed during the awaits: nothing more is accepted (meta#197). */
   isArmedLive: () => boolean;
+  /** Called where markets are read live: what was read of their stored rows before is out of date. */
+  onMarketsRead?: () => void;
 }): Promise<void> {
-  const { contracts, events, clients, planner, ship, now, isArmedLive } = deps;
+  const { contracts, events, clients, planner, ship, now, isArmedLive, onMarketsRead } = deps;
 
   const [offered, known] = await Promise.all([clients.getContracts(), contracts.knownIds()]);
 
@@ -66,10 +68,12 @@ export async function discoverAndEvaluateContracts(deps: {
   const [waypoints, shared] = await Promise.all([clients.getSystemWaypoints(system), clients.getShips().then((fleet) => planner.loadShared(fleet))]);
   const marketplaces = waypoints.filter(isMarketplace);
   const markets = await Promise.all(marketplaces.map((w) => clients.getMarket(w.symbol)));
+  onMarketsRead?.();
   // The refuel points come from these reads, not the stored rows: on a cold store this pass is what fills it, and a
   // decline is permanent (meta#394).
   const refuelPoints = new Set(marketplaces.filter((_, i) => sellsFuel(markets[i])).map((w) => w.symbol));
-  const context = contextOf(system, waypoints, refuelPoints, shared);
+  // Every market was just read, so none is unread (meta#456).
+  const context = contextOf(system, { waypoints, refuelPoints, unreadMarkets: new Set() }, shared);
   const evaluate = (contract: Contract) => planner.evaluateContract({ contract, ship, context, markets });
 
   for (const contract of orphanedAccepted) {

@@ -75,13 +75,15 @@ describe("flight observations (meta#392)", () => {
   const getSystemWaypoints: GameClients["getSystemWaypoints"] = () =>
     Promise.resolve([
       { symbol: "X1-A", type: "PLANET", x: 0, y: 0, traits: [] },
-      { symbol: "X1-B", type: "PLANET", x: 3, y: 4, traits: [] },
+      { symbol: "X1-B", type: "PLANET", x: 3, y: 4, traits: [{ symbol: "MARKETPLACE" }] },
     ]);
+  const getStoredMarket = () => Promise.resolve({ symbol: "X1-B", exchange: [{ symbol: "FUEL" }] });
 
   // Every call is recorded; an unstubbed one rejects.
   const clients = (): GameClients =>
     fakeGameClients({
       getSystemWaypoints,
+      getStoredMarket,
       getShips: () => {
         calls.push("getShips");
         return Promise.resolve([fleet]);
@@ -225,7 +227,7 @@ describe("flight observations (meta#392)", () => {
         {
           task: { ...idleTask({ shipSymbol: SHIP } as ShipTask), taskKind: "scout", phase: "SCOUT_TRAVEL" },
           ship: snapshot,
-          clients: fakeGameClients({ getSystemWaypoints, navigate: () => Promise.resolve({ data }) as ReturnType<GameClients["navigate"]> }),
+          clients: fakeGameClients({ getSystemWaypoints, getStoredMarket, navigate: () => Promise.resolve({ data }) as ReturnType<GameClients["navigate"]> }),
           clock,
         },
         "X1-B",

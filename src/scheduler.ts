@@ -139,6 +139,8 @@ interface Walk {
   charted?: Set<string>;
   planner?: PlannerWalk | null;
   discovered: boolean;
+  /** The systems read so far (meta#456): the discovery taker's and the planner's. */
+  systems: PlannerWalk["systems"];
 }
 
 /**
@@ -220,11 +222,12 @@ export class FleetScheduler {
   private readonly lastShadowDecision = new Map<string, string>();
   // Stale rows already reported, so the replan logs each once, not every run.
   private readonly reportedStale = new Set<string>();
-  // Ships already reported as having nothing viable, ship -> the pin (or NO_PIN) it was reported under (meta#192,
+  // Ships already reported as having nothing viable, ship -> what it was reported with (meta#192,
   // meta#198 W7). A ship waiting for work gets one `planner_assignment` + `planner_no_viable_target` pair per spell,
-  // not two events every tick; an assignment or a changed pin ends the spell. In memory on purpose, like the denied
-  // streaks: a restart reports once more.
-  private readonly reportedNoTarget = new Map<string, string>();
+  // not two events every tick; an assignment or a changed pin ends the spell. A ship found without a way out (meta#456)
+  // is reported once more, and that stays reported for the spell, so a stored read that fails now and then repeats
+  // nothing. In memory on purpose, like the denied streaks: a restart reports once more.
+  private readonly reportedNoTarget = new Map<string, { pin: string; noExit: boolean }>();
   // Ships whose step is stalled (meta#393: no sell market): what the last pick saw and when. An entry is also the spell:
   // its event is logged only when there is none. In memory, like the above.
   private readonly stalls = new Map<string, { key: string; triedAt: number }>();
@@ -459,7 +462,7 @@ export class FleetScheduler {
     const ships = [...(await clients.getShips())].sort((a, b) => (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0));
     this.fleetRead = new Set(ships.map((ship) => ship.symbol));
     this.dwell.keepOnly(this.fleetRead);
-    const walk: Walk = { ships, mode: state.getMode(), discovered: false };
+    const walk: Walk = { ships, mode: state.getMode(), discovered: false, systems: new Map() };
 
     // Before the replan, so it and the walk already see a released contract. Paused too: it writes our own rows only.
     // An empty list releases nothing: nobody could take a contract, and a bad copy would release the whole fleet.
@@ -585,11 +588,11 @@ export class FleetScheduler {
       // itself still lets that accept finish. Usually before the walk's planner read, so that read sees what discovery
       // accepted; an earlier idle ship that cannot take a contract may have opened the walk first (then the balance
       // read predates the accept: it misses the onAccepted payment, the safe side).
-      if (!walk.discovered) {
+      if (!walk.discovered && cannotDo(ship, "contract") === null && (await this.deps.planner.canGetAway(ship, walk.systems))) {
         const fresh = await tasks.get(shipSymbol);
         if (fresh !== null && mayDiscoverWith(fresh, ship)) {
           walk.discovered = true;
-          await this.discoverContracts(ship);
+          await this.discoverContracts(ship, walk);
         }
       }
       const plannerWalk = await this.plannerWalkOf(walk);
@@ -841,13 +844,20 @@ export class FleetScheduler {
     // Only when some idle ship may take a contract (meta#192) and can work one, in a charted system (meta#198): ships
     // all pinned away from contracts, or only probes, must not cause an accept. One pass for the tick, before the walk's
     // planner read when the replan opens the walk, so that read sees what discovery accepted.
-    const taker = plannable.find(({ task, ship }) => mayDiscoverWith(task, ship));
+    // Nor one that stands where it cannot get away (meta#456): the next that may and can takes the pass.
+    let taker: (typeof plannable)[number] | undefined;
+    for (const candidate of plannable) {
+      if (mayDiscoverWith(candidate.task, candidate.ship) && (await this.deps.planner.canGetAway(candidate.ship, walk.systems))) {
+        taker = candidate;
+        break;
+      }
+    }
     if (taker !== undefined) {
       // The pin is read again right before it.
       const fresh = await this.deps.tasks.get(taker.task.shipSymbol);
       if (fresh !== null && mayDiscoverWith(fresh, taker.ship)) {
         walk.discovered = true;
-        await this.discoverContracts(taker.ship);
+        await this.discoverContracts(taker.ship, walk);
       }
     }
     const plannerWalk = plannable.length > 0 ? await this.plannerWalkOf(walk) : null;
@@ -910,7 +920,7 @@ export class FleetScheduler {
   private async plannerWalkOf(walk: Walk): Promise<PlannerWalk | null> {
     if (walk.planner === undefined) {
       try {
-        walk.planner = await this.deps.planner.openWalk(walk.ships);
+        walk.planner = await this.deps.planner.openWalk(walk.ships, walk.systems);
       } catch (err) {
         walk.planner = null;
         this.failedThisTick.add(FLEET_STREAK);
@@ -954,10 +964,10 @@ export class FleetScheduler {
    * A failure here must not block mining: contracts are additive, never a
    * dependency.
    */
-  private async discoverContracts(ship: ShipSnapshot): Promise<void> {
+  private async discoverContracts(ship: ShipSnapshot, walk: Walk): Promise<void> {
     const { clients, planner, events, contracts } = this.deps;
     try {
-      await discoverAndEvaluateContracts({ contracts, events, clients, planner, ship, now: this.deps.clock.now(), isArmedLive: () => this.isArmedLive() });
+      await discoverAndEvaluateContracts({ contracts, events, clients, planner, ship, now: this.deps.clock.now(), isArmedLive: () => this.isArmedLive(), onMarketsRead: () => { walk.systems.clear(); } });
     } catch (err) {
       await events.append("contract_discovery_error", {
         request: logFailure("contract_discovery_error", err),
@@ -989,6 +999,11 @@ export class FleetScheduler {
       return;
     }
 
+    // A ship that cannot get away (meta#456) is news even where it was already reported idle.
+    const noExit = assignment.detail.noExitInReach === true;
+    const last = this.reportedNoTarget.get(task.shipSymbol);
+    const spell = last?.pin === (pin ?? NO_PIN) ? last : undefined;
+
     // One transaction for every kind, opened by locking the ship's row: the
     // manual flag (meta#191) and the pin (meta#192) are re-read under that lock,
     // so a take or a pin committing while the planner decided is seen here, and
@@ -1005,9 +1020,13 @@ export class FleetScheduler {
       }
 
       if (assignment.kind === "none") {
-        if (this.reportedNoTarget.get(task.shipSymbol) === (pin ?? NO_PIN)) return "repeat" as const;
+        if (spell !== undefined && (spell.noExit || !noExit)) return "repeat" as const;
         await log.append("planner_assignment", assignment.detail);
-        await log.append("planner_no_viable_target", { shipSymbol: task.shipSymbol, ...(pin !== null ? { pinnedKind: pin } : {}) });
+        await log.append("planner_no_viable_target", {
+          shipSymbol: task.shipSymbol,
+          ...(pin !== null ? { pinnedKind: pin } : {}),
+          ...(noExit ? { noExitInReach: true } : {}),
+        });
         return "none" as const;
       }
       await log.append("planner_assignment", assignment.detail);
@@ -1052,7 +1071,7 @@ export class FleetScheduler {
         pinnedKind: outcome.pinChanged,
       });
     } else if (outcome === "none") {
-      this.reportedNoTarget.set(task.shipSymbol, pin ?? NO_PIN);
+      this.reportedNoTarget.set(task.shipSymbol, { pin: pin ?? NO_PIN, noExit });
     } else if (outcome !== "repeat") {
       this.reportedNoTarget.delete(task.shipSymbol);
       // A flight already under way is not in the row's travelled distance, so it would be measured as dock time.

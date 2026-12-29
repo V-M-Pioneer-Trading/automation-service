@@ -27,8 +27,9 @@ const world = (phase: TaskPhase, nav: Partial<ShipSnapshot["nav"]>) => {
     getSystemWaypoints: () =>
       Promise.resolve([
         { symbol: BELT, type: "ASTEROID_FIELD", x: 10, y: 0, traits: [] },
-        { symbol: MARKET, type: "PLANET", x: 0, y: 0, traits: [] },
+        { symbol: MARKET, type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
       ]),
+    getStoredMarket: () => Promise.resolve({ symbol: MARKET, exchange: [{ symbol: "FUEL" }] }),
     orbit: () => {
       writes.push("orbit");
       ship.nav = { ...ship.nav, status: "IN_ORBIT" };

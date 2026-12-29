@@ -42,6 +42,8 @@ const GAP = waypoint("X1-GAP", 60, 0);
 const SELL = waypoint("X1-SELL", 80, 30);
 const BELT = waypoint("X1-BELT", 150, 0, "ASTEROID_FIELD", []);
 const FAR = waypoint("X1-FAR", 150, 0);
+/** FUEL beyond the targets, so a ship there can leave again (meta#456). */
+const BEYOND = waypoint("X1-BEYOND", 155, 0);
 
 type Row = MarketData | null | "failed";
 
@@ -108,9 +110,10 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
     });
 
     it("mining: the field is unreachable, or reached through a FUEL seller", async () => {
-      expect((await assign([HOME, GAP, BELT], shipAt("X1-HOME"), "mining")).kind).toBe("none");
+      rows.set("X1-BEYOND", fuelRow("X1-BEYOND"));
+      expect((await assign([HOME, GAP, BELT, BEYOND], shipAt("X1-HOME"), "mining")).kind).toBe("none");
       rows.set("X1-SELL", { symbol: "X1-SELL", exports: [{ symbol: "FUEL" }] });
-      const through = await assign([HOME, GAP, SELL, BELT], shipAt("X1-HOME"), "mining");
+      const through = await assign([HOME, GAP, SELL, BELT, BEYOND], shipAt("X1-HOME"), "mining");
       expect(through).toMatchObject({ kind: "mine", asteroidWaypoint: "X1-BELT" });
       expect(through.detail).toMatchObject({ candidates: [{ distance: expect.closeTo(161.6, 1) as number }] });
     });
@@ -140,13 +143,14 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
 
   it("a fuel station by type alone does not count", async () => {
     const station = waypoint("X1-GAP", 60, 0, "FUEL_STATION");
-    expect((await assign([HOME, station, BELT], shipAt("X1-HOME"), "mining")).kind).toBe("none");
+    rows.set("X1-BEYOND", fuelRow("X1-BEYOND"));
+    expect((await assign([HOME, station, BELT, BEYOND], shipAt("X1-HOME"), "mining")).kind).toBe("none");
     rows.set("X1-GAP", fuelRow("X1-GAP"));
-    expect((await assign([HOME, station, BELT], shipAt("X1-HOME"), "mining")).kind).toBe("mine");
+    expect((await assign([HOME, station, BELT, BEYOND], shipAt("X1-HOME"), "mining")).kind).toBe("mine");
   });
 
   it("cold store: a target within the fuel aboard is still assigned", async () => {
-    expect(await assign([HOME, waypoint("X1-BELT", 40, 0, "ASTEROID_FIELD", [])], shipAt("X1-HOME", 50), "mining")).toMatchObject({ kind: "mine" });
+    expect(await assign([HOME, waypoint("X1-BELT", 40, 0, "ASTEROID_FIELD", [])], shipAt("X1-HOME", 80), "mining")).toMatchObject({ kind: "mine" });
   });
 
   it("an error that is not an upstream failure is not taken for 'no fuel'", async () => {
@@ -228,7 +232,8 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
     };
 
     it("counts the pass's own market reads, so a route through a FUEL seller is accepted on a cold store", async () => {
-      const markets: MarketData[] = [{ symbol: "X1-HOME", tradeGoods: goods }, fuelRow("X1-SELL")];
+      // The delivery point sells FUEL itself, so the ship can leave it (meta#456).
+      const markets: MarketData[] = [{ symbol: "X1-HOME", tradeGoods: goods }, fuelRow("X1-SELL"), fuelRow("X1-FAR")];
       const { marketReads, row } = await discover([HOME, SELL, FAR], markets, "X1-HOME", "X1-FAR");
       expect(row).toMatchObject({ status: "accepted", procurementMarket: "X1-HOME" });
       expect(marketReads.sort()).toEqual(["X1-FAR", "X1-HOME", "X1-SELL"]);
@@ -242,8 +247,8 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
 
     it("does not decline a market without FUEL that is far from this ship but near a refuel point", async () => {
       // The ship is 90 from the market: 10 left. The refuel point is 10 from it: 90 left for the 50 to the delivery.
-      const world = [HOME, waypoint("X1-FUEL", 80, 0), waypoint("X1-SHOP", 90, 0), waypoint("X1-DEST", 140, 0, "PLANET", [])];
-      const markets: MarketData[] = [fuelRow("X1-FUEL"), { symbol: "X1-SHOP", tradeGoods: goods }];
+      const world = [HOME, waypoint("X1-FUEL", 80, 0), waypoint("X1-SHOP", 90, 0), waypoint("X1-DEST", 140, 0, "PLANET", []), BEYOND];
+      const markets: MarketData[] = [fuelRow("X1-FUEL"), { symbol: "X1-SHOP", tradeGoods: goods }, fuelRow("X1-BEYOND")];
       const { row } = await discover(world, markets, "X1-HOME", "X1-DEST");
       expect(row).toMatchObject({ status: "accepted", procurementMarket: "X1-SHOP" });
     });

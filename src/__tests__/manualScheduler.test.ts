@@ -87,6 +87,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
   // The planner is not under test here: it answers whatever the test set, and counts as a call.
   const planner = {
     openWalk: () => Promise.resolve({ shared: undefined, waypoints: new Map() }),
+    canGetAway: () => Promise.resolve(true),
     assignTarget: () => {
       calls.push("planner");
       return Promise.resolve(nextAssignment);
@@ -399,6 +400,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
       nextAssignment = { kind: "contract", contract: accepted, detail: { shipSymbol: SHIP } };
       const deciding = {
         openWalk: () => Promise.resolve({ shared: undefined, waypoints: new Map() }),
+        canGetAway: () => Promise.resolve(true),
         assignTarget: async () => {
           await tasks().takeManualControl(SHIP); // the flag lands during the planner's await
           return nextAssignment;

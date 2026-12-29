@@ -151,6 +151,8 @@ describe("automation-service planner (meta#10)", () => {
         respondJson(res, 200, {
           data: [
             { symbol: "X1-TEST-MARKET", type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
+            // meta#456: the FUEL beyond the far field, so a ship there can leave again.
+            { symbol: "X1-TEST-DEPOT", type: "PLANET", x: 95, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
             // Near field: cheap, reachable, low round-trip time -> higher score.
             { symbol: "X1-TEST-BELT-NEAR", type: "ASTEROID_FIELD", x: 10, y: 0, traits: [] },
             // Far field: still reachable in one hop (within fuel capacity) but costs more time -> lower score.
@@ -160,6 +162,8 @@ describe("automation-service planner (meta#10)", () => {
             { symbol: "X1-TEST-BELT-UNREACHABLE", type: "ASTEROID_FIELD", x: 500, y: 0, traits: [] },
           ],
         });
+      } else if (/^\/waypoints\/X1-TEST-(MARKET|DEPOT)\/market$/.test(req.url ?? "")) {
+        respondJson(res, 200, { symbol: "X1-TEST-DEPOT", exchange: [{ symbol: "FUEL" }] });
       } else {
         respondJson(res, 404, { error: `unhandled: ${req.url ?? ""}` });
       }

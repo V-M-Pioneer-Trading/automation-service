@@ -102,6 +102,12 @@ export class FakeGame {
     if ((this.entered.get(method) ?? 0) === 0) throw new Error(`${method} was never called`);
   }
 
+  /** A live read lists what the stored row does: FUEL here unless a test says otherwise (meta#456). */
+  private liveMarket(waypoint: string): MarketData {
+    const exchange = this.stored === "failed" ? undefined : this.stored?.exchange;
+    return { symbol: waypoint, exchange, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
+  }
+
   private async record(method: string): Promise<void> {
     this.calls.push(method);
     this.entered.set(method, (this.entered.get(method) ?? 0) + 1);
@@ -141,11 +147,11 @@ export class FakeGame {
       ]),
       getMarket: (async (waypoint: string) => {
         await this.record("getMarket");
-        return { symbol: waypoint, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
+        return this.liveMarket(waypoint);
       }),
       getFreshMarket: async (waypoint: string) => {
         await this.record("getFreshMarket");
-        return { symbol: waypoint, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
+        return this.liveMarket(waypoint);
       },
       getStoredMarket: async () => {
         await this.record("getStoredMarket");

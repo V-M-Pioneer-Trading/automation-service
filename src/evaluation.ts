@@ -87,7 +87,7 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[]): Pr
     marketIntel.getAll(),
     ...systemsNeeded.map((system) => planner.loadSystem(system)),
   ]);
-  const contexts = new Map(systemsNeeded.map((system, i) => [system, contextOf(system, walks[i].waypoints, walks[i].refuelPoints, shared)]));
+  const contexts = new Map(systemsNeeded.map((system, i) => [system, contextOf(system, walks[i], shared)]));
   const now = clock.now();
 
   const out: ShipEvaluation[] = [];

@@ -11,33 +11,41 @@ export const isMarketplace = (w: WaypointSummary): boolean => w.traits.some((t) 
 export const sellsFuel = (market: MarketData | null): boolean =>
   [...(market?.exchange ?? []), ...(market?.exports ?? [])].some((good) => good.symbol === "FUEL");
 
-/** What the stored row says, for a decision that must not fail on it: no row or an unreadable one is a no. */
-export async function storedSellsFuel(
+/** The stored row, or null where there is none or it cannot be read. */
+async function storedMarket(
   clients: GameClients,
   waypointSymbol: string,
   onUnread?: (err: UpstreamCallError) => void
-): Promise<boolean> {
+): Promise<MarketData | null> {
   try {
-    return sellsFuel(await clients.getStoredMarket(waypointSymbol));
+    return (await clients.getStoredMarket(waypointSymbol)) ?? null;
   } catch (err) {
     if (err instanceof UpstreamCallError) {
       onUnread?.(err);
-      return false;
+      return null;
     }
     throw err;
   }
 }
 
+/** What the stored row says, for a decision that must not fail on it: no row or an unreadable one is a no. */
+export const storedSellsFuel = async (clients: GameClients, waypointSymbol: string): Promise<boolean> =>
+  sellsFuel(await storedMarket(clients, waypointSymbol));
+
 /**
- * The refuel points among a system's waypoints: one stored read per marketplace, no game call. `onUnread` hears of a
- * row that could not be read, for a caller that must not take that as "no FUEL" when it ends in no route.
+ * The refuel points among a system's waypoints: one stored read per marketplace, no game call. `unread` holds the
+ * marketplaces with no row or one that could not be read (meta#456). `onUnread` hears of a row that could not be
+ * read, for a caller that must not take that as "no FUEL" when it ends in no route.
  */
 export async function storedRefuelPoints(
   clients: GameClients,
   waypoints: WaypointSummary[],
   onUnread?: (err: UpstreamCallError) => void
-): Promise<Set<string>> {
+): Promise<{ refuelPoints: Set<string>; unread: Set<string> }> {
   const marketplaces = waypoints.filter(isMarketplace).map((w) => w.symbol);
-  const sells = await Promise.all(marketplaces.map((symbol) => storedSellsFuel(clients, symbol, onUnread)));
-  return new Set(marketplaces.filter((_, i) => sells[i]));
+  const rows = await Promise.all(marketplaces.map((symbol) => storedMarket(clients, symbol, onUnread)));
+  return {
+    refuelPoints: new Set(marketplaces.filter((_, i) => sellsFuel(rows[i]))),
+    unread: new Set(marketplaces.filter((_, i) => rows[i] === null)),
+  };
 }

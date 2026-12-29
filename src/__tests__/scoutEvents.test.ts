@@ -55,11 +55,11 @@ const ship = (
 const getSystemWaypoints: GameClients["getSystemWaypoints"] = () =>
   Promise.resolve([
     { symbol: "X1-BELT", type: "ASTEROID_FIELD", x: 0, y: 0, traits: [] },
-    { symbol: "X1-MARKET", type: "PLANET", x: 3, y: 4, traits: [] },
+    { symbol: "X1-MARKET", type: "PLANET", x: 3, y: 4, traits: [{ symbol: "MARKETPLACE" }] },
   ]);
 
 const tick = (t: ShipTask, s: ShipSnapshot, stubs: Partial<GameClients> = {}) => {
-  const ctx: TaskContext = { task: t, ship: s, clients: fakeGameClients({ getSystemWaypoints, ...stubs }), clock };
+  const ctx: TaskContext = { task: t, ship: s, clients: fakeGameClients({ getSystemWaypoints, getStoredMarket: () => Promise.resolve({ symbol: "X1-MARKET", exchange: [{ symbol: "FUEL" }] }), ...stubs }), clock };
   return advanceScoutTask(ctx);
 };
 

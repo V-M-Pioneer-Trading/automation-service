@@ -6,6 +6,8 @@ export interface RouteWaypoint {
   y: number;
   /** Can the ship refuel to full here before its next leg? Only where FUEL is sold (refuelPoints.ts, meta#394). */
   hasFuelStation: boolean;
+  /** A marketplace whose row nobody has read, or that could not be read: maybe an exit, never a refuel stop (meta#456). */
+  mayHaveFuel?: boolean;
 }
 
 export interface RouteResult {
@@ -23,8 +25,18 @@ export interface RouteHop {
   fuel: number;
 }
 
-export const toRouteWaypoints = (waypoints: WaypointSummary[], refuelPoints: ReadonlySet<string>): RouteWaypoint[] =>
-  waypoints.map((w) => ({ symbol: w.symbol, x: w.x, y: w.y, hasFuelStation: refuelPoints.has(w.symbol) }));
+export const toRouteWaypoints = (
+  waypoints: WaypointSummary[],
+  refuelPoints: ReadonlySet<string>,
+  unread: ReadonlySet<string> = new Set()
+): RouteWaypoint[] =>
+  waypoints.map((w) => ({
+    symbol: w.symbol,
+    x: w.x,
+    y: w.y,
+    hasFuelStation: refuelPoints.has(w.symbol),
+    mayHaveFuel: unread.has(w.symbol),
+  }));
 
 const legDistance = (a: RouteWaypoint, b: RouteWaypoint): number => Math.hypot(a.x - b.x, a.y - b.y);
 
@@ -139,7 +151,14 @@ type Leg = (from: string, to: string, fuel: number) => RouteResult | null;
  * The way to `to` that arrives with the most fuel: over the reachable refuel point nearest to it, or the direct flight
  * where that leaves more (meta#465). The shortest way where `to` sells FUEL itself, since it then does not matter.
  */
-function fullestRoute(waypoints: RouteWaypoint[], from: string, to: string, fuel: number, tank: number): RouteResult | null {
+function fullestRoute(
+  waypoints: RouteWaypoint[],
+  from: string,
+  to: string,
+  fuel: number,
+  tank: number,
+  maxLastHop: number = tank
+): RouteResult | null {
   let best = fuelAwareRoute(waypoints, from, to, fuel, tank);
   if (tank === 0 || waypoints.some((w) => w.symbol === to && w.hasFuelStation)) return best;
   const target = waypoints.find((w) => w.symbol === to);
@@ -147,7 +166,7 @@ function fullestRoute(waypoints: RouteWaypoint[], from: string, to: string, fuel
   // The stops with one flight to the target, nearest first: the first one the ship reaches leaves the most fuel there,
   // so no stop further out needs a search (meta#465, this runs inside the public evaluation read).
   const stops = waypoints
-    .filter((w) => w.hasFuelStation && w.symbol !== from && hopFuel(legDistance(w, target)) <= tank)
+    .filter((w) => w.hasFuelStation && w.symbol !== from && hopFuel(legDistance(w, target)) <= maxLastHop)
     .sort((a, b) => legDistance(a, target) - legDistance(b, target));
   for (const stop of stops) {
     const last = legDistance(stop, target);
@@ -201,17 +220,100 @@ function walk(from: string, targets: string[], fuel: number, onTheWay: Leg, last
  * arrive with the most fuel (meta#465). Null: no such route.
  */
 export function planTrip(waypoints: RouteWaypoint[], from: string, targets: string[], fuel: number, tank: number): TripPlan | null {
-  const sellsFuelAt = new Set(waypoints.filter((w) => w.hasFuelStation).map((w) => w.symbol));
   const shortest = remembered((a, b, aboard) => fuelAwareRoute(waypoints, a, b, aboard, tank));
   const route =
     walk(from, targets, fuel, shortest, shortest) ??
     walk(from, targets, fuel, remembered((a, b, aboard) => fullestRoute(waypoints, a, b, aboard, tank)), shortest);
   if (route === null) return null;
   const { hops, distance } = route;
-  let fuelNeeded = 0;
+  return { distance, nextHop: hops.at(0)?.symbol ?? null, fuelNeeded: fuelToRefuel(waypoints, hops) };
+}
+
+/** The fuel `hops` burn up to and into the first refuel point, or to their end. */
+function fuelToRefuel(waypoints: RouteWaypoint[], hops: RouteHop[]): number {
+  const sellsFuelAt = new Set(waypoints.filter((w) => w.hasFuelStation).map((w) => w.symbol));
+  let fuel = 0;
   for (const hop of hops) {
-    fuelNeeded += hop.fuel;
+    fuel += hop.fuel;
     if (sellsFuelAt.has(hop.symbol)) break;
   }
-  return { distance, nextHop: hops.at(0)?.symbol ?? null, fuelNeeded };
+  return fuel;
+}
+
+/*
+ * meta#456, "can leave": after its last target a ship can still fly to an exit, a waypoint that sells FUEL (the target
+ * itself counts), on the fuel it then has. One flight is enough to look at: a stop in between would be an exit itself.
+ */
+
+/** The exits to try after `target`: the nearest known one, then the nearest unread marketplace. Fuel 0: `target` itself. */
+function exitsFrom(waypoints: RouteWaypoint[], target: RouteWaypoint): (RouteHop & { distance: number })[] {
+  const nearest = (candidates: RouteWaypoint[]) =>
+    candidates
+      .map((w) => {
+        const distance = legDistance(target, w);
+        return { symbol: w.symbol, distance, fuel: w.symbol === target.symbol ? 0 : hopFuel(distance) };
+      })
+      .sort((a, b) => a.distance - b.distance)
+      .slice(0, 1);
+  return [...nearest(waypoints.filter((w) => w.hasFuelStation)), ...nearest(waypoints.filter((w) => w.mayHaveFuel))];
+}
+
+/** Why a target is not offered: no route there, or none that leaves an exit in range afterwards. */
+export type NoRoute = "unreachable" | "no-way-out";
+
+/**
+ * The route to one target that the ship can leave again: the shortest where that arrives with enough, else over a better
+ * last stop. A direct search, not `planTrip` with the exit appended: every idle ship asks this for every target on
+ * every tick. The route does not include the exit flight; `fuelNeeded` does. A ship without a tank needs no exit.
+ */
+export function routeOut(
+  waypoints: RouteWaypoint[],
+  from: string,
+  to: string,
+  fuel: number,
+  tank: number
+): { route: RouteResult; fuelNeeded: number } | NoRoute {
+  const route = fuelAwareRoute(waypoints, from, to, fuel, tank);
+  const target = waypoints.find((w) => w.symbol === to);
+  if (route === null || target === undefined) return "unreachable";
+  if (tank === 0) return { route, fuelNeeded: 0 };
+  // The known exit first, over a better last stop if need be: an unread market may sell no FUEL.
+  for (const exit of exitsFrom(waypoints, target)) {
+    const leaves =
+      route.fuelLeft >= exit.fuel ? route : fullestRoute(waypoints, from, to, fuel, tank, tank - exit.fuel);
+    if (leaves !== null && leaves.fuelLeft >= exit.fuel) {
+      const hops = exit.fuel === 0 ? leaves.hops : [...leaves.hops, exit];
+      return { route: leaves, fuelNeeded: fuelToRefuel(waypoints, hops) };
+    }
+  }
+  return "no-way-out";
+}
+
+/**
+ * `planTrip` through `targets` that the ship can leave from the last one; `distance` leaves the exit flight out and
+ * `fuelNeeded` counts it. Null: no such trip. One target is `routeOut`, so the planner and travel judge it alike.
+ */
+export function planTripOut(waypoints: RouteWaypoint[], from: string, targets: string[], fuel: number, tank: number): TripPlan | null {
+  const last = waypoints.find((w) => w.symbol === targets.at(-1));
+  if (last === undefined) return null;
+  if (targets.length === 1) {
+    const out = routeOut(waypoints, from, last.symbol, fuel, tank);
+    if (typeof out === "string") return null;
+    return { distance: out.route.distance, nextHop: out.route.hops.at(0)?.symbol ?? null, fuelNeeded: out.fuelNeeded };
+  }
+  if (tank === 0) return planTrip(waypoints, from, targets, fuel, tank);
+  for (const exit of exitsFrom(waypoints, last)) {
+    if (exit.fuel === 0) return planTrip(waypoints, from, targets, fuel, tank);
+    const trip = planTrip(waypoints, from, [...targets, exit.symbol], fuel, tank);
+    // The exit is one flight from the last target, so that flight's length is all it added.
+    if (trip !== null) return { ...trip, distance: trip.distance - exit.distance };
+  }
+  return null;
+}
+
+/** Is any exit one flight from where the ship is, on the fuel aboard? False: it stands where it cannot get away. */
+export function exitInReach(waypoints: RouteWaypoint[], at: string, fuel: number): boolean {
+  const here = waypoints.find((w) => w.symbol === at);
+  if (here === undefined) return false;
+  return waypoints.some((w) => (w.hasFuelStation || w.mayHaveFuel) && (w.symbol === at || hopFuel(legDistance(here, w)) <= fuel));
 }
