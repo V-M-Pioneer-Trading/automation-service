@@ -38,7 +38,7 @@ const world = (rig: Rig, places: Place[], fuel = 100) => {
   const unread = new Set<string>();
   /**
    * Set `missNext` to have the stored copy miss the next navigate answer. A later action repairs only what
-   * agent-service applies from its answer: dock and orbit the `nav`, a refuel the fuel, a purchase or deliver the cargo.
+   * agent-service applies from its answer: navigate the `nav` and fuel, dock and orbit the `nav`, a refuel the fuel, a purchase or deliver the cargo.
    */
   const copy: { missNext: boolean; stale: typeof game.ship | null } = { missNext: false, stale: null };
   const at = (symbol: string): Place => {
@@ -107,7 +107,8 @@ const world = (rig: Rig, places: Place[], fuel = 100) => {
         game.ship.nav.status !== "IN_ORBIT" ? "not in orbit" : cost > game.ship.fuel.current ? "fuel" : closed.has(to) ? "closed" : null;
       const before = structuredClone(game.ship);
       act(`navigate->${to} from`, why);
-      if (copy.missNext) {
+      const missed = copy.missNext;
+      if (missed) {
         copy.missNext = false;
         copy.stale = before;
       }
@@ -116,6 +117,11 @@ const world = (rig: Rig, places: Place[], fuel = 100) => {
       const arrival = new Date(rig.clock.now().getTime() + FLIGHT_MS).toISOString();
       const route = { departureTime, arrival, origin: { symbol: from.symbol, x: from.x, y: 0 }, destination: { symbol: to, x: at(to).x, y: 0 } };
       game.ship.nav = { ...game.ship.nav, waypointSymbol: to, status: "IN_TRANSIT", route };
+      // A navigate answer the copy does get writes both.
+      if (!missed) {
+        repair("nav");
+        repair("fuel");
+      }
       return Promise.resolve({ data: { nav: { status: "IN_TRANSIT", route }, fuel: { consumed: { amount: cost } } } });
     },
     orbit: () => {
@@ -470,6 +476,31 @@ describe("planned refuel stops are flown (meta#457)", () => {
       game.copy.missNext = true;
       await fly(async () => (await rig.events("contract_fulfilled")).length > 0);
       expect(game.refused).toEqual([]);
+    });
+
+    it("goes on to the target when the game refuses the refuel at the stop", async () => {
+      const game = await start(MARKET);
+      await fly(() => game.moves.includes(`orbit ${MARKET}`));
+      game.copy.missNext = true;
+      await fly(() => rig.game.ship.nav.waypointSymbol === STOP && rig.game.ship.nav.status === "DOCKED");
+      rig.game.clients.refuel = () => {
+        rig.game.ship.fuel = { current: 100, capacity: 100 };
+        game.copy.stale = null;
+        return Promise.reject(new UpstreamCallError("tank is full", "rejected"));
+      };
+      await rig.tick();
+      expect((await rig.one()).phase).toBe("CONTRACT_TRAVEL_TO_DESTINATION");
+      expect(await rig.events("mining_tick_error")).toHaveLength(0);
+    });
+
+    it("refuels no ship without a tank that finds itself at the wrong waypoint", async () => {
+      const game = world(rig, [HOME_PLACE, { symbol: FAR, x: 10, market: true }]);
+      rig.game.ship.fuel = { current: 0, capacity: 0 };
+      await rig.arm();
+      await rig.seed({ taskKind: "scout", phase: "SCOUT_REFRESH", asteroidWaypoint: FAR });
+      await rig.tick(2);
+      expect(game.moves).toEqual([`dock ${HOME}`]);
+      expect((await rig.one()).phase).toBe("SCOUT_TRAVEL");
     });
 
     it("sends a scout on to its market instead of reading it from the stop", async () => {

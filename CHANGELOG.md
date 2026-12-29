@@ -19,10 +19,10 @@ Anomaly detection lives inside this service, so a dead service or host paged nob
 
 The planner counted a target behind a refuel stop as reachable, but the ship was sent straight there and the game refused.
 
-- Travel flies the stops: navigate, dock, refuel, orbit, navigate on. A ship at a refuel point fills up first when the trip needs more than it has. Planner and travel judge fuel with one function (`planTrip`). No migration, route, knob or schema change.
-- A hop costs what the game charges (rounded distance, at least 1), so 100.4 now fits 100 fuel. A ship not in CRUISE flies straight, as before.
-- `*_navigate` names the hop in `destination`, plus `finalDestination` on a stop. New events `contract_not_at_target` and `mining_not_at_target`.
-- A target abandoned on refusals is not given to that ship again for one hour (in memory).
+- Travel flies the stops: navigate, dock, refuel, orbit, navigate on. A ship at a refuel point fills up first when the trip needs more than it has. Contract scoring and travel judge fuel with one function (`planTrip`). No migration, route, knob or schema change.
+- A hop costs what the game charges (rounded distance, at least 1), so 100.4 now fits 100 fuel. A ship not in CRUISE flies straight, as before, and buys only what a direct flight can deliver.
+- `*_navigate` names the hop in `destination`, plus `finalDestination` on a stop. New events `contract_not_at_target`, `mining_not_at_target` and `scout_not_at_target`: a step with something left to do away from its waypoint flies back, topping up first where FUEL is sold (also repairs a stored copy that missed a hop).
+- A target abandoned on refusals (or our own errors) is not given to that ship again for one hour (in memory).
 - Not covered: a stop can bring a ship to a place it cannot leave (meta#456).
 
 ## The sell market is picked by what the cycle then earns per hour (meta#393)

@@ -631,7 +631,8 @@ wraps an `IntervalLoop`. Semantics you can rely on:
   `Planner.contractScoreOf(record, ship, context)` flies ship -> procurement
   market -> delivery point over the in-memory `context.routeWaypoints` with
   `planTrip` (the fuel aboard, a full tank from each refuel point on; travel
-  flies by the same function, meta#457), then profit =
+  flies by the same function, meta#457; mining and scout targets are judged by
+  `fuelAwareRoute`, which `planTrip` is built on), then profit =
   frozen profit - (ship distance - frozen distance) x `fuelCreditsPerUnitDistance`,
   and the cycle time is **re-derived** from the ship's distance under the current
   model, because mining is always scored on the current model and comparing the
@@ -949,10 +950,13 @@ any `detail.actor` in the body.
   aboard (`plannedTrip`): nothing is stored, so a restart or a re-arm goes on to the same target. One action per tick:
   dock and refuel when the trip needs more than is aboard, else orbit, else navigate to the hop. The market leg of a
   contract passes the delivery point as the onward target. The stored reads are the system's waypoints, and the
-  marketplaces' rows only when the fuel aboard alone does not do. No plan for tank 0 or a flight mode other than
-  CRUISE. A flight's wait that ends away from the phase's target keeps the phase (`resolveWaitIfElapsed`), but only
+  marketplaces' rows only when the fuel aboard alone does not do. No stops for tank 0 or a flight mode other than
+  CRUISE (`fliesStops`): such a ship flies straight, and the guard before a purchase then takes a direct flight only. A flight's wait that ends away from the phase's target keeps the phase (`resolveWaitIfElapsed`), but only
   when the copy knows the flight; if it missed the navigate answer the phase advances, and the step finds after its
-  dock that it is elsewhere and goes back to travel (`backToTravel`: purchase, deliver, sell). A target abandoned on
+  dock that it is elsewhere and goes back to travel (`backToTravel`: purchase, deliver, sell, scout read; only while
+  the step has something to do there). The copy's fuel then still reads as before the hop, so where FUEL is sold that
+  same tick refuels, however full the tank looks (never tank 0): the refuel answer writes the fuel. A refused refuel
+  still goes back. For the scout this is the one place an action, not the interpreter, sets a phase. A target abandoned on
   `rejected` or `internal` failures is held from that ship for an hour (`Planner.holdRefused`, in memory).
 - **A task may start from any nav state** (meta#191: the operator docks or flies a ship, then hands it back; neither
   the planner nor `stepShip` looks at `nav.status`). Three rules keep that safe: a `SURVEY` or `EXTRACT` step whose
@@ -1037,7 +1041,8 @@ any `detail.actor` in the body.
   params. `createTestApp` keeps its positional signature for the tests.
 - Schedulers take a deps object (`FleetSchedulerDeps`, `AnomalySchedulerDeps`).
 - New background work goes on an `IntervalLoop`. New task kinds add a phase
-  union to `shipTaskRepo.ts` (and its list in `routine.ts`'s `PHASES`), a `PHASE_AFTER_WAIT` entry per waiting phase, an
+  union to `shipTaskRepo.ts` (and its list in `routine.ts`'s `PHASES`), a `PHASE_AFTER_WAIT` entry per waiting phase, a
+  `travelTarget` case (`taskFsm.ts`) per travel phase, an
   `advance*Task`, a `start*Task` and a `*CargoAtStake` beside it, a `case` in
   each of `FleetScheduler.advance`, `cargoAtStake` and `assignTarget`, and a
   `resetDatabase` consideration if they need a knob to compete. All three

@@ -201,6 +201,12 @@ function flightRecord(
 }
 
 /**
+ * Does this ship fly refuel stops? Not without a tank, and only in CRUISE, where one fuel is one distance. Travel and
+ * the guard before a purchase both judge by it.
+ */
+const fliesStops = ({ fuel, nav }: ShipSnapshot): boolean => fuel.capacity !== 0 && (nav.flightMode ?? "CRUISE") === "CRUISE";
+
+/**
  * The trip from where the ship is through `targets`, with the refuel stops it takes (meta#457). Stored reads only: the
  * system's waypoints, and the marketplaces' rows when the fuel aboard alone does not do. No route throws, before any
  * game call; where a row could not be read it throws that read's error, so an outage is not blamed on the target.
@@ -212,24 +218,11 @@ export async function plannedTrip({ ship, clients }: TaskContext, targets: strin
   const direct = plan(new Set());
   if (direct !== null) return direct;
   const unread: UpstreamCallError[] = [];
-  const viaStops = plan(await storedRefuelPoints(clients, waypoints, (err) => unread.push(err)));
-  if (viaStops !== null) return viaStops;
+  if (fliesStops(ship)) {
+    const viaStops = plan(await storedRefuelPoints(clients, waypoints, (err) => unread.push(err)));
+    if (viaStops !== null) return viaStops;
+  }
   throw unread.at(0) ?? new Error(`no route to ${targets.join(" then ")} with ${String(ship.fuel.current)} fuel aboard`);
-}
-
-/**
- * Back to `travelPhase` when the ship is not at the waypoint its step is for, or null when it is. A copy that missed a
- * hop's navigate answer ends that flight's wait in the next phase with the ship at the stop (meta#457); the dock the
- * step starts with repairs the copy.
- */
-export function backToTravel(ctx: TaskContext, target: string | null, travelPhase: TaskPhase, prefix: EventPrefix): TickResult | null {
-  const { task, ship } = ctx;
-  if (target === null || ship.nav.waypointSymbol === target) return null;
-  return {
-    task: withPhase(task, travelPhase),
-    event: `${prefix}_not_at_target`,
-    detail: { shipSymbol: task.shipSymbol, waypoint: ship.nav.waypointSymbol, target },
-  };
 }
 
 /**
@@ -268,7 +261,7 @@ export async function travelTo(
     };
   }
   let hop = destination;
-  if (ship.fuel.capacity !== 0 && (ship.nav.flightMode ?? "CRUISE") === "CRUISE") {
+  if (fliesStops(ship)) {
     const trip = await plannedTrip(ctx, onward === undefined ? [destination] : [destination, onward]);
     if (trip.fuelNeeded > ship.fuel.current) return (await dockIfNeeded(ctx, prefix)) ?? refuelShip(ctx, prefix);
     hop = trip.nextHop ?? destination;
@@ -374,4 +367,34 @@ export async function refuelShip(ctx: TaskContext, prefix: EventPrefix): Promise
     detail: { shipSymbol: task.shipSymbol, ...(measurable ? { fuelUnits: units, fuelCredits } : {}) },
     ...(measurable ? { observations: { refuel: { distance: units, fuelCredits } } } : {}),
   };
+}
+
+/**
+ * Back to `travelPhase` when the ship is not at the waypoint its step is for, or null when it is. For a step that
+ * still has something to do there, after its dock. A copy that missed a hop's navigate answer ends that flight's wait
+ * in the next phase with the ship at the stop (meta#457); the dock repairs its `nav`, not its fuel, which still reads
+ * as before the hop. So where FUEL is sold this tick refuels too, however full the tank looks: the refuel's answer is
+ * what writes the fuel into the copy. A game that refuses it (the tank was full) does not keep the ship here.
+ */
+export async function backToTravel(
+  ctx: TaskContext,
+  target: string | null,
+  travelPhase: TaskPhase,
+  prefix: EventPrefix
+): Promise<TickResult | null> {
+  const { task, ship, clients } = ctx;
+  if (target === null || ship.nav.waypointSymbol === target) return null;
+  const back: TickResult = {
+    task: withPhase(task, travelPhase),
+    event: `${prefix}_not_at_target`,
+    detail: { shipSymbol: task.shipSymbol, waypoint: ship.nav.waypointSymbol, target },
+  };
+  if (ship.fuel.capacity === 0 || !sellsFuel(await clients.getStoredMarket(ship.nav.waypointSymbol))) return back;
+  try {
+    const { detail, observations } = await refuelShip(ctx, prefix);
+    return { ...back, detail: { ...back.detail, ...detail }, observations };
+  } catch (err) {
+    if (err instanceof UpstreamCallError && err.kind === "rejected") return back;
+    throw err;
+  }
 }

@@ -5,7 +5,7 @@ import type { MarketIntel, MarketIntelRepo } from "./marketIntelRepo";
 import type { ObservationRepo, ScoringModel } from "./observations";
 import { priorsFromKnobs } from "./observations";
 import type { RouteWaypoint } from "./routeCost";
-import { fuelAwareRoute, planTrip, toRouteWaypoints } from "./routeCost";
+import { fuelAwareRoute, hopFuel, planTrip, toRouteWaypoints } from "./routeCost";
 import { breachesReserveFloor, contractBreachesReserveFloor, cycleHours, floorCredits, contractScore, isViableCandidate, miningScore, scoutScore } from "./scoring";
 import type { MiningDecisionRecord, PlannerCandidate } from "./plannerDecision";
 import { decisionDetail } from "./plannerDecision";
@@ -186,7 +186,8 @@ function bestFuelAt(market: string, tank: number, ship: ShipSnapshot, context: D
   if (to === undefined) return 0;
   if (to.hasFuelStation) return tank;
   const starts = context.routeWaypoints.filter((w) => w.hasFuelStation || w.symbol === ship.nav.waypointSymbol);
-  return tank - Math.min(...starts.map((w) => Math.hypot(w.x - to.x, w.y - to.y)));
+  // Charged as the route charges it; a ship already there flies nothing.
+  return tank - Math.min(...starts.map((w) => (w.symbol === market ? 0 : hopFuel(Math.hypot(w.x - to.x, w.y - to.y)))));
 }
 
 /** How long a market that answered a docked ship without prices is no scout target (meta#460). Fixed, not a knob. */

@@ -29,7 +29,7 @@ export const toRouteWaypoints = (waypoints: WaypointSummary[], refuelPoints: Rea
 const legDistance = (a: RouteWaypoint, b: RouteWaypoint): number => Math.hypot(a.x - b.x, a.y - b.y);
 
 /** The fuel the game charges for one hop: the rounded distance, at least 1. */
-const hopFuel = (distance: number): number => Math.max(1, Math.round(distance));
+export const hopFuel = (distance: number): number => Math.max(1, Math.round(distance));
 
 /**
  * Shortest reachable path between two waypoints, respecting fuel.
