@@ -185,3 +185,78 @@ export function isViableCandidate(candidate: {
 }): boolean {
   return candidate.reachable && !candidate.breachesReserveFloor && candidate.score > 0;
 }
+
+/** What ranking the sell markets needs from the calibrated model and the flight records (meta#393). */
+export interface SellModel {
+  speedUnitsPerHour: number;
+  /** Credits per ship fuel unit. */
+  fuelCreditsPerUnitDistance: number;
+  overheadHours: number;
+  /** Ship fuel burnt per unit of distance in the ship's flight mode. */
+  fuelPerDistance: number;
+  fuelRateSource: "ship" | "mode" | "assumed";
+}
+
+export interface SellBuyer {
+  waypoint: string;
+  x: number;
+  y: number;
+  unitPrice: number;
+}
+
+export interface SellChoice {
+  waypoint: string;
+  unitPrice: number;
+  distance: number;
+  fuelUnits: number;
+  fuelCost: number;
+  hours: number;
+  creditsPerHour: number;
+}
+
+/**
+ * The buyer after whose leg the cycle has earned most per hour: what it already sold plus this sale less the leg's
+ * fuel, over the hours since it started plus the leg. One direct flight only, on the fuel aboard; a ship without a tank
+ * reaches all. When nothing is above 0 the largest amount wins: a loss spread over more hours would favour the farthest.
+ */
+export function rankSellMarkets(params: {
+  from: { waypoint: string; x: number; y: number };
+  buyers: SellBuyer[];
+  units: number;
+  fuel: { current: number; capacity: number };
+  cycleRevenue: number;
+  /** Hours since the cycle started. */
+  elapsedHours: number;
+  model: SellModel;
+}): { best: SellChoice | null; outOfRange: number } {
+  const { from, buyers, units, fuel, cycleRevenue, elapsedHours, model } = params;
+  const candidates = buyers.flatMap((buyer) => {
+    const distance = Math.hypot(buyer.x - from.x, buyer.y - from.y);
+    const fuelUnits =
+      buyer.waypoint === from.waypoint || fuel.capacity === 0
+        ? 0
+        : Math.ceil(model.fuelPerDistance * Math.max(1, Math.round(distance)));
+    if (fuel.capacity !== 0 && fuelUnits > fuel.current) return [];
+    const fuelCost = fuelUnits * model.fuelCreditsPerUnitDistance;
+    const net = buyer.unitPrice * units - fuelCost;
+    const leg = cycleHours({ distance, speedUnitsPerHour: model.speedUnitsPerHour, overheadHours: model.overheadHours });
+    const hours = Math.max(1 / 3600, Math.max(0, elapsedHours) + leg);
+    const amount = cycleRevenue + net;
+    const choice: SellChoice = {
+      waypoint: buyer.waypoint,
+      unitPrice: buyer.unitPrice,
+      distance,
+      fuelUnits,
+      fuelCost,
+      hours,
+      creditsPerHour: creditsPerHour(amount, hours),
+    };
+    return [{ choice, amount, net }];
+  });
+  const profitable = candidates.some((c) => c.amount > 0);
+  const rank = (c: (typeof candidates)[number]): number => (profitable ? c.choice.creditsPerHour : c.amount);
+  const sorted = [...candidates].sort(
+    (a, b) => rank(b) - rank(a) || b.net - a.net || a.choice.waypoint.localeCompare(b.choice.waypoint)
+  );
+  return { best: sorted.at(0)?.choice ?? null, outOfRange: buyers.length - candidates.length };
+}

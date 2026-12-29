@@ -65,6 +65,11 @@ export interface TickResult {
    * of saving the task.
    */
   handWork?: HandWork;
+  /**
+   * The ship cannot go on and nothing was done (meta#393). The scheduler does not save the task, so `ship_idle` still
+   * sees it standing, and logs the event once per spell.
+   */
+  stalled?: boolean;
 }
 
 /** Everything an FSM needs to advance one ship by one action. */

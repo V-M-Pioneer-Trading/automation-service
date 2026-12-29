@@ -19,10 +19,11 @@ import type { KnobRepo } from "./knobs";
 import { dropGoneShipTask, dropManualTask, type GoneContract } from "./manualTaskDrop";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import { advanceMiningTask, miningCargoAtStake, startMiningTask } from "./miningTask";
-import type { ObservationRepo } from "./observations";
+import { priorsFromKnobs, type ObservationRepo } from "./observations";
 import type { Planner, PlannerWalk, TargetAssignment } from "./planner";
 import { taskKindOf } from "./planner";
 import { advanceScoutTask, scoutCargoAtStake, startScoutTask } from "./scoutTask";
+import type { SellModel } from "./scoring";
 import { cannotDo } from "./shipCapability";
 import type { ShipTask, TaskKind } from "./shipTaskRepo";
 import { hasPendingWait, idleTask, isIdle, mayTakeContract, ShipTaskRepo } from "./shipTaskRepo";
@@ -221,6 +222,8 @@ export class FleetScheduler {
   // not two events every tick; an assignment or a changed pin ends the spell. In memory on purpose, like the denied
   // streaks: a restart reports once more.
   private readonly reportedNoTarget = new Map<string, string>();
+  // Ships whose step is stalled (meta#393: no sell market), reported once per spell. In memory, like the above.
+  private readonly reportedStalled = new Set<string>();
   // Ships already reported as sitting in an uncharted system, ship -> that system (meta#198): one event per spell.
   private readonly reportedUncharted = new Map<string, string>();
   /**
@@ -630,6 +633,14 @@ export class FleetScheduler {
       return;
     }
 
+    // Nothing was done and nothing is saved: the row stays as old as it is, and no failure count is reset (meta#393).
+    if (result.stalled === true) {
+      if (!this.reportedStalled.has(shipSymbol)) await events.append(result.event, result.detail);
+      this.reportedStalled.add(shipSymbol);
+      return;
+    }
+    this.reportedStalled.delete(shipSymbol);
+
     if (result.event === "contract_fulfilled" && task.contractId !== null) {
       await this.deps.contracts.setStatus(task.contractId, "fulfilled");
     }
@@ -672,7 +683,7 @@ export class FleetScheduler {
     const ctx = { task, ship, clients, clock};
     switch (task.taskKind) {
       case "mining":
-        return advanceMiningTask(ctx);
+        return advanceMiningTask({ ...ctx, sellModel: (s) => this.sellModel(s) });
       case "scout":
         return advanceScoutTask(ctx);
       case "contract": {
@@ -681,6 +692,23 @@ export class FleetScheduler {
         return advanceContractTask({ ...ctx, contract });
       }
     }
+  }
+
+  /** The sell ranking's figures (meta#393): calibrated speed and fuel price, the dock time knob, the ship's fuel rate. */
+  private async sellModel(ship: ShipSnapshot): Promise<SellModel> {
+    const { knobs, observations } = this.deps;
+    const priors = priorsFromKnobs(await knobs.getValues());
+    const [model, fuel] = await Promise.all([
+      observations.calibrate(priors),
+      observations.fuelPerDistance(ship.symbol, ship.nav.flightMode),
+    ]);
+    return {
+      speedUnitsPerHour: model.speedUnitsPerHour,
+      fuelCreditsPerUnitDistance: model.fuelCreditsPerUnitDistance,
+      overheadHours: priors.transactOverheadHoursPrior,
+      fuelPerDistance: fuel.rate,
+      fuelRateSource: fuel.source,
+    };
   }
 
   /**

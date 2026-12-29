@@ -93,7 +93,8 @@ export const KNOB_DEFINITIONS = [
       "Assumed non-travel time for a task that only docks and transacts (a scout's market read, a contract's " +
       "purchase, delivery or fulfil) until such a task has finished. Replaced by measured task time minus " +
       "flight time, waiting for work not counted. A shorter figure raises scout and short contract scores " +
-      "against mining, a longer one lowers them.",
+      "against mining, a longer one lowers them. The sell leg ranks its markets with this figure too, always the " +
+      "knob, never the measured time.",
   },
   {
     name: "fuel.creditsPerUnitDistancePrior",

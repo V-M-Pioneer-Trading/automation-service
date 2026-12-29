@@ -137,6 +137,7 @@ export class FakeGame {
       getSystemWaypoints: counted("getSystemWaypoints", () => [
         { symbol: MARKET, type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
         { symbol: DEST, type: "PLANET", x: 20, y: 0, traits: [] },
+        { symbol: BELT, type: "PLANET", x: 10, y: 0, traits: [] }, // a position for the sell ranking (meta#393), not a field the planner may mine
       ]),
       getMarket: (async (waypoint: string) => {
         await this.record("getMarket");

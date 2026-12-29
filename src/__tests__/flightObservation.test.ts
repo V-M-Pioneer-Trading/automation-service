@@ -260,3 +260,65 @@ describe("flight observations (meta#392)", () => {
     });
   });
 });
+
+describe("fuel per distance (meta#393)", () => {
+  let pool: Pool;
+  const repo = () => new ObservationRepo(pool, new FakeClock(NOW));
+
+  beforeAll(async () => {
+    pool = createPool(databaseUrl());
+    await migrate(pool);
+  });
+  afterAll(async () => {
+    await pool.end();
+  });
+  beforeEach(async () => {
+    await resetDatabase(pool);
+  });
+
+  const flew = (shipSymbol: string, flightMode: string, distance: number | null, fuelConsumed: number | null) =>
+    repo().recordFlight({
+      shipSymbol,
+      frameSymbol: null,
+      engineSymbol: null,
+      flightMode,
+      originWaypoint: "X1-A",
+      destinationWaypoint: "X1-B",
+      distance,
+      fuelConsumed,
+      hours: 1,
+    });
+
+  it("is this ship's own, over its flights in this flight mode", async () => {
+    await flew(SHIP, "CRUISE", 10, 10);
+    await flew(SHIP, "CRUISE", 30, 70);
+    await flew(SHIP, "BURN", 10, 20);
+    await flew("OTHER-1", "CRUISE", 10, 90);
+    expect(await repo().fuelPerDistance(SHIP, "CRUISE")).toEqual({ rate: 2, source: "ship" });
+  });
+
+  it("is every ship's in that mode when this one has no flight in it", async () => {
+    await flew(SHIP, "BURN", 10, 20);
+    await flew("OTHER-1", "CRUISE", 10, 30);
+    expect(await repo().fuelPerDistance(SHIP, "CRUISE")).toEqual({ rate: 3, source: "mode" });
+  });
+
+  it("leaves out rows that burnt nothing or have no distance", async () => {
+    await flew("PROBE-1", "CRUISE", 500, 0);
+    await flew(SHIP, "CRUISE", null, 40);
+    await flew(SHIP, "CRUISE", 40, null);
+    await flew("OTHER-1", "CRUISE", 10, 20);
+    expect(await repo().fuelPerDistance(SHIP, "CRUISE")).toEqual({ rate: 2, source: "mode" });
+  });
+
+  it("counts a hop by its rounded distance, at least 1, so a short one teaches no rate below 1", async () => {
+    await flew(SHIP, "CRUISE", 1.41, 1);
+    await flew(SHIP, "CRUISE", 0, 1);
+    expect(await repo().fuelPerDistance(SHIP, "CRUISE")).toEqual({ rate: 1, source: "ship" });
+  });
+
+  it.each(["CRUISE", undefined])("is 1, assumed, with nothing to go on (mode %s)", async (mode) => {
+    await flew(SHIP, "BURN", 10, 20);
+    expect(await repo().fuelPerDistance(SHIP, mode)).toEqual({ rate: 1, source: "assumed" });
+  });
+});

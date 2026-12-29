@@ -156,6 +156,15 @@ for callers who look there first.
   (`null` = nothing to do this tick: a wait still pending, or a ship still flying to another waypoint, meta#191). Anything worth remembering rides on
   `result.observations`; the scheduler persists it. Never query Postgres from
   an FSM.
+- **The sell leg's model is a seam** (meta#393): `advanceMiningTask` also takes
+  `sellModel(ship)`, which the scheduler builds from `calibrate`, the dock time
+  knob and `fuelPerDistance`. It is called only when a market buys the good, so
+  no other tick reads the database for it. The ranking itself is pure
+  (`rankSellMarkets`, `scoring.ts`).
+- **A `stalled` result is not saved** (meta#393: no sell market in range). The
+  row keeps its age so `ship_idle` fires, the failure counts stay, and the event
+  is logged once per spell, from memory like `reportedNoTarget`; the ship's next
+  other result ends the spell.
 - **Persist order: task → observations → event.** Readers of an event can
   trust the state it describes is already visible. Observation writes are
   best-effort (caught, logged as `observation_write_error`); the task save is
@@ -553,9 +562,10 @@ wraps an `IntervalLoop`. Semantics you can rely on:
 - `flight_observation` (meta#392) is one row per navigate of the autopilot, built
   in `travelTo` from the answer and the ship copy (no extra call). NULL means not
   said; distance 0 is kept (unlike `measureFlight`); a tank of capacity 0 burns 0.
-  `calibrate` does not read it. meta#393 will: fuel per distance is sum over sum
-  of rows with `distance > 0` and `fuel_consumed` not NULL, by ship and flight
-  mode, and its lookback joins the reader list in `retention.test.ts`.
+  `calibrate` does not read it. Its reader is `ObservationRepo.fuelPerDistance`
+  (meta#393): fuel over rounded distance (at least 1 per hop) of the rows that
+  burnt fuel, in one flight mode, this ship's else every ship's else 1. It reads
+  every retained row, so it has no window in `retention.test.ts`.
 - `travel_observation` rows are dual-purpose: `(distance, hours)` from a
   flight (`measureFlight` needs `route.departureTime` and both endpoints'
   `x`/`y`, else the flight is silently unmeasured), or `(distance, fuel_credits)`

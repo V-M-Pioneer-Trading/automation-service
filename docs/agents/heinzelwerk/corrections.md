@@ -53,3 +53,9 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-29 CLAUDE.md:624: was four tables → now five; why: meta#132
 - 2026-12-29 CLAUDE.md:625: was four deletes → now five; why: meta#132
 - 2026-12-29 CLAUDE.md:627: was four tables → now five; why: meta#132
+- 2026-12-29 README.md:140: was nothing reads flight_observation → now the sell leg reads it, see src/observations.ts `fuelPerDistance`; why: meta#393
+- 2026-12-29 README.md:353: was best price in the system → now the net-per-hour ranking, see src/scoring.ts `rankSellMarkets`; why: meta#393
+- 2026-12-29 README.md:1062: was "no route-cost awareness" → now the one-hop limits, see src/scoring.ts; why: meta#393
+- 2026-12-29 CLAUDE.md:159: was (no entry) → now the sell model seam and the stalled result, see src/scheduler.ts; why: meta#393
+- 2026-12-29 CLAUDE.md:565: was "meta#393 will" read flights, `distance > 0` → now what `fuelPerDistance` does, see src/observations.ts; why: meta#393
+- 2026-12-29 CHANGELOG.md:11: was (no entry) → now the meta#393 entry; why: CLAUDE.md Conventions ask for an entry
