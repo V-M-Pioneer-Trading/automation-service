@@ -59,6 +59,12 @@ describe("a scout that is not where the step leaves it", () => {
   it("is sent to its market after landing elsewhere, orbiting first", async () => {
     const calls: string[] = [];
     const clients = fakeGameClients({
+      // meta#457: travel reads the stored waypoints before it flies.
+      getSystemWaypoints: () =>
+        Promise.resolve([
+          { symbol: "X1-BELT", type: "PLANET", x: 0, y: 0, traits: [] },
+          { symbol: "X1-MARKET", type: "PLANET", x: 3, y: 4, traits: [] },
+        ]),
       orbit: jest.fn(() => {
         calls.push("orbit");
         return Promise.resolve({});

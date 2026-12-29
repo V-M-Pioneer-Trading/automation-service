@@ -36,11 +36,11 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `evaluation.ts` | `evaluateShips`: the Evaluate read (meta#192), a store-only read for the named ships. Reads `getShips` (agent-service copy), `getAgent`, `getKnownSystems` once each and `getSystemWaypoints` once per charted system, then scores with the planner. Writes nothing | planner, clients, repos, shipCapability |
 | `contractDecisions.ts` | The operator's side of contracts (meta#193): `listContractDecisions` (the Contracts read: Postgres joined with agent-service's stored copy, no game call) and `acceptByHand` (the press: one transaction around row lock, copy read and at most one `acceptContract`) | contractRepo, eventLog, failureDetail, gameClients, knobs, scoring, transaction, clock, autopilotState and shipTaskRepo (types) |
 | `scoring.ts` | The credits-per-hour arithmetic. Pure, no imports from the rest of `src` | nothing |
-| `routeCost.ts` | `fuelAwareRoute`: Dijkstra over waypoints with fuel constraints, and the one fuel-free rule (tank capacity 0: no range limit, `fuelUsed` 0, meta#198). Pure | nothing |
+| `routeCost.ts` | `fuelAwareRoute`: Dijkstra over waypoints with fuel constraints (a hop costs the rounded distance, at least 1), and the one fuel-free rule (tank capacity 0: no range limit, `fuelUsed` 0, meta#198). `planTrip`: a route through several targets, its next hop and the fuel needed to the next refuel point; the planner and travel both judge with it (meta#457). Pure | gameClients (types) |
 | `refuelPoints.ts` | Where a ship can refuel (meta#394): the market sells FUEL. `storedRefuelPoints` reads one stored market row per marketplace, no game call | gameClients |
 | `contractDiscovery.ts` | See/evaluate/accept contracts, called inline by the scheduler before each assignment | planner, contractRepo |
 | `contractHandWork.ts` | `decideHandWork(task, row, game)`: pure, DB-free; from the stored contract copy, what a refused deliver/fulfil (meta#304) or a purchase about to be made (meta#353) means: settled, all delivered, partly delivered, or null. The scheduler's `applyHandWork` applies it (`reconcileHandWork` for the failure path) | types from contractRepo, gameClients, shipTaskRepo |
-| `taskFsm.ts` | Shared task pieces: `TickResult`, `TaskContext`, travel/dock/refuel/wait resolution | gameClients, shipTaskRepo |
+| `taskFsm.ts` | Shared task pieces: `TickResult`, `TaskContext`, travel (with its refuel stops, meta#457)/dock/refuel/wait resolution | gameClients, shipTaskRepo, routeCost, refuelPoints |
 | `routine.ts` | The routine interpreter (meta#425): `loadRoutine(kind, document)` validates a routine and returns that kind's advance function; the format types, the closed lists of actions, places and conditions, the action bodies, the spin guard. Never imports a `<kind>Task` file (import cycle) | taskFsm, shipTaskRepo |
 | `builtInRoutines.ts` | The built-in routines, data only (today `scoutRoutine`) | routine (types only) |
 | `miningTask.ts`, `contractTask.ts`, `scoutTask.ts` | Per kind: `start*Task` (how one begins), `advance*Task(ctx)` (one action per call), `*CargoAtStake(task)` (what it means by the shared columns). All three answer for the kind; none of them lives in the scheduler. Mining and contract advance by a hand-written FSM; scout's advance function is `scoutRoutine` loaded by the interpreter | taskFsm; mining also scoring; scout also routine, builtInRoutines |
@@ -78,7 +78,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `failureDetail.ts` | `describeFailure` (what a failure may say outside the process: an `UpstreamCallError`'s `requestLine`, else an identifier-shaped `code`/class name — never error text) and `logFailure` (full text to the container log, returns the public one) | gameClients (the error class) |
 
 Dependency direction is strictly downward in that table's spirit: `scoring`,
-`routeCost` and `plannerDecision` import nothing local; FSMs never import repos
+`routeCost` and `plannerDecision` import nothing local but types; FSMs never import repos
 except the `ShipTask` type and `idleTask`; `knobs.ts` and `db.ts` must not
 import each other (that cycle existed once; `transaction.ts` exists to break
 it). `PlannerCandidate` lives in `plannerDecision.ts`, not in `planner.ts`, so
@@ -629,9 +629,9 @@ wraps an `IntervalLoop`. Semantics you can rely on:
   baseline, frozen at discovery (the profit depends on prices the decision has
   not re-read). **A contract is scored from each ship's own position** (meta#321):
   `Planner.contractScoreOf(record, ship, context)` flies ship -> procurement
-  market -> delivery point over the in-memory `context.routeWaypoints` (both
-  legs on `fuel.capacity`, as `evaluateContract` does, because `fuelAwareRoute`
-  flies the first leg on its initial fuel even at a fuel station), then profit =
+  market -> delivery point over the in-memory `context.routeWaypoints` with
+  `planTrip` (the fuel aboard, a full tank from each refuel point on; travel
+  flies by the same function, meta#457), then profit =
   frozen profit - (ship distance - frozen distance) x `fuelCreditsPerUnitDistance`,
   and the cycle time is **re-derived** from the ship's distance under the current
   model, because mining is always scored on the current model and comparing the
@@ -939,11 +939,21 @@ any `detail.actor` in the body.
 - **FUEL is sold where the market row says so** (meta#394, `refuelPoints.ts`): `exchange` or `exports` lists it
   (`imports` means the market buys it). The planner reads stored rows only (`getStoredMarket`, sent without
   `Authorization` so navigation-service cannot call the game; no row is a no); contract discovery uses the live reads
-  of its own pass. `refuelIfNeeded` lets a failed stored read throw, so a ship does not leave dry; the scout's
+  of its own pass. `refuelIfNeeded` lets a failed stored read throw, so a ship does not leave dry; so does travel when a failed read
+  leaves no route (`plannedTrip`), so an outage is not counted against the target; the scout's
   `readMarket` does not, its market read decides.
 - A ship `IN_TRANSIT` flips to `IN_ORBIT` by itself once `route.arrival`
   passes; `travelTo` treats "at destination and not in transit" as arrived and
   resumes a wait from `route.arrival` after a restart.
+- **Travel flies the refuel stops** (meta#457, `travelTo`). Each departure works out the next hop again from the fuel
+  aboard (`plannedTrip`): nothing is stored, so a restart or a re-arm goes on to the same target. One action per tick:
+  dock and refuel when the trip needs more than is aboard, else orbit, else navigate to the hop. The market leg of a
+  contract passes the delivery point as the onward target. The stored reads are the system's waypoints, and the
+  marketplaces' rows only when the fuel aboard alone does not do. No plan for tank 0 or a flight mode other than
+  CRUISE. A flight's wait that ends away from the phase's target keeps the phase (`resolveWaitIfElapsed`), but only
+  when the copy knows the flight; if it missed the navigate answer the phase advances, and the step finds after its
+  dock that it is elsewhere and goes back to travel (`backToTravel`: purchase, deliver, sell). A target abandoned on
+  `rejected` or `internal` failures is held from that ship for an hour (`Planner.holdRefused`, in memory).
 - **A task may start from any nav state** (meta#191: the operator docks or flies a ship, then hands it back; neither
   the planner nor `stepShip` looks at `nav.status`). Three rules keep that safe: a `SURVEY` or `EXTRACT` step whose
   ship is not in orbit at the field goes back through the travel step (`returnToField`, meta#453); a mining task given to a ship docked

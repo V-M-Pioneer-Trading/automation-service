@@ -36,6 +36,8 @@ const world = (rig: Rig, places: Place[], fuel = 100) => {
   const refused: string[] = [];
   const closed = new Set<string>();
   const unread = new Set<string>();
+  /** Set `missNext` to have the stored copy miss the next navigate answer, until a later ship action repairs it. */
+  const copy: { missNext: boolean; stale: typeof game.ship | null } = { missNext: false, stale: null };
   const at = (symbol: string): Place => {
     const found = places.find((p) => p.symbol === symbol);
     if (found === undefined) throw new Error(`no place ${symbol}`);
@@ -57,6 +59,7 @@ const world = (rig: Rig, places: Place[], fuel = 100) => {
       throw new UpstreamCallError(`${what}: ${why}`, "rejected");
     }
     moves.push(what);
+    copy.stale = null;
   };
   const docked = () => (game.ship.nav.status === "DOCKED" ? null : "not docked");
   const goods = [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }];
@@ -66,7 +69,7 @@ const world = (rig: Rig, places: Place[], fuel = 100) => {
   Object.assign(game.clients, {
     getShips: () => {
       land();
-      return Promise.resolve([structuredClone(game.ship)]);
+      return Promise.resolve([structuredClone(copy.stale ?? game.ship)]);
     },
     getSystemWaypoints: () => {
       game.calls.push("getSystemWaypoints");
@@ -95,7 +98,12 @@ const world = (rig: Rig, places: Place[], fuel = 100) => {
       const cost = Math.max(1, Math.round(Math.abs(at(to).x - from.x)));
       const why =
         game.ship.nav.status !== "IN_ORBIT" ? "not in orbit" : cost > game.ship.fuel.current ? "fuel" : closed.has(to) ? "closed" : null;
+      const before = structuredClone(game.ship);
       act(`navigate->${to} from`, why);
+      if (copy.missNext) {
+        copy.missNext = false;
+        copy.stale = before;
+      }
       game.ship.fuel = { current: game.ship.fuel.current - cost, capacity: 100 };
       const departureTime = rig.clock.now().toISOString();
       const arrival = new Date(rig.clock.now().getTime() + FLIGHT_MS).toISOString();
@@ -129,7 +137,7 @@ const world = (rig: Rig, places: Place[], fuel = 100) => {
       return Promise.resolve({});
     },
   });
-  return { moves, refused, closed, unread };
+  return { moves, refused, closed, unread, copy };
 };
 
 describe("planned refuel stops are flown (meta#457)", () => {
@@ -214,5 +222,187 @@ describe("planned refuel stops are flown (meta#457)", () => {
     await rig.tick(3);
     expect(await rig.events("mining_task_failed")).toHaveLength(1);
     expect((await rig.one(SHIP)).asteroidWaypoint).toBeNull();
+  });
+
+  const contractWorld = async (fuel = 100) => {
+    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: MARKET, x: 90, market: true }, { symbol: DEST, x: 150 }], fuel);
+    rig.game.offered = [{ ...contractOf("C-1"), accepted: true }];
+    await new ContractRepo(rig.pool, rig.clock).record({
+      contractId: "C-1",
+      tradeSymbol: "IRON_ORE",
+      destinationWaypoint: DEST,
+      unitsRequired: 2,
+      totalPayment: 20_000,
+      status: "accepted",
+      expectedProfit: 15_000,
+      cycleHours: 1,
+      travelDistance: 150,
+      procurementMarket: MARKET,
+      operatorAccepted: false,
+    });
+    await rig.arm();
+    return game;
+  };
+
+  it("keeps the travel phase on landing at a stop, and flies a chain of two stops to the target", async () => {
+    const second = "X1-TEST-STOP2";
+    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: second, x: 160, fuel: true }, { symbol: FAR, x: 240, market: true }]);
+    await scoutTo(FAR);
+    await rig.tick(); // navigate to the first stop
+    rig.clock.advance(STEP_MS);
+    await rig.tick(); // the wait resolves there
+    expect(await rig.one()).toMatchObject({ phase: "SCOUT_TRAVEL", waitingUntil: null });
+    expect((await rig.events("scout_wait_resolved"))[0].detail).toMatchObject({ from: "SCOUT_TRAVEL", to: "SCOUT_TRAVEL" });
+    await fly(idle);
+    expect(game.refused).toEqual([]);
+    expect(game.moves.filter((m) => m.startsWith("navigate"))).toEqual([
+      `navigate->${STOP} from ${HOME}`,
+      `navigate->${second} from ${STOP}`,
+      `navigate->${FAR} from ${second}`,
+    ]);
+    const flights = await rig.pool.query<{ destination_waypoint: string }>("SELECT destination_waypoint FROM flight_observation ORDER BY id");
+    expect(flights.rows.map((r) => r.destination_waypoint)).toEqual([STOP, second, FAR]);
+    const navigations = (await rig.events("scout_navigate")).map((e) => e.detail).reverse();
+    expect(navigations.map((d) => [d.destination, d.finalDestination])).toEqual([
+      [STOP, FAR],
+      [second, FAR],
+      [FAR, undefined],
+    ]);
+  });
+
+  it("reaches an asteroid field over a stop, counts both hops as the cycle's distance, and refuels once", async () => {
+    const field = "X1-TEST-BELT";
+    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: field, x: 150, type: "ASTEROID_FIELD" }]);
+    await rig.arm();
+    await fly(async () => (await rig.events("mining_survey")).length > 0);
+    expect(game.refused).toEqual([]);
+    expect(game.moves).toEqual([...STOP_AND_ON, `navigate->${field} from ${STOP}`]);
+    expect((await rig.tasks().get(SHIP))?.cycleTravelDistance).toBe(150);
+    expect(await rig.events("mining_refuel")).toHaveLength(1);
+  });
+
+  it("after Pause during a hop lands at the stop and stays until Resume; abort and re-arm go on to the same target", async () => {
+    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: FAR, x: 150, market: true }]);
+    await scoutTo(FAR);
+    await rig.tick();
+    await rig.pause();
+    expect((await rig.one()).pauseState).toBe("finishing");
+    rig.clock.advance(STEP_MS);
+    await rig.tick(3);
+    expect((await rig.one()).pauseState).toBe("waiting");
+    expect(game.moves).toEqual([`navigate->${STOP} from ${HOME}`]);
+
+    await rig.abort();
+    await rig.arm();
+    await fly(idle);
+    expect(game.refused).toEqual([]);
+    expect(game.moves).toEqual([...STOP_AND_ON, `navigate->${FAR} from ${STOP}`, `dock ${FAR}`]);
+  });
+
+  it("reads one stored waypoint list and no market for a flight the fuel aboard covers", async () => {
+    world(rig, [HOME_PLACE, { symbol: FAR, x: 80, market: true }]);
+    await scoutTo(FAR);
+    rig.game.calls.length = 0;
+    await rig.tick();
+    expect(rig.game.calls.filter((c) => c === "getSystemWaypoints")).toHaveLength(1);
+    expect(rig.game.calls).not.toContain("getStoredMarket");
+  });
+
+  it("flies straight in a flight mode other than CRUISE, with no waypoint read", async () => {
+    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: FAR, x: 90, market: true }]);
+    rig.game.ship.nav = { ...rig.game.ship.nav, flightMode: "DRIFT" };
+    await scoutTo(FAR);
+    rig.game.calls.length = 0;
+    await rig.tick();
+    expect(game.moves).toEqual([`navigate->${FAR} from ${HOME}`]);
+    expect(rig.game.calls).not.toContain("getSystemWaypoints");
+  });
+
+  it("flies a sell leg of 62.4 on 62 fuel, the way the game charges it", async () => {
+    const game = world(rig, [{ symbol: HOME, x: 0 }, { symbol: MARKET, x: 62.4, market: true }], 62);
+    await rig.arm();
+    await rig.seed({ phase: "TRAVEL_TO_MARKET", asteroidWaypoint: HOME, marketWaypoint: MARKET, tradeSymbol: "IRON_ORE" });
+    await rig.tick();
+    expect(game.moves).toEqual([`navigate->${MARKET} from ${HOME}`]);
+  });
+
+  it("blames an unreadable market row, not the target, when it leaves no route from a stop", async () => {
+    const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: FAR, x: 150, market: true }]);
+    await scoutTo(FAR);
+    await rig.tick();
+    game.unread.add(STOP);
+    rig.clock.advance(STEP_MS);
+    await rig.tick(4); // wait, then failing steps
+    expect(await rig.tasks().get(SHIP)).toMatchObject({ failureCount: 0, unrelatedFailureCount: 3 });
+    game.unread.clear();
+    await fly(idle);
+    expect(game.refused).toEqual([]);
+    expect(game.moves).toContain(`dock ${FAR}`);
+  });
+
+  it("spends the unrelated budget, and buys nothing, when a failed row read hides the delivery route", async () => {
+    const game = await contractWorld();
+    await fly(() => rig.game.ship.nav.waypointSymbol === MARKET && rig.game.ship.nav.status === "DOCKED");
+    game.unread.add(STOP);
+    await rig.tick(2);
+    expect(game.moves).not.toContain(`purchase ${MARKET}`);
+    expect(await rig.tasks().get(SHIP)).toMatchObject({ failureCount: 0, unrelatedFailureCount: 2 });
+  });
+
+  it("delivers at the target although the stored copy missed a hop's navigate answer", async () => {
+    const game = await contractWorld();
+    await fly(() => game.moves.includes(`orbit ${MARKET}`));
+    game.copy.missNext = true;
+    await fly(async () => (await rig.events("contract_fulfilled")).length > 0);
+    expect(game.refused).toEqual([]);
+    expect(game.moves.slice(-3)).toEqual([`navigate->${DEST} from ${STOP}`, `dock ${DEST}`, `deliver ${DEST}`]);
+    expect((await rig.events("contract_not_at_target")).map((e) => e.detail)).toMatchObject([{ waypoint: STOP, target: DEST }]);
+  });
+
+  it("advances as before when the copy missed the answer of a direct flight", async () => {
+    const game = world(rig, [HOME_PLACE, { symbol: FAR, x: 80, market: true }]);
+    game.copy.missNext = true;
+    await scoutTo(FAR);
+    await rig.tick();
+    rig.clock.advance(STEP_MS);
+    await rig.tick();
+    expect((await rig.one()).phase).toBe("SCOUT_REFRESH");
+  });
+
+  describe("a target abandoned on refusals", () => {
+    const near = "X1-TEST-BELT";
+    const other = "X1-TEST-BELT2";
+    const fields = [HOME_PLACE, { symbol: near, x: 30, type: "ASTEROID_FIELD" }];
+
+    const abandon = async (places: Place[]) => {
+      const game = world(rig, places);
+      game.closed.add(near);
+      await rig.arm();
+      await fly(async () => (await rig.events("mining_task_failed")).length > 0);
+      return game;
+    };
+
+    it("leaves the ship other work", async () => {
+      await abandon([...fields, { symbol: other, x: 60, type: "ASTEROID_FIELD" }]);
+      await rig.tick();
+      expect((await rig.one()).asteroidWaypoint).toBe(other);
+    });
+
+    it("is offered again after an hour", async () => {
+      await abandon(fields);
+      rig.clock.advance(2_800_000); // 58 min after the refusal, which is a step old already
+      await rig.tick(2);
+      expect((await rig.one()).asteroidWaypoint).toBeNull();
+      rig.clock.advance(200_000);
+      await rig.tick(2);
+      expect((await rig.one()).asteroidWaypoint).toBe(near);
+    });
+
+    it("holds nothing for another ship", async () => {
+      await abandon(fields);
+      rig.game.ship.symbol = "MINING-2";
+      await rig.tick(2);
+      expect((await rig.one("MINING-2")).asteroidWaypoint).toBe(near);
+    });
   });
 });

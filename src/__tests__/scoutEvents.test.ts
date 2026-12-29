@@ -51,8 +51,15 @@ const ship = (
   cargo: { units: 0, capacity: 10, inventory: [] },
 });
 
+/** The stored waypoints travel judges fuel over (meta#457). */
+const getSystemWaypoints: GameClients["getSystemWaypoints"] = () =>
+  Promise.resolve([
+    { symbol: "X1-BELT", type: "ASTEROID_FIELD", x: 0, y: 0, traits: [] },
+    { symbol: "X1-MARKET", type: "PLANET", x: 3, y: 4, traits: [] },
+  ]);
+
 const tick = (t: ShipTask, s: ShipSnapshot, stubs: Partial<GameClients> = {}) => {
-  const ctx: TaskContext = { task: t, ship: s, clients: fakeGameClients(stubs), clock };
+  const ctx: TaskContext = { task: t, ship: s, clients: fakeGameClients({ getSystemWaypoints, ...stubs }), clock };
   return advanceScoutTask(ctx);
 };
 

@@ -15,6 +15,16 @@ Anomaly detection lives inside this service, so a dead service or host paged nob
 - New public route `GET /api/automation/heartbeat`: 503 while armed with no scheduler tick completed in 5 minutes. No new knob, env var, schema or game call; `/health` is unchanged.
 - The timer, metric and alarm that use it live in the infrastructure repo.
 
+## Planned refuel stops are flown (meta#457)
+
+The planner counted a target behind a refuel stop as reachable, but the ship was sent straight there and the game refused.
+
+- Travel flies the stops: navigate, dock, refuel, orbit, navigate on. A ship at a refuel point fills up first when the trip needs more than it has. Planner and travel judge fuel with one function (`planTrip`). No migration, route, knob or schema change.
+- A hop costs what the game charges (rounded distance, at least 1), so 100.4 now fits 100 fuel. A ship not in CRUISE flies straight, as before.
+- `*_navigate` names the hop in `destination`, plus `finalDestination` on a stop. New events `contract_not_at_target` and `mining_not_at_target`.
+- A target abandoned on refusals is not given to that ship again for one hour (in memory).
+- Not covered: a stop can bring a ship to a place it cannot leave (meta#456).
+
 ## The sell market is picked by what the cycle then earns per hour (meta#393)
 
 The sell leg took the best price in the system, however far.

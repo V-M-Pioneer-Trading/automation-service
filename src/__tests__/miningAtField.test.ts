@@ -24,6 +24,11 @@ const world = (phase: TaskPhase, nav: Partial<ShipSnapshot["nav"]>) => {
   };
   const cooldown = () => ({ expiration: new Date(now + 60_000).toISOString() });
   const clients = fakeGameClients({
+    getSystemWaypoints: () =>
+      Promise.resolve([
+        { symbol: BELT, type: "ASTEROID_FIELD", x: 10, y: 0, traits: [] },
+        { symbol: MARKET, type: "PLANET", x: 0, y: 0, traits: [] },
+      ]),
     orbit: () => {
       writes.push("orbit");
       ship.nav = { ...ship.nav, status: "IN_ORBIT" };

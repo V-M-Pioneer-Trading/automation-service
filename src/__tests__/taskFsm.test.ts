@@ -418,7 +418,13 @@ describe("a task given to a ship that is not in the usual state", () => {
   it("mining: once it lands elsewhere it is sent on to the field", async () => {
     const navigate = jest.fn().mockResolvedValue({ data: { nav: { route: { arrival: new Date(NOW.getTime() + 60_000).toISOString() } } } });
     const landed = ship({ nav: { systemSymbol: "X1", waypointSymbol: "X1-OTHER", status: "IN_ORBIT", route: { arrival: NOW.toISOString() } } });
-    const result = await advanceMiningTask(ctx({ task: task(), ship: landed, clients: fakeGameClients({ navigate }) }));
+    // meta#457: travel reads the stored waypoints before it flies.
+    const getSystemWaypoints = () =>
+      Promise.resolve([
+        { symbol: "X1-OTHER", type: "PLANET", x: 0, y: 0, traits: [] },
+        { symbol: "X1-BELT", type: "PLANET", x: 3, y: 4, traits: [] },
+      ]);
+    const result = await advanceMiningTask(ctx({ task: task(), ship: landed, clients: fakeGameClients({ navigate, getSystemWaypoints }) }));
     expect(navigate).toHaveBeenCalledWith("SHIP-1", "X1-BELT");
     expect(result).toMatchObject({ event: "mining_navigate", task: { phase: "TRAVEL_TO_ASTEROID" } });
   });

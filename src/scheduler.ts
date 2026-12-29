@@ -1218,6 +1218,10 @@ export class FleetScheduler {
       }
       await new ShipTaskRepo(client, clock).save(idleTask(task));
     });
+    // Refused, not an outage: the same ship gets other work for a while (meta#457). Not on `malformed`: a rolling
+    // deploy answers 404 and would hold half the fleet's targets.
+    const target = task.contractId ?? task.asteroidWaypoint;
+    if ((kind === "rejected" || kind === "internal") && target !== null) this.deps.planner.holdRefused(shipSymbol, target, clock.now());
     await events.append("mining_task_failed", {
       shipSymbol,
       asteroidWaypoint: task.asteroidWaypoint,

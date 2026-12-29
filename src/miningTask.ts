@@ -7,6 +7,7 @@ import type {
   TickResult,
 } from "./taskFsm";
 import {
+  backToTravel,
   dockIfNeeded,
   hasPrices,
   readMarketHere,
@@ -229,6 +230,8 @@ async function dispatchSell(ctx: TaskContext): Promise<TickResult> {
   const { task, ship, clients, clock} = ctx;
   const docking = await dockIfNeeded(ctx, "mining");
   if (docking !== null) return docking;
+  const elsewhere = backToTravel(ctx, task.marketWaypoint, "TRAVEL_TO_MARKET", "mining");
+  if (elsewhere !== null) return elsewhere;
 
   if (ship.cargo.inventory.length > 0) {
     const marketWaypoint = requireTarget(task.marketWaypoint, "marketWaypoint");

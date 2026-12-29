@@ -37,7 +37,8 @@ describe("the sell market tick (meta#393)", () => {
         game.calls.push("getSystemWaypoints");
         const at = buyers.map((b) => ({ symbol: b.symbol, type: "PLANET", x: b.x, y: 0, traits: [{ symbol: "MARKETPLACE" }] }));
         const here = buyers.some((b) => b.symbol === MARKET) ? [] : [{ symbol: MARKET, type: "PLANET", x: 0, y: 0, traits: [] }];
-        return Promise.resolve([...at, ...here]);
+        // The field a new task flies to (meta#457: travel reads its position).
+        return Promise.resolve([...at, ...here, { symbol: BELT, type: "PLANET", x: 10, y: 0, traits: [] }]);
       },
       getMarket: (waypoint: string) => {
         game.calls.push(`getMarket ${waypoint}`);
