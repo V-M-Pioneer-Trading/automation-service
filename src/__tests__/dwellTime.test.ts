@@ -271,6 +271,15 @@ describe("the planner scores with the measured dock time (meta#132)", () => {
     expect(await current()).toBe(39_980);
   });
 
+  it("in the score that gives a contract with a delivery leg to a ship", async () => {
+    await measured(0.5);
+    rig.game.offered = [{ ...contractOf("C-1"), accepted: true }]; // delivers to DEST, 20 away
+    await arm();
+    await rig.tick();
+    // 20000 payment - 2 units at 5 - 20 fuel at 5 = 19890, over 20 / 30 h flight + 0.5 h; the knob would say 25943.48.
+    expect((await rig.events("planner_assignment"))[0].detail.contractScore).toBeCloseTo(19890 / (20 / 30 + 0.5), 2);
+  });
+
   it("takes a measured 0 h as measured, so a target at distance 0 is not viable", async () => {
     await measured(0);
     await scoutOn();
