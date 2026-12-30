@@ -94,7 +94,19 @@ export const UNBOUGHT_PHASES: ReadonlySet<string> = new Set(["CONTRACT_TRAVEL_TO
 export const heldOf = (ship: ShipSnapshot, good: string | null): number => ship.cargo.inventory.find((i) => i.symbol === good)?.units ?? 0;
 
 /**
- * Whether a press for the interrupted task itself is accepted (meta#484, c6a and c6b): the target still stands, and a
+ * An accepted contract as an offer: none when the copy shows it gone, else owing no more than the game still does. A row
+ * can say more (a release after a failed save, a hand delivery no tick has seen), and the press judges by this. Never
+ * 0 units, which would have no trip to score.
+ */
+function asTheGameHasIt(record: ContractRecord, game: Contract | undefined, now: Date): ContractRecord[] {
+  if (goneContract(game, now) !== "live") return [];
+  const delivery = game?.terms.deliver.at(0);
+  if (delivery === undefined) return [record];
+  return [{ ...record, unitsRequired: Math.min(record.unitsRequired, Math.max(delivery.unitsRequired - delivery.unitsFulfilled, 1)) }];
+}
+
+/**
+ * Whether a press for the interrupted task itself is accepted (meta#484): the target still stands, and a
  * contract that has not bought yet has room for the good and passes the reserve floor, its own committed spend counted
  * once. The pin and `cannotDo` are the caller's.
  */
@@ -171,7 +183,7 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[], rea
   const stored = !needed ? null : reads !== undefined ? new Map(reads.contracts.map((c) => [c.id, c])) : await storedContracts(clients);
   // One the copy shows missing, fulfilled or past its deadline is not offered; a failed read filters nothing.
   // The planner's own assignment does not filter (meta#473).
-  const offered = stored === null ? accepted : accepted.filter((r) => goneContract(stored.get(r.contractId), now) === "live");
+  const offered = stored === null ? accepted : accepted.flatMap((r) => asTheGameHasIt(r, stored.get(r.contractId), now));
 
   const out: ShipEvaluation[] = [];
   for (const symbol of symbols) {
@@ -192,8 +204,14 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[], rea
     }
     // The contract the task works, by id and whatever its status: a working contract is `assigned`, which `listAccepted` leaves out.
     const taskContract = task?.taskKind === "contract" && task.contractId !== null ? await contracts.get(task.contractId) : null;
+    // Other work would release an interrupted task's contract first, so what that contract has yet to buy is not held
+    // back against it. Going on with it (`continuable`) and every other ship still count it.
+    const replacing =
+      taskContract !== null && interrupted.has(symbol)
+        ? { ...context, committedCredits: await contracts.committedSpend(copy.filter((s) => s.symbol !== symbol)) }
+        : context;
     // `evaluateShip` drops the kinds `cannotDo` refuses itself, by the rule `assignTarget` masks them with (meta#198).
-    const { current, options, offOptions, proposal: planned } = planner.evaluateShip({ ship, task, taskContract, context, accepted: offered, marketIntel: intel, claimedMarkets: claimedMarkets(rows, symbol, copy), now, interrupted: interrupted.has(symbol) });
+    const { current, options, offOptions, proposal: planned } = planner.evaluateShip({ ship, task, taskContract, context: replacing, accepted: offered, marketIntel: intel, claimedMarkets: claimedMarkets(rows, symbol, copy), now, interrupted: interrupted.has(symbol) });
     let proposal = planned;
     if (task !== null && interrupted.has(symbol)) {
       const target = task.taskKind === "contract" ? task.contractId : task.asteroidWaypoint;

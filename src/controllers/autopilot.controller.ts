@@ -48,7 +48,7 @@ export interface ShipTaskAnswer {
   task: ShipTask;
 }
 
-// What the four write routes answer: the row as it is after the write, without `unable` (no copy read on a write).
+// What the five write routes answer: the row as it is after the write, without `unable` (no copy read on a write).
 export interface ShipTaskChangeAnswer {
   task: ShipTaskChange;
 }

@@ -144,7 +144,7 @@ export function createPress(deps: PressDeps): Press {
       : names(evaluation.proposal) || [...evaluation.options, ...(evaluation.offOptions ?? [])].some(names);
     if (!offered) throw new PressRefusal("not-offered");
 
-    // c6a for a new contract: a hold with no room buys nothing. A continuation has this in the evaluation.
+    // One load per cycle: a new contract needs room for the good, or nothing would be bought. A continuation has this in the evaluation.
     if (!continued && request.kind === "contract") {
       const delivery = stored.get(request.target)?.terms.deliver.at(0);
       const good = delivery?.tradeSymbol ?? null;
@@ -160,7 +160,7 @@ export function createPress(deps: PressDeps): Press {
     return delivery === undefined ? null : delivery.unitsRequired - delivery.unitsFulfilled;
   };
 
-  /** The interrupted task as it goes on: owed units lowered to the game's, and no second purchase (c6a). */
+  /** The interrupted task as it goes on: owed units lowered to the game's, and no second purchase in the cycle. */
   async function continuation(client: PoolClient, task: ShipTask, decision: Decision): Promise<ShipTask> {
     if (task.taskKind !== "contract" || task.contractId === null) return task;
     const owed = owedIn(decision.contracts, task.contractId);
@@ -209,11 +209,10 @@ export function createPress(deps: PressDeps): Press {
     if (task === null) throw new Error("the row just created is gone");
     const row = await readJudgedRow(client, shipSymbol);
     requireCurrent(shipSymbol, request, row, task);
-    if (confirmed.runs(shipSymbol, row.cycleId)) throw new PressRefusal("already-running");
     if (task.pinnedKind !== null && task.pinnedKind !== request.kind) throw new PressRefusal("pinned");
     const { judged } = decision;
     const moved = (["cycleId", "boughtCycle", "contractId", "asteroidWaypoint"] as const).some((key) => row[key] !== judged[key]);
-    // A ship that had no row had no phase either.
+    // A ship that had no row had no phase either. A cycle started meanwhile would be a changed stamp (presses are serial).
     if (moved || (judged.phase !== null && row.phase !== judged.phase)) throw new PressRefusal("outdated");
 
     if (decision.settled) {

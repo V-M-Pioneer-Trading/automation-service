@@ -212,7 +212,7 @@ for callers who look there first.
   after `scheduler.settled()`**, outside the lifecycle queue (as take does), because a
   tick that read the ship before Pause saves its result only after its game call
   returns; abort is not held up. The wire types live in the autopilot controller: `ShipTaskChange` extends the
-  domain row (`ShipTaskRow`) with `pauseState` and is what the four writes (take, back, pin, unpin) answer, with no
+  domain row (`ShipTaskRow`) with `pauseState` and is what the five writes (take, back, pin, unpin, press) answer, with no
   copy read; `ShipTask` extends it with the required `unable` (meta#355) and is what the two reads answer. Keep the
   read type named `ShipTask`: a differently named read type would make tsoa drop the `ShipTask` schema consumers
   generate types for. **`unable` on the reads** (meta#355) is `unableOf(ship)` (`shipCapability.ts`, the rule and
@@ -445,7 +445,7 @@ for callers who look there first.
   `save()` or `recordFailure()`, and are not on `ShipTask`. Confirming: `startConfirmedCycle` in the transaction that
   writes the task, then `register.start` after the commit.
 - **A cycle ends in the transaction that ends its task** (`endConfirmedCycle`): `completed` (`saveCycleEnd`,
-  `applyHandWork` fulfilled), `failed` (`failTask`), `taken` (`dropManualTask`), `ship-gone` (`dropGoneShipTask`),
+  `applyHandWork` fulfilled), `failed` (`failTask`), `taken` (`dropManualTask`), `ship-gone` (`dropGoneShipTask`), `replaced` (the press),
   `taken-over-by-live` (the arm-live transaction, every confirmed row). A new way to end a task must call it.
 - **One cycle of a contract is one delivery**: a result without an identity releases the contract (`accepted`, owing
   what was delivered less) instead of starting the next trip.
@@ -453,13 +453,16 @@ for callers who look there first.
   cleared only on `rejected`, `denied`, `malformed`, `credentials`. A running cycle with the mark delivers the goods if
   aboard, else sends nothing and counts a slow failure.
 - **Stamp** = `confirm_stamp`, plus `r` while running. The evaluation reads it first.
-- **The press** (`press.ts`) has no offer rules of its own beyond c6a: it compares with `evaluateShips`, so change the
+- **The press** (`press.ts`) has no offer rules of its own beyond one (a new contract needs room for the good): it compares with `evaluateShips`, so change the
   evaluation and the press follows. It reads the contracts itself, because the evaluation swallows that failure. Its
   write is one lifecycle-queue entry with `lock_timeout`/`statement_timeout` 2 s and the pool connection checked out
   before it (an abort waits behind it); under the row lock it rechecks mode, stamp, manual, pin and that the row did
   not move (`outdated`). Presses run one at a time, so two cannot both pass the reserve floor.
-- **Continuing** keeps identity and phase (`continuation`); **replacing** ends the old cycle `replaced` and lets the
+- **Continuing** keeps the identity; the phase moves only where the goods or the game say so (`continuation`); **replacing** ends the old cycle `replaced` and lets the
   contract go by `goneContract`.
+- **The floor for other work**: for a ship with an interrupted contract task the evaluation (and so the press) scores
+  everything but the continuation without that contract's own committed spend, because replacing releases it. An
+  accepted row is judged as owing no more than the copy says.
 - In shadow, `releaseGoneShips` and the manual-task backstop touch confirmed rows only.
 - Hand-control and `pauseStateOf` take `runs`: a running cycle reads as live.
 

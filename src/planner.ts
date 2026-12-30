@@ -501,7 +501,7 @@ export class Planner {
       const choice = chooseTarget(scored, ship, pin);
       return choice === null ? null : { kind: taskKindOf(choice.kind), target: choice.target };
     };
-    // The planner assigns only to an idle ship, so only an idle ship has a proposal (meta#484).
+    // The planner assigns only to an idle ship, so otherwise only an interrupted one has a proposal (meta#484).
     if (task === null || isIdle(task)) return { current: null, options, offOptions, proposal: proposalFor(task?.pinnedKind ?? null) };
     let score: number | null = null;
     let target: string;

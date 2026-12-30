@@ -607,6 +607,167 @@ describe("the press (meta#484)", () => {
     });
   });
 
+  describe("replacing an interrupted contract under a tight floor", () => {
+    /** The floor leaves the fleet's money for other work, but not with this contract's own spend held back twice. */
+    const stuck = async (deadline?: string) => {
+      await setKnob("credit.reserveFloor", 995_000);
+      world.fieldType = "ASTEROID_FIELD";
+      const app = await startApp();
+      await seedTask();
+      if (deadline !== undefined) world.contract.terms.deadline = deadline;
+      return app;
+    };
+
+    it.each([
+      ["cannot afford to go on", undefined],
+      ["expired", "2020-01-01T00:00:00Z"],
+    ])("offers and starts other work when the contract %s", async (_name, deadline) => {
+      const app = await stuck(deadline);
+      expect(await evaluate(app)).toMatchObject({ proposal: { kind: "mining", target: BELT }, options: [expect.objectContaining({ kind: "mining" })] });
+      expect(await refusal(app, await other(app, "contract", CONTRACT))).toEqual(conflict("not-offered"));
+
+      await press(app, await proposed(app)).expect(200);
+
+      expect(await endings()).toEqual([]);
+      expect(await row()).toMatchObject({ taskKind: "mining", asteroidWaypoint: BELT });
+    });
+
+    it("lists the switched-off kinds under the same rule", async () => {
+      await setKnob("mine.taskWeight", 0);
+      const app = await stuck();
+
+      expect((await evaluate(app)).offOptions.map((o) => o.kind)).toEqual(["mining"]);
+    });
+
+    it("still holds the spend back from another ship", async () => {
+      world.addShip(OTHER);
+      const app = await stuck();
+
+      expect((await evaluate(app, OTHER)).options).toEqual([]);
+    });
+  });
+
+  it("judges an accepted contract by what the game still owes", async () => {
+    const app = await startApp();
+    await seedOffer(100);
+    const creditsPerHour = async () => (await evaluate(app)).options.find((o) => o.kind === "contract") as unknown as { creditsPerHour: number };
+    const whole = (await creditsPerHour()).creditsPerHour;
+    world.contract.terms.deliver[0].unitsFulfilled = 60; // the row still says 100: one trip is left, not three
+    const left = (await creditsPerHour()).creditsPerHour;
+
+    await pool.query("UPDATE contract SET units_required = 40");
+
+    expect(left).toBeGreaterThan(whole);
+    expect((await creditsPerHour()).creditsPerHour).toBe(left);
+  });
+
+  it("never buys again in a cycle whose purchase answer Live lost, a refused retry in between (#141)", async () => {
+    const app = await startApp("live");
+    await seedTask({ phase: "CONTRACT_PURCHASE" });
+    world.lost.add("purchase");
+    await until(app, () => sent("purchase").length === 1);
+    world.lost.delete("purchase");
+    world.refused.set("purchase", 400);
+    await until(app, () => sent("purchase").length === 2);
+    world.refused.delete("purchase");
+    await arm(app);
+
+    await press(app, await proposed(app)).expect(200);
+    await until(app, async () => isIdle(await row()));
+    await tick(app, 10);
+
+    expect(sent("purchase")).toHaveLength(2);
+  });
+
+  describe("what moved after the press was judged is refused under the lock (c17)", () => {
+    /** What the move left to finish once the held step goes on. */
+    interface Moved {
+      done?: Promise<unknown>;
+    }
+    /** A second ship's confirmed step, held at the game, keeps the press waiting after its judgement. */
+    const judgedThen = async (move: (app: Express) => Promise<Moved>) => {
+      world.addShip(OTHER);
+      world.fieldType = "ASTEROID_FIELD";
+      const app = await startApp();
+      await press(app, await other(app, "mining", BELT), OTHER).expect(200);
+      await seedTask();
+      const body = await other(app, "contract", CONTRACT);
+      world.ship.nav.status = "DOCKED";
+      const release = world.hold("orbit");
+      const ticking = tick(app);
+      // The pressed ship's row runs nothing, so the walk reaches the second ship.
+      while (sent("orbit").length === 0) await new Promise((r) => setImmediate(r));
+      const reads = () => stub.calls.filter((c) => c.url === "/copy/contracts").length;
+      const before = reads();
+      const pressing = refusal(app, body);
+      while (reads() === before) await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setTimeout(r, 200));
+      const { done } = await move(app);
+      release();
+      const result = await pressing;
+      await done;
+      await ticking;
+      return result;
+    };
+    const statusIs = async (app: Express, status: string) => {
+      while (((await request(app).get(`${BASE}/status`)).body as { status: string }).status !== status) await new Promise((r) => setImmediate(r));
+    };
+    const rowIs = async (done: (task: ShipTask) => boolean) => {
+      while (!done(await row())) await new Promise((r) => setImmediate(r));
+    };
+
+    it.each<[string, (app: Express) => Promise<Moved>]>([
+      [
+        "paused",
+        async (app) => {
+          const pausing = post(app, "pause").then((r) => r);
+          await statusIs(app, "paused");
+          return { done: pausing };
+        },
+      ],
+      [
+        "disarmed",
+        async (app) => {
+          const aborting = post(app, "abort").then((r) => r);
+          await statusIs(app, "aborted");
+          return { done: aborting };
+        },
+      ],
+      [
+        "live",
+        async (app) => {
+          await arm(app, "live");
+          return {};
+        },
+      ],
+      [
+        "manual",
+        async (app) => {
+          const taking = post(app, `ships/${SHIP}/manual`).then((r) => r);
+          await rowIs((task) => task.manual);
+          return { done: taking };
+        },
+      ],
+      [
+        "pinned",
+        async (app) => {
+          await post(app, `ships/${SHIP}/pin`, { kind: "scout" });
+          return {};
+        },
+      ],
+      [
+        "outdated",
+        async () => {
+          await pool.query("UPDATE ship_task SET phase = 'CONTRACT_PURCHASE' WHERE ship_symbol = $1", [SHIP]);
+          return {};
+        },
+      ],
+    ])("%s", async (code, move) => {
+      expect(await judgedThen(move)).toEqual(conflict(code));
+      expect((await confirmations()).filter((c) => c.shipSymbol === SHIP)).toEqual([]);
+    });
+  });
+
   describe("other ticks and modes", () => {
     it("waits for a Live step still under way after the switch to shadow", async () => {
       const app = await startApp("live");

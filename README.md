@@ -676,9 +676,12 @@ confirmed cycle: if its answer is lost, nothing is bought again, the ship
 delivers once the stored copy shows the goods, and otherwise the task fails at
 the usual limit. Pause holds it, re-arming shadow goes on. Abort and a restart
 interrupt it: nothing is sent until the operator confirms again. Confirming the
-same work continues it (same phase and identity, never a second purchase);
-confirming other listed work ends it first (contract released with what was
-delivered kept, goods stay aboard). Arming live
+same work continues it (same identity, never a second purchase; it goes on to
+the delivery or the fulfil where the goods aboard or the game say so);
+confirming other listed work ends it first (a contract still live is released
+with what was delivered kept, a fulfilled one recorded, any other stays
+`assigned`; goods stay aboard). What that contract had yet to buy does not count
+against the reserve floor for the work that replaces it. Arming live
 takes the task over. Every confirmation logs `cycle_confirmed` `{ shipSymbol,
 kind, target, cycle, actor, continued }`, every end `cycle_ended`
 `{ shipSymbol, cycle, outcome }` with `completed`, `failed`, `taken`,
