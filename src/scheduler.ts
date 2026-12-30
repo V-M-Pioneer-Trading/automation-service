@@ -653,8 +653,10 @@ export class FleetScheduler {
     // happens and the result is discarded below. The FSM's own awaits before its game call (a market read before a
     // sale) remain "the step in flight".
     if (this.deps.state.getStatus() === "paused" && !hasPendingWait(task)) return;
-    // The wait holds back a sell-market pick only. An entry left in any other state is from a task that is over.
-    if (!(task.taskKind === "mining" && task.phase === "TRAVEL_TO_MARKET" && task.marketWaypoint === null)) {
+    // The wait holds back a sell-market pick, and the read of a docked market without prices (meta#532). An entry left
+    // in any other state is from a task that is over.
+    const sellLeg = task.phase === "SELL" || (task.phase === "TRAVEL_TO_MARKET" && task.marketWaypoint === null);
+    if (!(task.taskKind === "mining" && sellLeg)) {
       this.stalls.delete(shipSymbol);
     }
     const stall = this.stalls.get(shipSymbol);

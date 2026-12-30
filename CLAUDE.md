@@ -168,12 +168,12 @@ for callers who look there first.
   knob and `fuelPerDistance`. It is called only when a market buys the good, so
   no other tick reads the database for it. The ranking itself is pure
   (`rankSellMarkets`, `scoring.ts`).
-- **A `stalled` result is not saved** (meta#393: no sell market in reach). The
+- **A `stalled` result is not saved** (meta#393: no sell market in reach; meta#532: a docked market without prices). The
   row keeps its age so `ship_idle` fires, the failure counts stay, and the event
   is logged once per spell, from memory like `reportedNoTarget`; the ship's next
   other result ends the spell. The entry (`stalls`) also holds the step back for
   `STALLED_REPICK_WAIT_MS` (10 min) unless its `stallKey` changed, because a
-  pick reads every market. The wait gates a sell-market pick only: in any other state the entry is dropped.
+  pick reads every market. The wait gates a sell-market pick and the mining `SELL` step: in any other state the entry is dropped.
 - **Persist order: task → observations → event.** Readers of an event can
   trust the state it describes is already visible. Observation writes are
   best-effort (caught, logged as `observation_write_error`); the task save is

@@ -310,9 +310,6 @@ export class UpstreamCallError extends Error {
    */
   status?: number;
 
-  /** SpaceTraders' numeric `error.code` of the answer, when it carried one: tells one refusal from another (meta#532). */
-  gameCode?: number;
-
   /**
    * `message` is the whole story — the internal URL and the upstream's body —
    * and goes to the container log only. `requestLine` is what may be shown to
@@ -325,11 +322,10 @@ export class UpstreamCallError extends Error {
     message: string,
     public kind: UpstreamFailureKind,
     public requestLine?: string,
-    options?: { cause?: unknown; status?: number; gameCode?: number }
+    options?: { cause?: unknown; status?: number }
   ) {
     super(message, options);
     this.status = options?.status;
-    this.gameCode = options?.gameCode;
   }
 }
 
@@ -430,7 +426,7 @@ export function createGameClients(config: {
         `${init.method ?? "GET"} ${url}: ${String(res.status)} ${text}`,
         classifyUpstreamStatus(res.status, text),
         `${requestOf(init.method ?? "GET", url)}: ${String(res.status)}${gameCode === undefined ? "" : ` (code ${String(gameCode)})`}`,
-        { status: res.status, gameCode }
+        { status: res.status }
       );
     }
     return text.length > 0 ? (JSON.parse(text) as T) : (undefined as T);

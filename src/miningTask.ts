@@ -173,34 +173,25 @@ async function dispatchExtract(ctx: TaskContext, asteroid: string): Promise<Tick
   };
 }
 
-/** SpaceTraders' `error.code`s for a survey that is used up: exhausted, expired, not verified. */
-const SPENT_SURVEY: ReadonlySet<number> = new Set([4224, 4221, 4220]);
-
-/** And for an asteroid that gives nothing now: destabilized, no yield. */
-const SPENT_ASTEROID: ReadonlySet<number> = new Set([4253, 4261]);
-
 /**
- * What a refused extraction leads to, where trying again cannot help (meta#532); null leaves it to the retry budget,
- * which never abandons a target while ore is aboard.
+ * What a refused extraction leads to where trying again cannot help, such as a used-up survey with ore aboard, which
+ * the retry budget never abandons (meta#532). The game's code does not reach us, so the second refusal in a row
+ * decides; null leaves it to that budget. An outage is no refusal.
  */
 function afterRefusedExtraction({ task, ship }: TaskContext, err: unknown): TickResult | null {
-  if (!(err instanceof UpstreamCallError) || err.gameCode === undefined) return null;
-  const detail = { shipSymbol: task.shipSymbol, gameCode: err.gameCode };
-  if (SPENT_SURVEY.has(err.gameCode)) {
-    return { task: { ...withPhase(task, "SURVEY"), survey: null }, event: "mining_survey_expired", detail };
-  }
-  if (!SPENT_ASTEROID.has(err.gameCode)) return null;
+  if (!(err instanceof UpstreamCallError) || err.kind !== "rejected" || task.failureCount === 0) return null;
+  const detail = { shipSymbol: task.shipSymbol };
   if (ship.cargo.inventory.length > 0) {
     return { task: { ...withPhase(task, "TRAVEL_TO_MARKET"), survey: null, marketWaypoint: null }, event: "mining_extract_refused", detail };
   }
-  // The hold was emptied by hand: nothing is at stake any more, so the mark of it goes and the next refusal counts.
+  // The hold was emptied by hand: nothing is at stake any more, so the mark of it goes and the next refusals count.
   return task.tradeSymbol === null ? null : { task: { ...task, tradeSymbol: null }, event: "mining_extract_refused", detail };
 }
 
 /**
  * The in-system markets that buy `tradeSymbol`, from navigation-service's stored rows (meta#532): a signed-in read of
  * a market no ship is at asks the game, gets no prices and overwrites the scouted ones. `buyers` have a stored price;
- * `listed` only list the good, at price 0, so the cheapest flight among them wins.
+ * `listed` only list the good and have no stored price at all, at price 0, so the cheapest flight among them wins.
  */
 async function findBuyers(tradeSymbol: string, { ship, clients }: TaskContext) {
   const waypoints = await clients.getSystemWaypoints(ship.nav.systemSymbol);
@@ -215,7 +206,7 @@ async function findBuyers(tradeSymbol: string, { ship, clients }: TaskContext) {
     if (market === undefined) continue;
     const good = market.tradeGoods?.find((g) => g.symbol === tradeSymbol);
     if (good !== undefined) buyers.push({ waypoint: w.symbol, x: w.x, y: w.y, unitPrice: good.sellPrice });
-    else if (listsGood(market, tradeSymbol)) listed.push({ waypoint: w.symbol, x: w.x, y: w.y, unitPrice: 0 });
+    else if (!hasPrices(market) && listsGood(market, tradeSymbol)) listed.push({ waypoint: w.symbol, x: w.x, y: w.y, unitPrice: 0 });
   }
   // An outage is not a stall: with no buyer known and a row unread, the tick fails and is retried.
   if (buyers.length === 0 && listed.length === 0 && unreadable.length > 0) throw unreadable[0];
@@ -327,7 +318,17 @@ async function dispatchSell(ctx: TaskContext): Promise<TickResult> {
     // the moment it's a good this market doesn't carry. The ship is docked
     // here, so a read with prices is a genuine price refresh.
     const market = await readMarketHere(ctx, marketWaypoint);
-    const observations = hasPrices(market) ? { marketsRefreshed: [marketWaypoint] } : undefined;
+    // Docked and still no prices: nothing can be judged, and picking again would choose this market again (meta#532).
+    // The ship waits and reads again later.
+    if (!hasPrices(market)) {
+      return {
+        task,
+        event: "mining_no_market_found",
+        detail: { shipSymbol: task.shipSymbol, market: marketWaypoint, tradeSymbol: ship.cargo.inventory[0].symbol, outOfRange: 0 },
+        stalled: true,
+      };
+    }
+    const observations = { marketsRefreshed: [marketWaypoint] };
     const sellable = ship.cargo.inventory.find((i) => market.tradeGoods?.some((g) => g.symbol === i.symbol));
     if (sellable === undefined) {
       // Nothing left in the hold sells here — send the ship back to shop for a

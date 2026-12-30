@@ -187,13 +187,13 @@ describe("a docked ship's market read (meta#460)", () => {
     expect(await refreshed()).toBe(false);
   });
 
-  it("mining records nothing without prices and looks for another market", async () => {
+  it("mining records nothing without prices and waits at the market (meta#532)", async () => {
     live = UNPRICED;
     await sellStep();
 
     expect(fetches).toBe(1);
     expect(rig.game.count("sell")).toBe(0);
     expect(await refreshed()).toBe(false);
-    expect((await task()).phase).toBe("TRAVEL_TO_MARKET");
+    expect((await task()).phase).toBe("SELL");
   });
 });

@@ -113,3 +113,8 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-30 CLAUDE.md:40: was (no entry) → now the `miningSites.ts` row, see src/miningSites.ts; why: meta#532
 - 2026-12-30 CLAUDE.md:739: was "`findBuyers` from-afar reads" → now stored reads only, see src/miningTask.ts `findBuyers`; why: meta#532
 - 2026-12-30 CHANGELOG.md:11: was (no entry) → now the entry "Every asteroid type is mined, and the sell pick reads stored rows (meta#532)"; why: meta#532
+- 2026-12-30 CHANGELOG.md:15: was "a used-up survey or an asteroid without yield" → now the second refusal in a row and the price-less docked market, see src/miningTask.ts; why: meta#532
+- 2026-12-30 CLAUDE.md:171: was "no sell market in reach" → now also a docked market without prices, see src/miningTask.ts `dispatchSell`; why: meta#532
+- 2026-12-30 CLAUDE.md:176: was "gates a sell-market pick only" → now also the mining `SELL` step, see src/scheduler.ts; why: meta#532
+- 2026-12-30 README.md:351: was the refusal rule by survey and yield → now the second refusal in a row, see src/miningTask.ts `afterRefusedExtraction`; why: meta#532
+- 2026-12-30 README.md:399: was (no entry) → now the wait at a price-less market, see src/miningTask.ts `dispatchSell`; why: meta#532

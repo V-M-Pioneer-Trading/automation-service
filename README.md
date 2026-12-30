@@ -348,8 +348,8 @@ The cycle counted is the way out plus the straight line on to the nearest market
 asteroid's deposit trait. An asteroid whose ores no market lists is not offered (`no-buyer`). Without a deposit trait,
 or with a row unread and no buyer among the rest, the way back counts as long as the way out. Asteroids are routed in
 the order of their best possible score until 10 are viable; a decision records the first 10 routed, the chosen one and
-`asteroidsConsidered`. A used-up survey is replaced by a new one; an asteroid that gives nothing while ore is aboard
-sends the ship to sell it (`mining_extract_refused`).
+`asteroidsConsidered`. A refused extraction is tried once more; refused again with ore aboard, such as on a used-up
+survey, the ship goes to sell it (`mining_extract_refused`). An outage changes nothing.
 
 ```mermaid
 stateDiagram-v2
@@ -396,6 +396,8 @@ selling, the buyer after which the cycle has earned the most per hour (meta#393)
 - A waiting ship picks again after 10 minutes (fixed), so it does not read every
   market every tick. A change of its fuel, position, cargo, flight mode or task
   row ends the wait at once.
+- A market that answers the docked ship without any prices is not picked again: the ship waits there the same way
+  (`mining_no_market_found`) and reads again after the 10 minutes (meta#532).
 
 `mining_market_selected` carries the numbers the market won with. A survey can yield several goods before cargo fills, so
 `SELL` sells whatever the current market buys and then re-shops for a market

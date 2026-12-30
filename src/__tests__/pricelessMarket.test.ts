@@ -3,8 +3,12 @@
  * again. Through the scheduler, over a fake navigation-service whose live reads store what the game answered.
  */
 
-import { forceAnomalyTick } from "../testSupport/appHooks";
+import { AnomalyChecker } from "../anomaly";
+import { AutopilotState } from "../autopilotState";
+import { EventLog } from "../eventLog";
 import type { MarketData } from "../gameClients";
+import { KnobRepo } from "../knobs";
+import { MarketIntelRepo } from "../marketIntelRepo";
 import { Rig, SHIP } from "../testSupport/pauseHarness";
 
 jest.mock("../gameClients", () => ({
@@ -74,8 +78,12 @@ describe("a docked market without prices (meta#532)", () => {
     expect(await count("mining_market_reselect")).toBe(0);
     expect(rig.game.count("navigate")).toBe(0);
     expect((await rig.one(SHIP)).phase).toBe("SELL");
-    await forceAnomalyTick(rig.app);
-    expect((await rig.pool.query("SELECT 1 FROM anomaly WHERE type = 'ship_idle'")).rowCount).toBe(1);
+    const state = new AutopilotState();
+    state.arm("live");
+    const checker = new AnomalyChecker(rig.clock, state, new MarketIntelRepo(rig.pool, rig.clock), new EventLog(rig.pool, rig.clock), null);
+    const task = await rig.tasks().getOrCreate(SHIP);
+    const found = checker.runShipChecks(SHIP, task, await new KnobRepo(rig.pool).getValues(), rig.game.ship);
+    expect(found.map((a) => a.type)).toContain("ship_idle");
   });
 
   it("sells once prices are back, after the wait", async () => {

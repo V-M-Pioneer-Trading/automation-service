@@ -12,7 +12,8 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 
 - The planner took only `ASTEROID_FIELD`, so a system of `ASTEROID`s was never mined. It now takes all three asteroid types and counts the way on to a market that lists the ores.
 - The sell pick read every market signed in, which overwrote scouted prices with price-less answers. It now reads the stored rows.
-- A used-up survey or an asteroid without yield no longer retries every tick with ore aboard.
+- An extraction refused twice in a row with ore aboard sends the ship to sell it, instead of retrying every tick.
+- A docked market without prices is waited at, not picked again and again.
 
 ## The metrics rollup is removed (meta#476)
 
