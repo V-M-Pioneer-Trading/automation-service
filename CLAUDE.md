@@ -451,9 +451,9 @@ for callers who look there first.
 
 - **One rule** (`NextContractKeeper.judge`) for the tick, `GET /autopilot/contracts` and the press. No game call. It reads
   status, `contract.taskWeight`, the request row, the copy's last reconcile (only for a `sent` or `offered` row past
-  the pause, and before the list it vouches for), the stored contracts, ships, then `getStoredWaypoints` (no token, 2 s).
-  While nobody is at a faction waypoint the detour also reads the task rows, and for a ship that might go the agent
-  copy, knobs, calibration and stored markets.
+  the pause, and before the list it vouches for), the stored contracts, ships, the task rows, then `getStoredWaypoints` (no token, 2 s).
+  While nobody is at a faction waypoint the detour also reads, for a ship that might go, the agent copy, knobs,
+  calibration and stored markets.
 - **A stored contract holds the place** when unfulfilled and accepted (or `accepted`/`assigned` in our table: the copy
   missed the accept) before its deadline, or open for accepting. An unreadable date counts as ahead. Our table alone
   never holds it.

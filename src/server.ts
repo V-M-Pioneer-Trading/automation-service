@@ -91,7 +91,6 @@ export const startLegacyScrub = (app: object): void => {
   handlesOf(app).startLegacyScrub();
 };
 
-/** The entrypoint's shutdown, step by step (see `ShutdownSteps` for why this order). Exported so a test runs the same wiring. */
 /** Listens as the process does. */
 export const serve = (app: express.Express, port: number, onListening?: () => void): Server => {
   const server = app.listen(port, onListening);
@@ -100,6 +99,7 @@ export const serve = (app: express.Express, port: number, onListening?: () => vo
   return server;
 };
 
+/** The entrypoint's shutdown, step by step (see `ShutdownSteps` for why this order). Exported so a test runs the same wiring. */
 export const shutdownStepsFor = (app: object, server: Server, pool: Pool): ShutdownSteps => ({
   closeLifecycle: () => closeLifecycle(app),
   stopSchedulers: () => stopSchedulers(app),
