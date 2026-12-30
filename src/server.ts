@@ -560,6 +560,8 @@ if (require.main === module) {
           // /health (#45). It never throws; failures are logged and retried.
           startLegacyScrub(app);
         });
+        // Every header of a request is read, whatever their number (the size cap stays): one of them decides where a read waits.
+        server.maxHeadersCount = 0;
         installShutdownHandlers(
           process,
           () => shutdownGracefully(shutdownStepsFor(app, server, pool), SHUTDOWN_TIMEOUT_MS),
