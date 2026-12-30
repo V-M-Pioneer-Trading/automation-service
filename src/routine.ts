@@ -1,6 +1,6 @@
 import type { ContractRecord } from "./contractRepo";
 import type { ContractPhase, MiningPhase, ScoutPhase, ShipTask, TaskKind, TaskPhase } from "./shipTaskRepo";
-import { idleTask, isIdle } from "./shipTaskRepo";
+import { idleTask } from "./shipTaskRepo";
 import type { TaskContext, TickResult } from "./taskFsm";
 import { sellsFuel, storedSellsFuel } from "./refuelPoints";
 import { backToTravel, dockIfNeeded, hasPrices, readMarketHere, refuelShip, requireTarget, resolveWaitIfElapsed, tankIsFull, travelTo, withPhase } from "./taskFsm";
@@ -154,15 +154,15 @@ export function loadRoutine<K extends TaskKind>(
   const positions = new Map(steps.map((step, index) => [step.name, index]));
 
   /** Where a finished action leads: the next `call` task, walking any `switch` on the way, or the end. */
-  const follow = (ctx: TaskContext, from: number, first: Directive): ShipTask => {
+  const follow = (ctx: TaskContext, from: number, first: Directive): { task: ShipTask; ended: boolean } => {
     let at = from;
     let directive = first;
     for (let passed = 0; ; passed++) {
       // `parse` has checked every name, so only `end` and `continue` are left to tell apart.
       at = directive === "end" ? steps.length : directive === "continue" ? at + 1 : (positions.get(directive) ?? at);
       const step = steps.at(at);
-      if (step === undefined) return idleTask(ctx.task);
-      if ("action" in step) return withPhase(ctx.task, step.name as TaskPhase);
+      if (step === undefined) return { task: idleTask(ctx.task), ended: true };
+      if ("action" in step) return { task: withPhase(ctx.task, step.name as TaskPhase), ended: false };
       if (passed >= MAX_PASSED_SWITCHES) {
         throw new Error(`routine ${kind}: ${step.name}: passed ${String(MAX_PASSED_SWITCHES)} switches without an action`);
       }
@@ -186,7 +186,7 @@ export function loadRoutine<K extends TaskKind>(
     if (!outcome.finished) return outcome.result;
     const next = follow({ ...ctx, task: outcome.result.task }, at, step.then);
     // The routine's end is the end of the work (meta#492).
-    return { ...outcome.result, task: next, ...(isIdle(next) ? { finished: true } : {}) };
+    return { ...outcome.result, task: next.task, ...(next.ended ? { finished: true } : {}) };
   };
 }
 

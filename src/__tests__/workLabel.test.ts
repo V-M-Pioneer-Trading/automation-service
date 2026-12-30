@@ -628,4 +628,72 @@ describe("the work label (meta#476)", () => {
       }
     }, 15_000);
   });
+
+  describe("abandoned and press-continued cycles (meta#492)", () => {
+    const reports = () => posts().filter((c) => c.url === CYCLES);
+    const startedAt = (call: Recorded) => (JSON.parse(call.body) as { startedAt: string }).startedAt;
+    const shadow = async (app: Express) => {
+      await request(app).post(`${BASE}/abort`).set("Authorization", bearer());
+      await request(app).post(`${BASE}/arm`).set("Authorization", bearer()).send({ mode: "shadow" });
+    };
+    const press = async (app: Express, kind: string, target: string) => {
+      const ev = (await request(app).get("/api/automation/v1/planner/evaluation").query({ ships: SHIP })).body as {
+        evaluations: { stamp: number }[];
+      };
+      const res = await request(app)
+        .post(`${BASE}/ships/${SHIP}/cycle`)
+        .set("Authorization", bearer())
+        .send({ kind, target, proposal: false, stamp: ev.evaluations[0].stamp });
+      expect(res.status).toBe(200);
+    };
+
+    it("reports nothing for an abandoned cycle", async () => {
+      const app = await startApp();
+      await seedMining();
+      await until(app, async () => {
+        world.refused.set("extract", 400);
+        return isIdle(await row());
+      });
+      expect(reports()).toEqual([]);
+      expect((await row()).cycleBeganAt).toBeNull();
+    });
+
+    it("reports one trip when the rest is delivered by hand and a press continues", async () => {
+      const app = await startApp();
+      await seedContract();
+      await until(app, () => sent("deliver").length === 1);
+      await shadow(app);
+      world.contract.terms.deliver[0].unitsFulfilled = 100;
+      await press(app, "contract", CONTRACT);
+      await toIdle(app);
+      expect(sent("fulfill")).toHaveLength(1);
+      expect(reports()).toHaveLength(1);
+    });
+
+    it("keeps the start of a cycle a press continues", async () => {
+      world.fieldType = "ASTEROID_FIELD";
+      const app = await startApp();
+      await seedMining();
+      await until(app, () => sent("extract").length === 1);
+      const start = (await row()).cycleBeganAt?.toISOString();
+      await shadow(app);
+      clock.advance(3_600_000);
+      await press(app, "mining", BELT);
+      expect((await row()).cycleBeganAt?.toISOString()).toBe(start);
+      await toIdle(app);
+      expect(reports().map(startedAt)).toEqual([start]);
+    });
+
+    it("reports nothing for a contract given back before the purchase (meta#490)", async () => {
+      // 20 to the delivery point: 40 in BURN, on a tank of 30.
+      world.ship.nav.flightMode = "BURN";
+      world.ship.fuel = { current: 30, capacity: 30 };
+      const app = await startApp();
+      await seedContract();
+      await until(app, async () => isIdle(await row()));
+      expect(sent("purchase")).toEqual([]);
+      expect(reports()).toEqual([]);
+      expect((await row()).cycleBeganAt).toBeNull();
+    });
+  });
 });
