@@ -1,6 +1,6 @@
 import type { Clock } from "./clock";
 import type { ConfirmedCycleState } from "./pauseState";
-import { goneContract } from "./contractDiscovery";
+import { goneContract } from "./goneContract";
 import type { ContractRecord, ContractRepo } from "./contractRepo";
 import { logFailure } from "./failureDetail";
 import type { Contract, GameReads, ShipSnapshot } from "./gameClients";
@@ -182,7 +182,6 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[], rea
   const needed = accepted.length > 0 || [...interrupted].some((s) => taskOf.get(s)?.taskKind === "contract");
   const stored = !needed ? null : reads !== undefined ? new Map(reads.contracts.map((c) => [c.id, c])) : await storedContracts(clients);
   // One the copy shows missing, fulfilled or past its deadline is not offered; a failed read filters nothing.
-  // The planner's own assignment does not filter (meta#473).
   const offered = stored === null ? accepted : accepted.flatMap((r) => asTheGameHasIt(r, stored.get(r.contractId), now));
 
   const out: ShipEvaluation[] = [];

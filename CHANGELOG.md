@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## A contract that is gone is not assigned (meta#473)
+
+- The planner no longer assigns an accepted contract that the stored copy does not list, shows fulfilled or shows past its deadline. If the copy cannot be read, no contract is assigned in that tick; mining and scouting go on.
+
 ## Every asteroid type is mined, and the sell pick reads stored rows (meta#532)
 
 - The planner took only `ASTEROID_FIELD`, so a system of `ASTEROID`s was never mined. It now takes all three asteroid types and counts the way on to a market that lists the ores.

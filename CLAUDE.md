@@ -39,7 +39,8 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `routeCost.ts` | `fuelAwareRoute`: Dijkstra over waypoints with fuel constraints (a hop costs the rounded distance, at least 1), and the one fuel-free rule (tank capacity 0: no range limit, `fuelUsed` 0, meta#198). `planTrip`: a route through several targets, its next hop and the fuel needed to the next refuel point; the planner and travel both judge with it (meta#457). Pure | gameClients (types) |
 | `miningSites.ts` | Which waypoints are mined and the way from each to a market that lists its ores (meta#532), from waypoints and stored rows; worked out once per system in `Planner.loadSystem` | refuelPoints, gameClients |
 | `refuelPoints.ts` | Where a ship can refuel (meta#394): the market sells FUEL. `storedRefuelPoints` reads one stored market row per marketplace, no game call | gameClients |
-| `contractDiscovery.ts` | See/evaluate/accept contracts, called inline by the scheduler before each assignment; `goneContract`, shared with the scheduler | planner, contractRepo, scoring |
+| `contractDiscovery.ts` | See/evaluate/accept contracts, called inline by the scheduler before each assignment | planner, contractRepo, scoring |
+| `goneContract.ts` | `goneContract(game, now)` / `deliverableRows`: the one rule for a contract the stored copy no longer lists, shows fulfilled or past its deadline (meta#372, meta#465, meta#473). Pure | contractRepo, gameClients |
 | `contractHandWork.ts` | `decideHandWork(task, row, game)`: pure, DB-free; from the stored contract copy, what a refused deliver/fulfil (meta#304) or a purchase about to be made (meta#353) means: settled, all delivered, partly delivered, or null. The scheduler's `applyHandWork` applies it (`reconcileHandWork` for the failure path) | types from contractRepo, gameClients, shipTaskRepo |
 | `taskFsm.ts` | Shared task pieces: `TickResult`, `TaskContext`, travel (with its refuel stops, meta#457)/dock/refuel/wait resolution | gameClients, shipTaskRepo, routeCost, refuelPoints |
 | `routine.ts` | The routine interpreter (meta#425): `loadRoutine(kind, document)` validates a routine and returns that kind's advance function; the format types, the closed lists of actions, places and conditions, the action bodies, the spin guard. Never imports a `<kind>Task` file (import cycle) | taskFsm, shipTaskRepo |
@@ -395,7 +396,7 @@ for callers who look there first.
   no read), one `getStoredMarket` per marketplace of such a system (meta#394, the stored row, no game call), plus
   Postgres reads, plus one `getContracts` (the copy) only while a contract is accepted or an asked ship has an interrupted contract task (meta#484): `proposal`,
   `options` and `offOptions` leave out one `goneContract` does not call `live`; a failed read filters nothing, and
-  `assignTarget` does not filter (meta#473). It never calls `getMarket`, `getShip`, `reconcileCopy`,
+  `assignTarget` drops the same ones by the same rule (`deliverableRows`, `goneContract.ts`, meta#473; one `GET /copy/contracts` per decision while a row is `accepted`; a failed read assigns no contract in that decision, mining and scouting go on). It never calls `getMarket`, `getShip`, `reconcileCopy`,
   `getCopyStatus` or any action, and writes no task, pin or event; `evaluation.test.ts` pins the exact calls over the
   real client and the stub. It is public (`ignoreCredentials()`, meta#199: a signed-out visitor sees what the
   fleet is doing): it uses this service's own machine token, never the caller's header, so a visitor causes exactly the

@@ -19,7 +19,7 @@ import {
   type JudgedRow,
   type PressIdentity,
 } from "./confirmedCycles";
-import { goneContract } from "./contractDiscovery";
+import { goneContract } from "./goneContract";
 import { ContractRepo } from "./contractRepo";
 import { startContractTask } from "./contractTask";
 import { evaluateShips, heldOf, UNBOUGHT_PHASES, type CopyReads, type EvaluationDeps } from "./evaluation";

@@ -10,7 +10,8 @@ import {
   purchaseWasSent,
   type ConfirmedCycles,
 } from "./confirmedCycles";
-import { discoverAndEvaluateContracts, goneContract } from "./contractDiscovery";
+import { discoverAndEvaluateContracts } from "./contractDiscovery";
+import { goneContract } from "./goneContract";
 import { decideHandWork } from "./contractHandWork";
 import type { HandWork } from "./contractHandWork";
 import { ContractRepo } from "./contractRepo";
