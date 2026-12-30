@@ -9,6 +9,7 @@ import { CopyNotFilledError, UpstreamCallError } from "../gameClients";
 import { logFailure } from "../failureDetail";
 import { handControlVerdict } from "../handControl";
 import { dropManualTask } from "../manualTaskDrop";
+import { PressBusy, PressRefusal } from "../press";
 import { confirmedCycleOf, pauseStateOf, type ConfirmedCycleState, type PauseState } from "../pauseState";
 import { cannotDo, unableOf, type UnableKind } from "../shipCapability";
 import type { ShipSnapshot } from "../gameClients";
@@ -47,7 +48,7 @@ export interface ShipTaskAnswer {
   task: ShipTask;
 }
 
-// What the four write routes answer: the row as it is after the write, without `unable` (no copy read on a write).
+// What the five write routes answer: the row as it is after the write, without `unable` (no copy read on a write).
 export interface ShipTaskChangeAnswer {
   task: ShipTaskChange;
 }
@@ -296,6 +297,50 @@ export class AutopilotController extends Controller {
   public async unpinShip(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskChangeAnswer> {
     this.requireOperator(req, shipSymbol);
     return await this.changePin(req, shipSymbol, null);
+  }
+
+  /**
+   * Confirms one cycle of one ship in armed shadow (meta#484): the autopilot drives that ship until the cycle ends (a
+   * mining run, one contract delivery with its fulfil on the last, or one scout read), and no other. The body is
+   * `{ "kind", "target", "proposal", "stamp" }`: the work as the evaluation listed it, whether it was pressed as the
+   * proposal, and the evaluation's `stamp` for the ship. On an interrupted task the same kind and target continues it;
+   * another listed option ends it first. The press sends nothing itself. A repeat of the press that started the running
+   * cycle answers that cycle. Operator only, like take. The 409 messages are the codes, first match wins: `disarmed`,
+   * `live`, `paused`, `outdated`, `manual`, `unknown-ship`, `already-running`, `system-not-charted`, `cannot-do`,
+   * `pinned`, `proposal-changed`, `not-offered`. A refused press writes nothing, except that one for an interrupted
+   * contract fulfilled by hand ends that cycle.
+   */
+  @Extension("x-auth", SCOPE_FLEET_CONTROL)
+  @Post("ships/{shipSymbol}/cycle")
+  @Response<ErrorBody>(400, "shipSymbol is not a ship symbol; or the body is not kind, target, proposal and stamp")
+  @Response<ErrorBody>(403, "only an operator may confirm a cycle")
+  @Response<ErrorBody>(409, "disarmed, live, paused, outdated, manual, unknown-ship, already-running, system-not-charted, cannot-do, pinned, proposal-changed or not-offered")
+  @Response<ErrorBody>(502, "a store the press reads did not answer")
+  @Response<ErrorBody>(503, "the stored copy does not exist yet, the database is busy, or the service is shutting down")
+  public async confirmCycle(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskChangeAnswer> {
+    const res = req.res as ExpressResponse;
+    if (kindOf(res) !== "operator") throw new HttpError(403, "only an operator may confirm a cycle");
+    if (!SHIP_SYMBOL_PATTERN.test(shipSymbol)) throw new HttpError(400, "shipSymbol is not a ship symbol");
+    const { kind, target, proposal, stamp } = (req.body ?? {}) as { kind?: unknown; target?: unknown; proposal?: unknown; stamp?: unknown };
+    if (!isPinnableKind(kind) || typeof target !== "string" || target === "" || typeof proposal !== "boolean" || typeof stamp !== "string") {
+      throw new HttpError(400, "kind, target, proposal and stamp are required");
+    }
+    const deps = autopilotOf(req);
+    // Never absent here: the route is not registered without a scheduler (server.ts).
+    if (deps.press === undefined) throw new HttpError(404, "not found");
+    try {
+      await deps.press(shipSymbol, { kind, target, proposal, stamp }, actorOf(res));
+    } catch (err) {
+      if (err instanceof PressRefusal) throw new HttpError(409, err.message);
+      if (err instanceof PressBusy) throw new HttpError(503, err.message);
+      if (!(err instanceof UpstreamCallError)) throw err;
+      logFailure("confirm_cycle_read_error", err);
+      if (err instanceof CopyNotFilledError) throw new HttpError(503, "the stored copy does not exist yet; try again shortly");
+      throw new HttpError(502, "a store the press reads did not answer");
+    }
+    const row = await deps.tasks.get(shipSymbol);
+    if (row === null) throw new Error("a confirmed ship has no row");
+    return { task: withPauseState(deps, [row])[0] };
   }
 
   /**

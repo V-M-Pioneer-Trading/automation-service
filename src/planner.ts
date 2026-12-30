@@ -471,6 +471,8 @@ export class Planner {
     /** Markets other ships' scout tasks target (meta#458): no scout option, though the ship's own target keeps its score. */
     claimedMarkets: ReadonlySet<string>;
     now: Date;
+    /** The task is interrupted (meta#484): a press may replace it, so it has a proposal as an idle ship does. */
+    interrupted?: boolean;
   }): { current: EvaluationCurrent | null; options: EvaluationOption[]; offOptions: EvaluationOffOption[]; proposal: EvaluationProposal | null } {
     const { ship, task, taskContract, context, accepted, marketIntel, now } = params;
     const scored = this.scoreKinds(ship, now, context, accepted, marketIntel, params.claimedMarkets);
@@ -495,12 +497,12 @@ export class Planner {
     }));
 
     const offOptions = this.scoreSwitchedOff(ship, now, context, accepted);
-    if (task === null || isIdle(task)) {
-      // The planner assigns only to an idle ship, so only an idle ship has a proposal (meta#484).
-      const choice = chooseTarget(scored, ship, task?.pinnedKind ?? null);
-      const proposal = choice === null ? null : { kind: taskKindOf(choice.kind), target: choice.target };
-      return { current: null, options, offOptions, proposal };
-    }
+    const proposalFor = (pin: TaskKind | null): EvaluationProposal | null => {
+      const choice = chooseTarget(scored, ship, pin);
+      return choice === null ? null : { kind: taskKindOf(choice.kind), target: choice.target };
+    };
+    // The planner assigns only to an idle ship, so otherwise only an interrupted one has a proposal (meta#484).
+    if (task === null || isIdle(task)) return { current: null, options, offOptions, proposal: proposalFor(task?.pinnedKind ?? null) };
     let score: number | null = null;
     let target: string;
     switch (task.taskKind) {
@@ -522,7 +524,7 @@ export class Planner {
       current: { kind: task.taskKind, target, creditsPerHour: score !== null && Number.isFinite(score) ? round(score, 2) : null },
       options,
       offOptions,
-      proposal: null,
+      proposal: params.interrupted === true ? proposalFor(task.pinnedKind) : null,
     };
   }
 
@@ -530,6 +532,8 @@ export class Planner {
   private scoreSwitchedOff(ship: ShipSnapshot, now: Date, context: DecisionContext, accepted: ContractRecord[]): EvaluationOffOption[] {
     const atOne = (knob: "mine.taskWeight" | "contract.taskWeight"): DecisionContext => ({ ...context, knobs: { ...context.knobs, [knob]: 1 } });
     const off: EvaluationOffOption[] = [];
+    // A hand-accepted contract first, as in `options`: the planner takes it whatever mining scores.
+    let forced: string | null = null;
     if (context.knobs["mine.taskWeight"] === 0) {
       const { chosen } = this.scoreMining(ship, now, atOne("mine.taskWeight"));
       if (chosen !== null) off.push({ kind: "mining", target: chosen.waypoint, creditsPerHour: round(chosen.score, 2) });
@@ -537,8 +541,9 @@ export class Planner {
     if (context.knobs["contract.taskWeight"] === 0) {
       const best = this.scoreContracts(accepted, ship, now, atOne("contract.taskWeight"));
       if (best !== null) off.push({ kind: "contract", target: best.record.contractId, creditsPerHour: round(best.score, 2) });
+      if (best?.operatorAccepted === true) forced = best.record.contractId;
     }
-    return off.filter((o) => cannotDo(ship, o.kind) === null).sort((a, b) => b.creditsPerHour - a.creditsPerHour);
+    return off.filter((o) => cannotDo(ship, o.kind) === null).sort((a, b) => Number(b.target === forced) - Number(a.target === forced) || b.creditsPerHour - a.creditsPerHour);
   }
 
   /** Every kind scored against the same context: the one step `assignTarget` decides from. */

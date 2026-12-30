@@ -17,6 +17,7 @@ import type { EventLog } from "../eventLog";
 import type { ShipSnapshot } from "../gameClients";
 import type { KnobRepo } from "../knobs";
 import type { MetricsRepo } from "../metrics";
+import type { Press } from "../press";
 import type { ObservationRepo } from "../observations";
 import type { FleetScheduler } from "../scheduler";
 import type { ShipTaskRepo } from "../shipTaskRepo";
@@ -54,6 +55,8 @@ export interface AutopilotDeps {
   scheduler: FleetScheduler | null;
   /** The running confirmed cycles (meta#484). */
   confirmed: ConfirmedCycles;
+  /** The press that confirms one cycle (meta#484). Absent without mining config; the route is then not registered. */
+  press?: Press;
   /** One ship of the stored copy (meta#320): what a pin checks the kind against. Null without mining config, like `scheduler`. */
   readShip: ((shipSymbol: string, timeoutMs?: number) => Promise<ShipSnapshot>) | null;
   /** Every ship of the stored copy, one read (meta#355): what the task reads take `unable` from. Null without mining config. */

@@ -17,17 +17,30 @@ import { ShipTaskRepo, type TaskKind } from "./shipTaskRepo";
 
 export type CycleOutcome = "completed" | "failed" | "taken" | "replaced" | "taken-over-by-live" | "ship-gone";
 
+/** What makes two presses the same one. */
+export interface PressIdentity {
+  kind: TaskKind;
+  target: string;
+  stamp: string;
+}
+
 /** The register of running cycles: ship to the cycle identity its press started. */
 export class ConfirmedCycles {
-  private readonly running = new Map<string, string>();
+  private readonly running = new Map<string, { cycle: string; press: PressIdentity | null }>();
 
-  start(shipSymbol: string, cycle: string): void {
-    this.running.set(shipSymbol, cycle);
+  start(shipSymbol: string, cycle: string, press: PressIdentity | null = null): void {
+    this.running.set(shipSymbol, { cycle, press });
+  }
+
+  /** True when `press` is the one that started (or continued) the running cycle: a double click, two tabs, a retry. */
+  repeats(shipSymbol: string, cycleId: string | null, press: PressIdentity): boolean {
+    const started = this.runs(shipSymbol, cycleId) ? this.running.get(shipSymbol)?.press : null;
+    return started?.kind === press.kind && started.target === press.target && started.stamp === press.stamp;
   }
 
   /** True only while the ship's row still carries the identity that was confirmed; `cycleId` is the row's. */
   runs(shipSymbol: string, cycleId: string | null): boolean {
-    return cycleId !== null && this.running.get(shipSymbol) === cycleId;
+    return cycleId !== null && this.running.get(shipSymbol)?.cycle === cycleId;
   }
 
   clear(): void {
@@ -104,11 +117,36 @@ export async function purchaseWasSent(pool: Pool, shipSymbol: string, cycle: str
   return rows.length > 0;
 }
 
+/** The stamp of a ship: its row's counter, with `r` while the cycle runs. */
+export const stampValue = (counter: number, runs: boolean): string => `${String(counter)}${runs ? "r" : ""}`;
+
+/** What a press judged of a row, so that the write can tell whether it moved since. */
+export interface JudgedRow {
+  confirmStamp: number;
+  cycleId: string | null;
+  boughtCycle: string | null;
+  confirmedCycle: string | null;
+  phase: string | null;
+  contractId: string | null;
+  asteroidWaypoint: string | null;
+}
+
+/** A ship without a row reads as one that was just created. */
+export async function readJudgedRow(pool: Pool | PoolClient, shipSymbol: string): Promise<JudgedRow> {
+  const { rows } = await pool.query<JudgedRow>(
+    `SELECT confirm_stamp AS "confirmStamp", cycle_id AS "cycleId", bought_cycle AS "boughtCycle", confirmed_cycle AS "confirmedCycle",
+            phase, contract_id AS "contractId", asteroid_waypoint AS "asteroidWaypoint"
+       FROM ship_task WHERE ship_symbol = $1`,
+    [shipSymbol]
+  );
+  return rows.at(0) ?? { confirmStamp: 0, cycleId: null, boughtCycle: null, confirmedCycle: null, phase: null, contractId: null, asteroidWaypoint: null };
+}
+
 /** Every ship's `stamp` as it is now: opaque to a caller, and different after each start, continuation, interruption and end. */
 export async function readStamps(pool: Pool, confirmed: ConfirmedCycles): Promise<(shipSymbol: string) => string> {
   const { rows } = await pool.query<{ ship_symbol: string; confirm_stamp: number; cycle_id: string | null }>(
     `SELECT ship_symbol, confirm_stamp, cycle_id FROM ship_task`
   );
-  const stamps = new Map(rows.map((r) => [r.ship_symbol, `${String(r.confirm_stamp)}${confirmed.runs(r.ship_symbol, r.cycle_id) ? "r" : ""}`]));
+  const stamps = new Map(rows.map((r) => [r.ship_symbol, stampValue(r.confirm_stamp, confirmed.runs(r.ship_symbol, r.cycle_id))]));
   return (shipSymbol) => stamps.get(shipSymbol) ?? "0";
 }

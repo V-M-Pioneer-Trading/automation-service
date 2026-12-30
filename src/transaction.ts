@@ -9,6 +9,15 @@ import type { Pool, PoolClient } from "pg";
 export async function withTransaction<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try {
+    return await inTransaction(client, fn);
+  } finally {
+    client.release();
+  }
+}
+
+/** `withTransaction` on a client the caller checked out, and releases. */
+export async function inTransaction<T>(client: PoolClient, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  try {
     await client.query("BEGIN");
     const result = await fn(client);
     await client.query("COMMIT");
@@ -20,7 +29,5 @@ export async function withTransaction<T>(pool: Pool, fn: (client: PoolClient) =>
       // Ignore rollback errors so we don't mask the original failure.
     }
     throw err;
-  } finally {
-    client.release();
   }
 }

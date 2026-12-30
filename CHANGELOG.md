@@ -8,6 +8,13 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## The operator confirms a proposal and the ship runs that one cycle (meta#484, part 3 of 3)
+
+- New `POST /autopilot/ships/:shipSymbol/cycle` (operator only): in armed Shadow it starts one cycle of one ship, or continues or replaces an interrupted one. A refusal is a `409` with a code and writes nothing, except that a press for an interrupted contract fulfilled by hand ends its cycle.
+- The press judges by the evaluation again, reads the stored copy only, and sends nothing itself. A repeated press starts one cycle.
+- `proposal` of an evaluation now also answers for a ship with an interrupted task. New cycle outcome `replaced`.
+- An interrupted contract's own reserved spend no longer blocks the work that would replace it, and an accepted contract is judged by what the game still owes.
+
 ## The scheduler can run one confirmed cycle in Shadow (meta#484, part 2 of 3)
 
 - In Shadow the one ship of a confirmed cycle is driven to the end of that cycle; every other ship is only previewed. No route confirms a cycle yet.

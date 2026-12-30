@@ -404,7 +404,7 @@
               }
             ],
             "nullable": true,
-            "description": "What the planner would assign to the ship now (meta#484); null when nothing, and for a ship that has a task or was not evaluated. Always sent."
+            "description": "What a press would start as the proposal (meta#484): the interrupted task where a press for it would be accepted, else what the planner would assign to an idle or interrupted ship; null when nothing, for a ship with a running cycle or a Live task, and for one not evaluated. Always sent."
           },
           "unable": {
             "items": {
@@ -2442,6 +2442,130 @@
                       "contract",
                       "scout"
                     ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/automation/v1/autopilot/ships/{shipSymbol}/cycle": {
+      "post": {
+        "operationId": "ConfirmCycle",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShipTaskChangeAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "shipSymbol is not a ship symbol; or the body is not kind, target, proposal and stamp",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "only an operator may confirm a cycle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "disarmed, live, paused, outdated, manual, unknown-ship, already-running, system-not-charted, cannot-do, pinned, proposal-changed or not-offered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "a store the press reads did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the stored copy does not exist yet, the database is busy, or the service is shutting down",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "Confirms one cycle of one ship in armed shadow (meta#484): the autopilot drives that ship until the cycle ends (a\nmining run, one contract delivery with its fulfil on the last, or one scout read), and no other. The body is\n`{ \"kind\", \"target\", \"proposal\", \"stamp\" }`: the work as the evaluation listed it, whether it was pressed as the\nproposal, and the evaluation's `stamp` for the ship. On an interrupted task the same kind and target continues it;\nanother listed option ends it first. The press sends nothing itself. A repeat of the press that started the running\ncycle answers that cycle. Operator only, like take. The 409 messages are the codes, first match wins: `disarmed`,\n`live`, `paused`, `outdated`, `manual`, `unknown-ship`, `already-running`, `system-not-charted`, `cannot-do`,\n`pinned`, `proposal-changed`, `not-offered`. A refused press writes nothing, except that one for an interrupted\ncontract fulfilled by hand ends that cycle.",
+        "tags": [
+          "autopilot"
+        ],
+        "security": [
+          {
+            "clerk": [
+              "fleet:control"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "shipSymbol",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-auth": "fleet:control",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "target",
+                  "proposal",
+                  "stamp"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "mining",
+                      "contract",
+                      "scout"
+                    ]
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "proposal": {
+                    "type": "boolean"
+                  },
+                  "stamp": {
+                    "type": "string"
                   }
                 }
               }

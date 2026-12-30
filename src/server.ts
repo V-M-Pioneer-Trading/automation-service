@@ -18,14 +18,16 @@ import { CopyDifferenceCursor, CopyDifferenceSource } from "./copyDifferences";
 import { CopyReconciler } from "./copyReconcile";
 import { declaring, HELD_BODY_ERROR, routePolicy, type Registrar } from "./auth";
 import { AutopilotLifecycle, LifecycleClosedError } from "./autopilotLifecycle";
-import { ConfirmedCycles, readStamps } from "./confirmedCycles";
+import { createPress } from "./press";
+import { confirmedCycleOf } from "./pauseState";
+import { ConfirmedCycles, purchaseWasSent, readStamps } from "./confirmedCycles";
 import { AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
 import { systemClock } from "./clock";
 import type { ServiceConfig } from "./config";
 import { configFromEnv, fetchStartupToken, resolveM2MTokenSource } from "./config";
 import { ContractRepo } from "./contractRepo";
-import { AUTOPILOT_LOCAL, EVENTS_LOCAL, HttpError, OBSERVABILITY_LOCAL, PLANNER_LOCAL } from "./controllers/support";
+import { AUTOPILOT_LOCAL, type AutopilotDeps, EVENTS_LOCAL, HttpError, OBSERVABILITY_LOCAL, PLANNER_LOCAL } from "./controllers/support";
 import { createPool, migrate } from "./db";
 import { EventLog } from "./eventLog";
 import { acceptByHand, listContractDecisions } from "./contractDecisions";
@@ -42,6 +44,7 @@ import { ObservationRepo } from "./observations";
 import { Planner } from "./planner";
 import { RegisterRoutes } from "./generated/routes";
 import { FleetScheduler } from "./scheduler";
+import type { ShipTask } from "./shipTaskRepo";
 import { ShipTaskRepo } from "./shipTaskRepo";
 import { installShutdownHandlers, shutdownGracefully, type ShutdownSteps } from "./shutdown";
 import { WebhookDelivery } from "./webhookDelivery";
@@ -339,15 +342,30 @@ export function createApp(options: AppOptions) {
         : null,
   };
   app.locals[EVENTS_LOCAL] = { events };
+  const evaluationDeps =
+    gameClients !== null && planner !== null
+      ? {
+          clients: gameClients,
+          planner,
+          tasks,
+          contracts,
+          marketIntel,
+          clock,
+          stamps: () => readStamps(pool, confirmed),
+          cycleState: (task: ShipTask) => confirmedCycleOf(task, state.getMode(), confirmed.runs(task.shipSymbol, task.cycleId)),
+          purchaseSent: (shipSymbol: string, cycle: string | null) => purchaseWasSent(pool, shipSymbol, cycle),
+        }
+      : null;
+  if (evaluationDeps !== null && scheduler !== null) {
+    const press = createPress({ evaluation: evaluationDeps, pool, clock, state, lifecycle, scheduler, confirmed });
+    (app.locals[AUTOPILOT_LOCAL] as AutopilotDeps).press = press;
+  }
   app.locals[PLANNER_LOCAL] = {
     knobs,
     events,
     observations,
     scheduler,
-    evaluate:
-      gameClients !== null && planner !== null
-        ? (symbols: string[]) => evaluateShips({ clients: gameClients, planner, tasks, contracts, marketIntel, clock, stamps: () => readStamps(pool, confirmed) }, symbols)
-        : null,
+    evaluate: evaluationDeps === null ? null : (symbols: string[]) => evaluateShips(evaluationDeps, symbols),
   };
   app.locals[OBSERVABILITY_LOCAL] = { metrics: metricsRepo, anomalies: anomalyRepo, events, clock };
   const omitted = new Set<string>();
@@ -358,6 +376,7 @@ export function createApp(options: AppOptions) {
     omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/autopilot");
     omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/pin");
     omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/unpin");
+    omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/cycle");
     omitted.add("GET /api/automation/v1/autopilot/contracts");
     omitted.add("POST /api/automation/v1/autopilot/contracts/:contractId/accept");
     omitted.add("GET /api/automation/v1/autopilot/ships/:shipSymbol/hand-control");
