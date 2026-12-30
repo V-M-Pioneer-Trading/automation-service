@@ -123,7 +123,7 @@ describe("the sell market tick (meta#393)", () => {
       { shipSymbol: SHIP, tradeSymbol: "IRON_ORE", outOfRange: 1 },
     ]);
     // Only the cycle identity is new (meta#476): updated_at stands, so the idle clock keeps running.
-    expect(await rig.tasks().get(SHIP)).toEqual({ ...before, cycleId: expect.any(String) as string });
+    expect(await rig.tasks().get(SHIP)).toEqual({ ...before, cycleId: expect.any(String) as string, cycleBeganAt: expect.any(Date) as Date });
     const idle = shipChecks(await rig.tasks().getOrCreate(SHIP), await new KnobRepo(rig.pool).getValues());
     expect(idle.map((a) => a.type)).toContain("ship_idle");
   });

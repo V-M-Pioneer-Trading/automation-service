@@ -36,6 +36,7 @@ const task = (overrides: Partial<ShipTask> = {}): ShipTask => ({
   manual: false,
   pinnedKind: null,
   cycleId: null,
+  cycleBeganAt: null,
   ...overrides,
 });
 
@@ -170,6 +171,7 @@ describe("scout ticks", () => {
     expect(result).toEqual({
       task: task({ taskKind: "mining", phase: "TRAVEL_TO_ASTEROID", asteroidWaypoint: null }),
       event: "scout_market_refresh",
+      finished: true,
       detail: { shipSymbol: "SHIP-1", waypoint: "X1-MARKET", tradeGoodsCount: 2 },
       observations: { marketsRefreshed: ["X1-MARKET"] },
     });

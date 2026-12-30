@@ -84,6 +84,8 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS pinned_kind TEXT`);
   // meta#476: the identity of the work under way. An image from before it leaves it on the rows, so roll forward only.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS cycle_id TEXT`);
+  // When that identity was made (meta#492): set and cleared with it.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS cycle_began_at TIMESTAMPTZ`);
   // meta#484: a confirmed cycle (confirmedCycles.ts, the only writer). Nothing here says a cycle runs: that is memory.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirmed_cycle TEXT`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirm_stamp INTEGER NOT NULL DEFAULT 0`);

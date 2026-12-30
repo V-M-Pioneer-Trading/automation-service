@@ -467,7 +467,7 @@ for callers who look there first.
 - **Every action that can move credits is labelled.** `X-Work-Kind` (the task's kind), `X-Work-Cycle`,
   `X-Work-Contract` on contract work. Orbit, dock, navigate, survey, extract and deliver carry them too. An action on
   the unlabelled client does not compile; the FSMs get a labelled one from `FleetScheduler.advance`. `forWork` is called
-  in three places: `advance`, discovery's accept and the press. Never add a non-GET request beside `send`:
+  in four places: `advance`, discovery's accept, the press and the cycle report. Never add a non-GET request beside `send`:
   `workLabel.test.ts` walks the clients' keys.
 - **No step without a stored identity.** `ship_task.cycle_id` is made in one place, `ShipTaskRepo.ensureCycle`, called
   by `stepShip` when the row has none: after the wait check, before the last Pause check, outside the `try` around
@@ -478,9 +478,9 @@ for callers who look there first.
   skipped. Restart, pause, abort, a step back to travel and hand work that keeps the task keep it.
   **Known limit:** after a lost answer to the last delivery with a lagging copy, the fulfil can carry an identity of its
   own; the contract id still ties it to its contract.
-- **An accept** is one send with no ship task: cycle `accept-<contractId>` (`acceptLabel`).
+- **An accept** is one send with no ship task: cycle `accept-<contractId>` (`acceptLabel`, `workLabel.ts`).
 - **Roll forward only.** An older image sends no labels, so its money is booked as by hand, and it leaves identities on
-  the rows that a later cycle would reuse. If it was rolled back anyway, run `UPDATE ship_task SET cycle_id = NULL` with
+  the rows that a later cycle would reuse. If it was rolled back anyway, run `UPDATE ship_task SET cycle_id = NULL, cycle_began_at = NULL` with
   the service stopped before the new image starts.
 - **`profit_drop`** judges `money.net - byHandNet - unattributedNet` per hour of `GET /earnings?hours=6` (5 s). The
   answer is checked before it is judged, and every failure is one `earnings_read_error` line and no reason: a throw
@@ -969,7 +969,24 @@ any `detail.actor` in the body.
   `save()` and `recordFailure()` never list it, and back stamps `updated_at`.
   `ship_task.pinned_kind` (meta#192) is the same: only the pin routes write it (`setPin`),
   `save()` and `recordFailure()` never list it, unpin stamps `updated_at`; no CHECK, the route validates.
-  `ship_task.cycle_id` (meta#476) is made by `ensureCycle` only, without stamping `updated_at`, and cleared by `save()` of an ended cycle.
+  `ship_task.cycle_id` (meta#476) is made by `ensureCycle` only, without stamping `updated_at`, and cleared by `save()` of an ended cycle; `cycle_began_at` (meta#492) with it.
+
+## The route of a cycle and the finish report (meta#492)
+
+- **`workLabel.ts` is the one place that names a label and its route** (`X-Work-From`, `-To`, `-Good`): `labelOf(task)`
+  and `acceptLabel(contract)`. Mining: field, sell market (none until chosen), no good. Contract and accept: procurement
+  market, destination, good. Scout: the system, nothing else. A part is trimmed, and left out when it is then empty or
+  not 1 to 64 printable ASCII characters, because agent-service and fleet-service refuse that with a 400. The `switch`
+  has no default: a new kind does not compile until it names its route.
+- **`ship_task.cycle_began_at` goes with `cycle_id`**: written by `ensureCycle` only when it makes the identity, null
+  wherever the identity becomes null. A press that continues a cycle keeps it.
+- **A finished cycle is what a state machine says** (`TickResult.finished`): a mining run that sold something, **every**
+  contract delivery (the last too, never the fulfil, which cannot tell who delivered), a scout routine's end. Abandoned,
+  taken, skipped, hand-settled and discarded work is not finished.
+- **The report** (`POST /earnings/cycles` on agent-service) is the last thing of `stepShip`, after the save and the
+  event, with the task as it was before the step: one try, 2 s (a machine token to be fetched comes on top), a failure
+  is one log line (`cycle_report_error`). Nothing stores or repeats it: a lost report only undercounts.
+- **Known limit:** a task that survives a universe reset can still spend under its old route.
 
 ## Upstream services and SpaceTraders facts
 

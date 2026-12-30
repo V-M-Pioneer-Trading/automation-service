@@ -8,6 +8,11 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## The label names the route, and finished cycles are reported (meta#492)
+
+- Every labelled call also says where the cycle takes its cargo from, where it goes and what it is.
+- A finished mining run, contract delivery or scout assignment is reported to agent-service once. Task reads carry `cycleBeganAt`.
+
 ## A contract ship buys only what it can fly to (meta#490)
 
 - Before a purchase the delivery point must be in range in the ship's own flight mode, with a full tank too. If it is not, nothing is bought and the contract goes back at once (`delivery_out_of_range`; a confirmed cycle ends `out-of-range`). Goods already aboard are kept with the contract.

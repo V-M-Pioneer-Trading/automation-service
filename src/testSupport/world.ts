@@ -108,6 +108,7 @@ export class World {
     for (const { nav } of this.ships.values()) {
       if (nav.status === "IN_TRANSIT" && this.clock.now() >= new Date(nav.route.arrival)) nav.status = "IN_ORBIT";
     }
+    if (url === "/earnings/cycles") return { status: 204, body: {} };
     if (url === "/copy/ships") return ok([...this.ships.values()]);
     if (url.startsWith("/copy/ships/")) return ok(this.ships.get(url.slice("/copy/ships/".length)));
     if (url === "/copy/agent") return ok({ credits: 1_000_000 });

@@ -1,6 +1,7 @@
 import type { ContractRecord, ContractRepo, ContractStatus } from "./contractRepo";
 import type { EventLog } from "./eventLog";
-import { acceptLabel, type Contract, type ShipSnapshot, type UnlabelledClients } from "./gameClients";
+import { type Contract, type ShipSnapshot, type UnlabelledClients } from "./gameClients";
+import { acceptLabel } from "./workLabel";
 import { contextOf, type ContractEvaluation, type Planner } from "./planner";
 import { isMarketplace, sellsFuel } from "./refuelPoints";
 import { deliverableRows } from "./goneContract";
@@ -109,7 +110,7 @@ export async function discoverAndEvaluateContracts(deps: {
     }
     // Checked again right before the spend: the evaluation event above is an await a Pause can land in.
     if (!isArmedLive()) return;
-    await clients.forWork(acceptLabel(contract.id)).acceptContract(contract.id);
+    await clients.forWork(acceptLabel(record)).acceptContract(contract.id);
     await contracts.record(record);
     committed += committedContractSpend([{ ...record, unitsToBuy: record.unitsRequired }]);
     credits += onAccepted;

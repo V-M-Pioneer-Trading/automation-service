@@ -18,6 +18,7 @@ import { ContractRepo } from "./contractRepo";
 import { DispatchLock } from "./dispatchLock";
 import { DwellTracker } from "./dwellTracker";
 import { describeFailure, logFailure } from "./failureDetail";
+import { labelOf } from "./workLabel";
 import { advanceContractTask, contractCargoAtStake, startContractTask, type PurchaseGuard } from "./contractTask";
 import { EventLog } from "./eventLog";
 import type { Contract, ShipSnapshot, UnlabelledClients, UpstreamFailureKind } from "./gameClients";
@@ -639,7 +640,7 @@ export class FleetScheduler {
     // Outside the try around `advance`: a failed write sends nothing and counts nothing against the target. From here
     // on the step works with the task that holds it, or a save would write null back.
     if (task.cycleId === null) {
-      task = { ...task, cycleId: await tasks.ensureCycle(shipSymbol) };
+      task = { ...task, ...(await tasks.ensureCycle(shipSymbol)) };
       if (!this.mayGoOn(walk)) return;
     }
 
@@ -746,6 +747,20 @@ export class FleetScheduler {
     await this.recordObservations(result.observations, shipSymbol);
     if (!isIdle(task) && isIdle(result.task)) await this.recordDwell(task);
     await events.append(result.event, result.detail);
+    // Last, after the save and the event (meta#492), with the task as it was before the step.
+    if (result.finished === true) await this.reportFinished(task);
+  }
+
+  /** Tells agent-service a cycle is finished: one try. A lost report only undercounts, so a failure is one log line. */
+  private async reportFinished(task: ShipTask): Promise<void> {
+    const { cycleId, cycleBeganAt } = task;
+    // A cycle that was running when the start came to be stored has none, and is not reported.
+    if (cycleId === null || cycleBeganAt === null) return;
+    try {
+      await this.deps.clients.forWork(labelOf({ ...task, cycleId })).finishCycle(cycleBeganAt);
+    } catch (err) {
+      logFailure("cycle_report_error", err);
+    }
   }
 
   /**
@@ -813,8 +828,9 @@ export class FleetScheduler {
   /** One FSM step for whatever kind of task the ship is running. */
   private async advance(task: ShipTask, ship: ShipSnapshot, purchase: PurchaseGuard): Promise<TickResult | null> {
     const { clients, clock, contracts } = this.deps;
-    if (task.cycleId === null) throw new Error(`task of ${task.shipSymbol} has no cycle identity`);
-    const labelled = clients.forWork({ kind: task.taskKind, cycle: task.cycleId, contract: task.contractId });
+    const { cycleId } = task;
+    if (cycleId === null) throw new Error(`task of ${task.shipSymbol} has no cycle identity`);
+    const labelled = clients.forWork(labelOf({ ...task, cycleId }));
     const ctx = { task, ship, clients: labelled, clock };
     switch (task.taskKind) {
       case "mining":

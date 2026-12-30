@@ -72,6 +72,7 @@ const world = (phase: TaskPhase, nav: Partial<ShipSnapshot["nav"]>) => {
     manual: false,
     pinnedKind: null,
     cycleId: null,
+    cycleBeganAt: null,
   };
   const advance = async (calls = 1) => {
     for (let i = 0; i < calls; i++) {

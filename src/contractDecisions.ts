@@ -4,7 +4,8 @@ import { ContractRepo, type ContractRecord, type ContractStatus } from "./contra
 import type { AutopilotState } from "./autopilotState";
 import { EventLog } from "./eventLog";
 import { logFailure } from "./failureDetail";
-import { acceptLabel, CopyNotFilledError, HAND_ACCEPT_TIMEOUT_MS, UpstreamCallError, type Contract, type UnlabelledClients } from "./gameClients";
+import { CopyNotFilledError, HAND_ACCEPT_TIMEOUT_MS, UpstreamCallError, type Contract, type UnlabelledClients } from "./gameClients";
+import { acceptLabel } from "./workLabel";
 import type { KnobRepo } from "./knobs";
 import { contractBreachesReserveFloor, floorCredits } from "./scoring";
 import type { ShipTaskRepo } from "./shipTaskRepo";
@@ -291,7 +292,7 @@ async function press(deps: Omit<ContractDecisionDeps, "state" | "tasks">, contra
 
     let failure: "unknown" | "refused" = "unknown";
     try {
-      await clients.forWork(acceptLabel(contractId)).acceptContract(contractId, HAND_ACCEPT_TIMEOUT_MS);
+      await clients.forWork(acceptLabel(row)).acceptContract(contractId, HAND_ACCEPT_TIMEOUT_MS);
     } catch (err) {
       if (!(err instanceof UpstreamCallError)) throw err; // the marker stands: the next press is blocked
       logFailure("contract_hand_accept_error", err);

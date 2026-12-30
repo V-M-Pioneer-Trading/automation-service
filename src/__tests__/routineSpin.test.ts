@@ -65,6 +65,7 @@ const emptyTask = {
   manual: false,
   pinnedKind: null,
   cycleId: null,
+  cycleBeganAt: null,
 };
 
 describe("a routine that never reaches an action", () => {

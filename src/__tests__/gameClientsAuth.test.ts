@@ -44,7 +44,7 @@ describe("gameClients outbound credential", () => {
     const clients = clientsFor({ getToken: () => Promise.resolve(`${KNOWN_TOKEN}-${String(++n)}`) }, upstream.url);
 
     await clients.getShip("MINING-1");
-    await clients.forWork({ kind: "mining", cycle: "cycle-1", contract: null }).orbit("MINING-1");
+    await clients.forWork({ kind: "mining", cycle: "cycle-1", contract: null, from: null, to: null, good: null }).orbit("MINING-1");
 
     expect(upstream.calls.map((c) => c.headers.authorization)).toEqual([
       `Bearer ${KNOWN_TOKEN}-1`,

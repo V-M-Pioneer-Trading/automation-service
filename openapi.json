@@ -885,6 +885,12 @@
             "nullable": true,
             "description": "The identity of the work under way (meta#476), sent with every action as `X-Work-Cycle`: one mining cycle, one\ncontract trip with its delivery, one scout assignment. Null until the next step makes one (`ensureCycle`)."
           },
+          "cycleBeganAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When `cycleId` was made (meta#492), null with it, and for a cycle that was running when the column came."
+          },
           "updatedAt": {
             "type": "string",
             "format": "date-time",
@@ -940,6 +946,7 @@
           "cycleTravelDistance",
           "cycleUnitsExtracted",
           "cycleId",
+          "cycleBeganAt",
           "updatedAt",
           "manual",
           "pinnedKind",
@@ -1060,6 +1067,12 @@
             "nullable": true,
             "description": "The identity of the work under way (meta#476), sent with every action as `X-Work-Cycle`: one mining cycle, one\ncontract trip with its delivery, one scout assignment. Null until the next step makes one (`ensureCycle`)."
           },
+          "cycleBeganAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When `cycleId` was made (meta#492), null with it, and for a cycle that was running when the column came."
+          },
           "updatedAt": {
             "type": "string",
             "format": "date-time",
@@ -1109,6 +1122,7 @@
           "cycleTravelDistance",
           "cycleUnitsExtracted",
           "cycleId",
+          "cycleBeganAt",
           "updatedAt",
           "manual",
           "pinnedKind"

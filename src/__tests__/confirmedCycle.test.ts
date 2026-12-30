@@ -232,7 +232,8 @@ describe("a confirmed cycle (meta#484)", () => {
 
       await until(app, async () => isIdle(await row()));
 
-      expect(posts().every((c) => c.url.startsWith(`/ships/${SHIP}/`))).toBe(true);
+      // The one other send is the finished cycle's report (meta#492).
+      expect(posts().every((c) => c.url === "/earnings/cycles" || c.url.startsWith(`/ships/${SHIP}/`))).toBe(true);
       expect(await tasks().get(OTHER)).toBeNull();
       expect((await events("planner_shadow_assignment")).map((e) => e.shipSymbol)).toContain(OTHER);
       expect(await events("planner_assignment")).toEqual([]);
