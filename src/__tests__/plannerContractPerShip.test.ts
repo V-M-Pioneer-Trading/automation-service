@@ -1,7 +1,7 @@
 import type { Pool } from "pg";
 import { ContractRepo, type ContractRecord } from "../contractRepo";
 import { createPool, migrate } from "../db";
-import type { GameClients, ShipSnapshot, WaypointSummary } from "../gameClients";
+import type { Contract, GameClients, ShipSnapshot, WaypointSummary } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
 import { ObservationRepo } from "../observations";
@@ -11,6 +11,7 @@ import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { resetDatabase } from "../testSupport/resetDatabase";
+import { liveContracts } from "../testSupport/liveContracts";
 
 // meta#321: a contract is scored from each ship's own position, not from the route of the ship that discovered it.
 const NOW = new Date("2026-01-01T00:00:00Z");
@@ -51,6 +52,7 @@ describe("contracts scored per ship (meta#321)", () => {
     contracts = new ContractRepo(pool, new FakeClock(NOW));
     calls = [];
     const clients: GameClients = fakeGameClients({
+      getContracts: () => Promise.resolve(liveContracts("C-1")),
       getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
       getSystemWaypoints: () => {
         calls.push("getSystemWaypoints");
@@ -166,6 +168,7 @@ describe("contracts scored per ship (meta#321)", () => {
     const credits = rows[0].value + 100_000;
     planner = new Planner(
       fakeGameClients({
+        getContracts: () => Promise.resolve(liveContracts("C-1")),
         getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
         getSystemWaypoints: () => Promise.resolve([waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]), waypoint("X1-MARKET", "PLANET", 10, ["MARKETPLACE"]), waypoint("X1-FAR", "PLANET", 60, ["MARKETPLACE"])]),
         getAgent: () => Promise.resolve({ credits }),
@@ -191,5 +194,80 @@ describe("contracts scored per ship (meta#321)", () => {
     await contracts.record(contract());
     expect(await callsFor()).toEqual(without);
     expect(without.length).toBeGreaterThan(0);
+  });
+});
+
+// meta#473: an accepted row outlives its contract (deadline, or the weekly reset), and must not be assigned then.
+describe("an accepted contract that is gone is not assigned (meta#473)", () => {
+  let pool: Pool;
+  let planner: Planner;
+  let offered: () => Promise<Contract[]>;
+
+  beforeAll(async () => {
+    pool = createPool(databaseUrl());
+    await migrate(pool);
+  });
+  afterAll(async () => {
+    await pool.end();
+  });
+  beforeEach(async () => {
+    await resetDatabase(pool);
+    const clock = new FakeClock(NOW);
+    const contracts = new ContractRepo(pool, clock);
+    offered = () => Promise.resolve([]);
+    const clients: GameClients = fakeGameClients({
+      getContracts: () => offered(),
+      getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
+      getSystemWaypoints: () => Promise.resolve([waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]), waypoint("X1-BELT", "ASTEROID_FIELD", 20), waypoint("X1-MARKET", "PLANET", 10, ["MARKETPLACE"])]),
+      getAgent: () => Promise.resolve({ credits: 1_000_000 }),
+    });
+    planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, clock), contracts, new MarketIntelRepo(pool, clock), new ShipTaskRepo(pool, clock));
+    await contracts.record({
+      contractId: "C-1",
+      tradeSymbol: "IRON_ORE",
+      destinationWaypoint: "X1-MARKET",
+      unitsRequired: 30,
+      totalPayment: 100_000,
+      status: "accepted",
+      expectedProfit: 90_000,
+      cycleHours: 1,
+      travelDistance: 10,
+      procurementMarket: "X1-MARKET",
+      operatorAccepted: false,
+    });
+  });
+
+  const stored = (msLeft: number): Contract => ({
+    factionSymbol: "COSMIC",
+    type: "PROCUREMENT",
+    expiration: NOW.toISOString(),
+    id: "C-1",
+    accepted: true,
+    fulfilled: false,
+    terms: {
+      deadline: new Date(NOW.getTime() + msLeft).toISOString(),
+      payment: { onAccepted: 0, onFulfilled: 100_000 },
+      deliver: [{ tradeSymbol: "IRON_ORE", destinationSymbol: "X1-MARKET", unitsRequired: 30, unitsFulfilled: 0 }],
+    },
+    deadlineToAccept: NOW.toISOString(),
+  });
+  const assign = () => planner.assignTarget({ ship: NEAR, now: NOW, fleet: [NEAR] });
+
+  it.each([
+    ["its deadline has passed", () => [stored(-1000)]],
+    ["the stored copy no longer lists it (a row of an earlier universe)", () => []],
+  ])("not when %s", async (_why, list) => {
+    offered = () => Promise.resolve(list());
+    expect((await assign()).kind).not.toBe("contract");
+  });
+
+  it("while it can still be delivered", async () => {
+    offered = () => Promise.resolve([stored(3_600_000)]);
+    expect(await assign()).toMatchObject({ kind: "contract", contract: { contractId: "C-1" } });
+  });
+
+  it("no contract when the stored contracts cannot be read, and the other work goes on", async () => {
+    offered = () => Promise.reject(new Error("copy down"));
+    expect((await assign()).kind).toBe("mine");
   });
 });

@@ -3,15 +3,8 @@ import type { EventLog } from "./eventLog";
 import { acceptLabel, type Contract, type ShipSnapshot, type UnlabelledClients } from "./gameClients";
 import { contextOf, type ContractEvaluation, type Planner } from "./planner";
 import { isMarketplace, sellsFuel } from "./refuelPoints";
-import type { GoneContract } from "./manualTaskDrop";
+import { deliverableRows } from "./goneContract";
 import { committedContractSpend, contractBreachesReserveFloor } from "./scoring";
-
-/** A contract that is not in the copy or past its deadline can no longer be delivered. */
-export const goneContract = (game: Contract | undefined, now: Date): GoneContract => {
-  if (game === undefined) return "dead";
-  if (game.fulfilled) return "fulfilled";
-  return Date.parse(game.terms.deadline) > now.getTime() ? "live" : "dead";
-};
 
 /**
  * Discovers contracts not yet seen, evaluates each deterministically
@@ -85,9 +78,7 @@ export async function discoverAndEvaluateContracts(deps: {
   // The reserve floor (meta#465) holds back what assigned contracts, and accepted ones nobody works yet, have still to
   // buy. An accepted row counts only while the game can still be delivered to it: the table keeps expired ones and
   // those of an earlier universe.
-  const unworked = (await contracts.listAccepted()).filter(
-    (row) => goneContract(offered.find((c) => c.id === row.contractId), now) === "live"
-  );
+  const unworked = deliverableRows(await contracts.listAccepted(), offered, now);
   let committed =
     context.committedCredits +
     committedContractSpend(unworked.map((row) => ({ ...row, unitsToBuy: row.unitsRequired })));

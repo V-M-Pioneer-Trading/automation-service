@@ -15,6 +15,7 @@ import { idleTask, ShipTaskRepo, type ShipTask, type TaskKind } from "../shipTas
 import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients, type FakeClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
+import { liveContracts } from "../testSupport/liveContracts";
 import { resetDatabase } from "../testSupport/resetDatabase";
 
 /**
@@ -502,7 +503,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
     const realBuild = () => {
       const clients = fakeGameClients({
         getShips: () => Promise.resolve([{ ...ship(), nav: { ...ship().nav, waypointSymbol: "X1-HOME" } }]),
-        getContracts: () => Promise.resolve([]),
+        getContracts: () => Promise.resolve(liveContracts("C-RICH")),
         getKnownSystems: () => Promise.resolve([{ symbol: "X1", charted: true }]),
         getAgent: () => Promise.resolve({ credits: 1_000_000 }),
         getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),

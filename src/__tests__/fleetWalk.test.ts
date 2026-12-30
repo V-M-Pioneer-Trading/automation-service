@@ -18,6 +18,7 @@ import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients, type FakeClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
+import { liveContracts } from "../testSupport/liveContracts";
 import { resetDatabase } from "../testSupport/resetDatabase";
 
 /**
@@ -375,6 +376,7 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
       const contracts = new ContractRepo(pool, clock);
       await contracts.record(contract("C-1"));
       await contracts.record(contract("C-2"));
+      offered = liveContracts("C-1", "C-2");
       credits = 70_000; // 70,000 - 40,000 >= 20,000; with C-1 committed: 70,000 - 40,000 - 40,000 < 20,000
       put(miner("A-1", "X1-MARKET"), miner("B-2", "X1-MARKET"));
       state.arm("live");
@@ -391,6 +393,7 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
       await contracts.record(contract("C-W", { status: "assigned" }));
       await contracts.record(contract("C-1"));
       await contracts.record(contract("C-2"));
+      offered = liveContracts("C-1", "C-2");
       // C-W reserves 40,000 while unbought: 110,000 - 40,000 - 40,000 >= 20,000 for one claim, not for a second.
       credits = 110_000;
       put(miner("A-WORK", "X1-MARKET"), miner("B-2", "X1-MARKET"), miner("C-3", "X1-MARKET"));
@@ -449,6 +452,7 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
     it("two ships that both want the same contract: one claim, one purchase", async () => {
       await new ContractRepo(pool, clock).record(contract("C-1"));
       put(miner("A-1", "X1-MARKET"), miner("B-2", "X1-MARKET"));
+      offered = liveContracts("C-1");
       state.arm("live");
       const s = build();
       for (let i = 0; i < 6; i++) await s.forceTick();

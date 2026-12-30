@@ -1,4 +1,6 @@
 import type { ContractRecord, ContractRepo } from "./contractRepo";
+import { logFailure } from "./failureDetail";
+import { deliverableRows } from "./goneContract";
 import { UpstreamCallError, type Contract, type GameReads, type MarketData, type ShipSnapshot, type WaypointSummary } from "./gameClients";
 import type { KnobRepo, KnobValues } from "./knobs";
 import type { MarketIntel, MarketIntelRepo } from "./marketIntelRepo";
@@ -448,7 +450,7 @@ export class Planner {
     walk?: PlannerWalk;
   }): Promise<TargetAssignment> {
     const { ship, now, pin = null, fleet, walk } = params;
-    const [context, acceptedContracts, marketIntel, tasks] = await Promise.all([
+    const [context, accepted, marketIntel, tasks] = await Promise.all([
       walk === undefined ? this.loadContext(ship.nav.systemSymbol, fleet) : this.walkContext(walk, ship.nav.systemSymbol, fleet),
       this.contracts.listAccepted(),
       this.marketIntel.getAll(),
@@ -456,6 +458,7 @@ export class Planner {
       this.tasks.listAll(),
     ]);
 
+    const acceptedContracts = await this.stillDeliverable(accepted, now);
     const scored = this.scoreKinds(ship, now, context, acceptedContracts, marketIntel, claimedMarkets(tasks, ship.symbol, fleet));
     const { mining } = scored;
     const choice = chooseTarget(scored, ship, pin);
@@ -512,6 +515,23 @@ export class Planner {
         ...(isStuck(ship, context.routeWaypoints) ? { noExitInReach: true } : {}),
       }),
     };
+  }
+
+  /**
+   * The accepted rows the stored copy of the game's contracts still shows deliverable (meta#473): a store read, only
+   * when there is a row to judge. Without that read none is known to be deliverable, so this decision gets no contract:
+   * one lost tick is cheaper than a purchase for an expired one. Nothing is written, so the next tick asks again.
+   */
+  private async stillDeliverable(accepted: ContractRecord[], now: Date): Promise<ContractRecord[]> {
+    if (accepted.length === 0) return accepted;
+    let offered: Contract[];
+    try {
+      offered = await this.clients.getContracts();
+    } catch (err) {
+      logFailure("planner_assignment_contracts_error", err);
+      return [];
+    }
+    return deliverableRows(accepted, offered, now);
   }
 
   /**

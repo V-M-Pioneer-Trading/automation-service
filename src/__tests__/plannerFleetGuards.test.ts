@@ -14,6 +14,7 @@ import { ShipTaskRepo, type ContractPhase, type TaskKind } from "../shipTaskRepo
 import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients, type FakeClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
+import { liveContracts } from "../testSupport/liveContracts";
 import { resetDatabase } from "../testSupport/resetDatabase";
 
 // meta#198: the planner guards a fleet of unlike ships needs: the capability mask (R1) and fuel-free ships (R2).
@@ -94,7 +95,7 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
       getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
       getSystemWaypoints: () => Promise.resolve(WAYPOINTS),
       getAgent: () => Promise.resolve({ credits }),
-      getContracts: () => Promise.resolve([]),
+      getContracts: () => Promise.resolve(liveContracts(contract().contractId, "C-A", "C-B")),
     });
     planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, clock), contracts, new MarketIntelRepo(pool, clock), new ShipTaskRepo(pool, clock));
   });

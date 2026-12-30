@@ -118,3 +118,7 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-30 CLAUDE.md:176: was "gates a sell-market pick only" → now also the mining `SELL` step, see src/scheduler.ts; why: meta#532
 - 2026-12-30 README.md:351: was the refusal rule by survey and yield → now the second refusal in a row, see src/miningTask.ts `afterRefusedExtraction`; why: meta#532
 - 2026-12-30 README.md:399: was (no entry) → now the wait at a price-less market, see src/miningTask.ts `dispatchSell`; why: meta#532
+- 2026-12-30 CLAUDE.md:397: was "`assignTarget` does not filter (meta#473)." → now it drops gone contracts, see src/planner.ts `stillDeliverable`; why: meta#473
+- 2026-12-30 README.md:924: was "(the planner itself does not yet drop a dead contract, meta#473)" → removed, see src/planner.ts `stillDeliverable`; why: meta#473
+- 2026-12-30 CHANGELOG.md:11: was (no entry) → now the entry "A contract that is gone is not assigned (meta#473)"; why: CLAUDE.md Conventions ask for an entry
+- 2026-12-30 CLAUDE.md:41: was "`goneContract`, shared with the scheduler" in the contractDiscovery row → now a goneContract.ts row, see src/goneContract.ts; why: meta#473
