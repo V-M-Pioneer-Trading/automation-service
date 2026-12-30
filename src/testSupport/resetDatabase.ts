@@ -17,6 +17,7 @@ const STATE_TABLES = [
   "event_log",
   "ship_task",
   "anomaly",
+  "anomaly_acknowledgement",
   "market_intel",
   "contract",
   "mining_observation",

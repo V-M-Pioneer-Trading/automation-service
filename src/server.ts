@@ -12,6 +12,7 @@ import { ValidateError } from "@tsoa/runtime";
 import type { Server } from "http";
 import type { Pool } from "pg";
 import { AnomalyChecker, AnomalyRepo } from "./anomaly";
+import { AnomalyAcknowledgements } from "./anomalyAcknowledgement";
 import type { AnomalyConfig } from "./anomalyScheduler";
 import { AnomalyScheduler } from "./anomalyScheduler";
 import { CopyDifferenceCursor, CopyDifferenceSource } from "./copyDifferences";
@@ -215,6 +216,7 @@ export function createApp(options: AppOptions) {
   const tasks = new ShipTaskRepo(pool, clock);
   const knobs = new KnobRepo(pool);
   const anomalyRepo = new AnomalyRepo(pool, clock);
+  const acknowledgements = new AnomalyAcknowledgements(pool, clock);
   const contracts = new ContractRepo(pool, clock);
   const observations = new ObservationRepo(pool, clock);
   const marketIntel = new MarketIntelRepo(pool, clock);
@@ -255,7 +257,7 @@ export function createApp(options: AppOptions) {
   // reaches a fleet or anomaly tick.
   const retentionScheduler =
     retention !== undefined
-      ? new RetentionScheduler({ events, observations, clock, intervalMs: retention.intervalMs })
+      ? new RetentionScheduler({ events, observations, acknowledgements, clock, intervalMs: retention.intervalMs })
       : null;
   retentionScheduler?.start();
 
@@ -354,7 +356,7 @@ export function createApp(options: AppOptions) {
     scheduler,
     evaluate: evaluationDeps === null ? null : (symbols: string[]) => evaluateShips(evaluationDeps, symbols),
   };
-  app.locals[OBSERVABILITY_LOCAL] = { anomalies: anomalyRepo, events, clock };
+  app.locals[OBSERVABILITY_LOCAL] = { anomalies: anomalyRepo, acknowledgements, events, clock };
   const omitted = new Set<string>();
   if (scheduler === null) {
     omitted.add("GET /api/automation/v1/autopilot/ships");
@@ -370,7 +372,11 @@ export function createApp(options: AppOptions) {
     omitted.add("POST /api/automation/v1/planner/replan");
     omitted.add("GET /api/automation/v1/planner/evaluation");
   }
-  if (anomalyScheduler === null) omitted.add("GET /api/automation/v1/anomalies/digest");
+  if (anomalyScheduler === null) {
+    omitted.add("GET /api/automation/v1/anomalies/digest");
+    omitted.add("POST /api/automation/v1/anomalies/acknowledge");
+    omitted.add("POST /api/automation/v1/anomalies/unacknowledge");
+  }
   RegisterRoutes(declaring(app as unknown as Registrar, auth, routePolicy, omitted) as never);
 
   // Express' default 404 is an HTML page; every other answer from this service

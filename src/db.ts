@@ -150,6 +150,16 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
     CREATE INDEX IF NOT EXISTS anomaly_detected_at_idx ON anomaly (detected_at DESC)
   `);
 
+  // The operator's acknowledgement of one problem of the digest (meta#513, anomalyAcknowledgement.ts): one row per key.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS anomaly_acknowledgement (
+      dedupe_key TEXT PRIMARY KEY,
+      actor TEXT,
+      acknowledged_at TIMESTAMPTZ NOT NULL,
+      firing_at TIMESTAMPTZ NOT NULL
+    )
+  `);
+
   // Market freshness: one row per marketplace, the last time a ship of ours
   // read its prices while docked there — the only read SpaceTraders answers
   // with trade goods. Read by the planner (scouting value grows with

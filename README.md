@@ -787,6 +787,21 @@ lifecycle](#autopilot-lifecycle)). It is recorded at boot and paged by the
 first anomaly tick through the same redelivery path a missed page takes, so it
 triggers no replan.
 
+### Acknowledging a problem
+
+The operator can say "seen, expected" about one problem: the anomalies of one
+`dedupeKey` (meta#513). Every digest anomaly carries `acknowledgement`
+(`{ actor, at }` or `null`), public like the rest of the digest. It holds as long
+as the problem goes on: no more than 60 minutes (the digest's default window,
+the end included) between two firings. After a longer pause it is a new problem,
+not acknowledged, also on a wider window where the old firings keep their mark
+until the new problem is acknowledged. Only a key the digest lists now can be
+acknowledged (`404` otherwise). Detection, dedupe and webhook delivery never
+look at it. Both changes are logged (`anomaly_acknowledged`,
+`anomaly_acknowledgement_withdrawn`). With
+`anomaly.dedupeCooldownMinutes` at 60 or more, a condition that lasts fires too
+rarely to count as going on.
+
 ### Retention
 
 Another background loop (meta#42) keeps `event_log` and
@@ -794,7 +809,8 @@ Another background loop (meta#42) keeps `event_log` and
 shorten the audit trail at runtime). Each tick (`RETENTION_INTERVAL_MS`,
 default one minute) deletes at most 5,000 rows per table, oldest first, so a
 first run over months of backlog is many short deletes spread over hours, never
-one long lock. It runs whatever the autopilot is doing, shadow included — it
+one long lock. An acknowledgement goes once its `dedupeKey` has not fired
+for as long. It runs whatever the autopilot is doing, shadow included — it
 is housekeeping, not a game action. A failed prune of one table is logged and
 retried on the next tick; it stops neither the other tables' prunes nor any
 other loop.
@@ -942,6 +958,7 @@ host asks the container directly.
 |---|---|
 | `GET /metrics/context?eventLimit=` | Recent events in one bounded response, shaped to fit an AI context window. `rollups` is always `[]` and `rollupLimit` is ignored (meta#476). |
 | `GET /anomalies/digest?windowMinutes=&anomalyLimit=&eventLimit=` | Anomalies plus notable events for a window: lifecycle, terminal task outcomes, silent-degradation failures, dispatch contention, knob changes and clamps, and AI actions. |
+| `POST /anomalies/acknowledge`, `/anomalies/unacknowledge` | `{ dedupeKey }`: [acknowledge a problem](#acknowledging-a-problem), or take it back. |
 | `POST /events` | `{ type, detail }` for an external supervisor. `type` must start with `ai_`, so an external caller can log its own decisions but can never spoof a lifecycle or planner event. `detail.actor` is overwritten with the caller's verified `sub`. |
 
 Invalid lifecycle transitions return `409` naming the current status.
@@ -1007,6 +1024,7 @@ default token (`meta/scripts/mint-dev-token.mjs`) carries them. The
 | public | `GET /planner/knobs`, `/planner/model`, `/planner/evaluation`, `/metrics/context`, `/anomalies/digest`, `GET /autopilot/contracts` | none |
 | public | `GET /health`, `/api/automation/health`, `/api/automation/heartbeat` | none |
 | gated | `POST /autopilot/arm`, `/pause`, `/abort` | `fleet:control` |
+| gated | `POST /anomalies/acknowledge`, `/anomalies/unacknowledge` | `fleet:control` |
 | gated | `POST /autopilot/ships/:s/manual`, `/autopilot/ships/:s/autopilot`, `/autopilot/ships/:s/pin`, `/autopilot/ships/:s/unpin`, `/autopilot/ships/:s/cycle` | `fleet:control`, and `kind: "operator"` |
 | gated | `POST /planner/replan` | `planner:advise` |
 | gated | `POST /autopilot/contracts/:c/accept` | `fleet:control`, and `kind: "operator"` |

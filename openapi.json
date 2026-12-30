@@ -546,6 +546,24 @@
         "type": "object",
         "additionalProperties": true
       },
+      "Acknowledgement": {
+        "properties": {
+          "actor": {
+            "type": "string",
+            "nullable": true,
+            "description": "The verified `sub` of who acknowledged; null if the center named none."
+          },
+          "at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor",
+          "at"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
       "AnomalyType": {
         "type": "string",
         "enum": [
@@ -561,6 +579,7 @@
         "description": "Every anomaly type the service emits. Plain string literals (not `typeof` the emitters' constants):\ntsoa writes this union into `openapi.json`, so a consumer's wording table can be checked against it.\nA new emitter cannot compile without extending it."
       },
       "Anomaly": {
+        "description": "A listed anomaly, and the operator's acknowledgement of its problem (the anomalies of one `dedupeKey`), or null.",
         "properties": {
           "id": {
             "type": "string"
@@ -584,6 +603,14 @@
           "deliveryAttempts": {
             "type": "number",
             "format": "double"
+          },
+          "acknowledgement": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Acknowledgement"
+              }
+            ],
+            "nullable": true
           }
         },
         "required": [
@@ -593,7 +620,8 @@
           "detectedAt",
           "detail",
           "deliveredAt",
-          "deliveryAttempts"
+          "deliveryAttempts",
+          "acknowledgement"
         ],
         "type": "object",
         "additionalProperties": true
@@ -616,6 +644,27 @@
         "required": [
           "anomalies",
           "events"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "AcknowledgementAnswer": {
+        "properties": {
+          "dedupeKey": {
+            "type": "string"
+          },
+          "acknowledgement": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Acknowledgement"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "required": [
+          "dedupeKey",
+          "acknowledgement"
         ],
         "type": "object",
         "additionalProperties": true
@@ -2581,6 +2630,136 @@
                   },
                   "stamp": {
                     "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/automation/v1/anomalies/acknowledge": {
+      "post": {
+        "operationId": "AcknowledgeAnomaly",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcknowledgementAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "dedupeKey must be a string of 1 to 1000 characters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "the digest lists no problem with this dedupeKey",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "Acknowledges the problem with this `dedupeKey` while the digest lists it. It stays acknowledged as long as it goes on firing.",
+        "tags": [
+          "observability"
+        ],
+        "security": [
+          {
+            "clerk": [
+              "fleet:control"
+            ]
+          }
+        ],
+        "parameters": [],
+        "x-auth": "fleet:control",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "dedupeKey"
+                ],
+                "properties": {
+                  "dedupeKey": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/automation/v1/anomalies/unacknowledge": {
+      "post": {
+        "operationId": "UnacknowledgeAnomaly",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcknowledgementAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "dedupeKey must be a string of 1 to 1000 characters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "Takes the acknowledgement back. Harmless when there is none.",
+        "tags": [
+          "observability"
+        ],
+        "security": [
+          {
+            "clerk": [
+              "fleet:control"
+            ]
+          }
+        ],
+        "parameters": [],
+        "x-auth": "fleet:control",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "dedupeKey"
+                ],
+                "properties": {
+                  "dedupeKey": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
                   }
                 }
               }

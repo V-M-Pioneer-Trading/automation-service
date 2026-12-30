@@ -1,3 +1,4 @@
+import type { AnomalyAcknowledgements } from "./anomalyAcknowledgement";
 import type { Clock } from "./clock";
 import type { EventLog } from "./eventLog";
 import { IntervalLoop } from "./intervalLoop";
@@ -25,6 +26,7 @@ export const DEFAULT_PRUNE_BATCH = 5000;
 export interface RetentionSchedulerDeps {
   events: EventLog;
   observations: ObservationRepo;
+  acknowledgements: AnomalyAcknowledgements;
   clock: Clock;
   intervalMs: number;
   /** Rows per table per tick; `DEFAULT_PRUNE_BATCH` unless a test wants to see batches. */
@@ -43,6 +45,7 @@ export interface RetentionSchedulerDeps {
  * the repos that own the tables.
  *
  * `flight_observation` (meta#392) is a third table, with no rows held back.
+ * `anomaly_acknowledgement` (meta#513) is a fourth: a row goes once its key has not fired for as long.
  *
  * The tables are pruned independently: a failure on one is logged and
  * does not keep the others from their batch, and the next tick tries again. It
@@ -80,10 +83,11 @@ export class RetentionScheduler {
 
   private async tick(): Promise<void> {
     const cutoff = new Date(this.deps.clock.now().getTime() - RETENTION_MS);
-    const { events, observations } = this.deps;
+    const { events, observations, acknowledgements } = this.deps;
     const prunes: [string, () => Promise<number>][] = [
       ["event_log", () => events.pruneBefore(cutoff, this.batchSize)],
       ["flight_observation", () => observations.pruneFlightsBefore(cutoff, this.batchSize)],
+      ["anomaly_acknowledgement", () => acknowledgements.pruneBefore(cutoff, this.batchSize)],
     ];
     for (const [table, prune] of prunes) {
       if (this.loop.stopped) return; // shutdown landed between two statements

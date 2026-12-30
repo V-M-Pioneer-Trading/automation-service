@@ -103,6 +103,54 @@
             }
           }
         },
+        "/api/automation/v1/anomalies/acknowledge": {
+          "post": {
+            "requestBody": {
+              "required": true,
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "required": [
+                      "dedupeKey"
+                    ],
+                    "properties": {
+                      "dedupeKey": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1000
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "/api/automation/v1/anomalies/unacknowledge": {
+          "post": {
+            "requestBody": {
+              "required": true,
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "required": [
+                      "dedupeKey"
+                    ],
+                    "properties": {
+                      "dedupeKey": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1000
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "/api/automation/v1/events": {
           "post": {
             "requestBody": {

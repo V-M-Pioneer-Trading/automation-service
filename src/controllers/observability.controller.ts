@@ -1,8 +1,11 @@
-import { Controller, Extension, Get, Query, Request, Route, Tags } from "@tsoa/runtime";
-import type { Request as ExpressRequest } from "express";
-import type { Anomaly } from "../anomaly";
+import { Controller, Extension, Get, Post, Query, Request, Response, Route, Tags } from "@tsoa/runtime";
+import type { Request as ExpressRequest, Response as ExpressResponse } from "express";
+import { actorOf } from "@v-m-pioneer-trading/clerk-client";
+import type { Anomaly as DetectedAnomaly } from "../anomaly";
+import { PROBLEM_GAP_MINUTES, type Acknowledgement } from "../anomalyAcknowledgement";
+import { SCOPE_FLEET_CONTROL } from "../auth";
 import type { EventLogEntry } from "../eventLog";
-import { clampLimit, observabilityOf } from "./support";
+import { clampLimit, HttpError, observabilityOf, type ErrorBody } from "./support";
 
 /** Nothing computes one any more (meta#476); the shape stays in the spec until its readers stop asking for `rollups`. */
 export interface MetricsRollup {
@@ -20,6 +23,30 @@ export interface MetricsContextAnswer {
   events: EventLogEntry[];
 }
 
+/** A listed anomaly, and the operator's acknowledgement of its problem (the anomalies of one `dedupeKey`), or null. */
+export interface Anomaly extends DetectedAnomaly {
+  acknowledgement: Acknowledgement | null;
+}
+
+export interface AcknowledgementAnswer {
+  dedupeKey: string;
+  acknowledgement: Acknowledgement | null;
+}
+
+const MAX_DEDUPE_KEY_LENGTH = 1000;
+const BAD_DEDUPE_KEY = "dedupeKey must be a string of 1 to 1000 characters";
+const NOT_LISTED = "the digest lists no problem with this dedupeKey";
+
+/** Read from the body here, not bound by tsoa, so this service words the 400 itself. */
+const dedupeKeyOf = (req: ExpressRequest): string => {
+  const key: unknown = (req.body as { dedupeKey?: unknown } | undefined)?.dedupeKey;
+  // Postgres stores no NUL in text.
+  if (typeof key !== "string" || key.length === 0 || key.length > MAX_DEDUPE_KEY_LENGTH || key.includes("\u0000")) {
+    throw new HttpError(400, BAD_DEDUPE_KEY);
+  }
+  return key;
+};
+
 export interface AnomalyDigestAnswer {
   anomalies: Anomaly[];
   events: EventLogEntry[];
@@ -30,7 +57,6 @@ const MAX_CONTEXT_EVENT_LIMIT = 100;
 const MAX_ANOMALIES_LIMIT = 200;
 const DEFAULT_DIGEST_ANOMALY_LIMIT = 50;
 const DEFAULT_DIGEST_EVENT_LIMIT = 50;
-const DEFAULT_DIGEST_WINDOW_MINUTES = 60;
 /** The digest's longest window; `RETENTION_DAYS` may not go below it (meta#42). */
 export const MAX_DIGEST_WINDOW_MINUTES = 7 * 24 * 60;
 
@@ -107,8 +133,8 @@ const NOTABLE_EVENT_TYPES = [
 ];
 
 /**
- * Metrics and anomaly reads, all public (routePolicy in auth.ts). The digest is
- * registered only when anomaly detection is configured; otherwise the request
+ * Metrics and anomaly reads, all public (routePolicy in auth.ts), and the operator's two writes on a problem of the
+ * digest. The anomaly routes are registered only when anomaly detection is configured; otherwise the request
  * falls through to notFound(). Query values are read as `unknown`: a typed binding
  * would answer tsoa's own 400 where this service clamps or defaults.
  */
@@ -136,13 +162,35 @@ export class ObservabilityController extends Controller {
     @Query() anomalyLimit?: unknown,
     @Query() eventLimit?: unknown
   ): Promise<AnomalyDigestAnswer> {
-    const { anomalies, events, clock } = observabilityOf(req);
-    const window = clampLimit(windowMinutes, DEFAULT_DIGEST_WINDOW_MINUTES, MAX_DIGEST_WINDOW_MINUTES);
+    const { anomalies, acknowledgements, events, clock } = observabilityOf(req);
+    const window = clampLimit(windowMinutes, PROBLEM_GAP_MINUTES, MAX_DIGEST_WINDOW_MINUTES);
     const since = new Date(clock.now().getTime() - window * 60_000);
     const [found, notableEvents] = await Promise.all([
       anomalies.listSince(since, clampLimit(anomalyLimit, DEFAULT_DIGEST_ANOMALY_LIMIT, MAX_ANOMALIES_LIMIT)),
       events.listSince(since, clampLimit(eventLimit, DEFAULT_DIGEST_EVENT_LIMIT, MAX_CONTEXT_EVENT_LIMIT), NOTABLE_EVENT_TYPES),
     ]);
-    return { anomalies: found, events: notableEvents };
+    return { anomalies: await acknowledgements.mark(found), events: notableEvents };
+  }
+
+  /** Acknowledges the problem with this `dedupeKey` while the digest lists it. It stays acknowledged as long as it goes on firing. */
+  @Extension("x-auth", SCOPE_FLEET_CONTROL)
+  @Post("anomalies/acknowledge")
+  @Response<ErrorBody>(400, "dedupeKey must be a string of 1 to 1000 characters")
+  @Response<ErrorBody>(404, "the digest lists no problem with this dedupeKey")
+  public async acknowledgeAnomaly(@Request() req: ExpressRequest): Promise<AcknowledgementAnswer> {
+    const dedupeKey = dedupeKeyOf(req);
+    const acknowledgement = await observabilityOf(req).acknowledgements.acknowledge(dedupeKey, actorOf(req.res as ExpressResponse));
+    if (acknowledgement === null) throw new HttpError(404, NOT_LISTED);
+    return { dedupeKey, acknowledgement };
+  }
+
+  /** Takes the acknowledgement back. Harmless when there is none. */
+  @Extension("x-auth", SCOPE_FLEET_CONTROL)
+  @Post("anomalies/unacknowledge")
+  @Response<ErrorBody>(400, "dedupeKey must be a string of 1 to 1000 characters")
+  public async unacknowledgeAnomaly(@Request() req: ExpressRequest): Promise<AcknowledgementAnswer> {
+    const dedupeKey = dedupeKeyOf(req);
+    await observabilityOf(req).acknowledgements.withdraw(dedupeKey, actorOf(req.res as ExpressResponse));
+    return { dedupeKey, acknowledgement: null };
   }
 }
