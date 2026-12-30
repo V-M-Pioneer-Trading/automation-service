@@ -660,6 +660,42 @@ describe("ask for a contract when the game holds none (meta#511)", () => {
     });
   });
 
+  describe("a turn that grew old before the call (L1 of the re-review)", () => {
+    it("sends nothing when a database read after the turn hung for minutes", async () => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let taken = false;
+      let hung = false;
+      const slow = new Proxy(pool, {
+        get(of, name) {
+          if (name === "query") {
+            return async (text: string, values?: unknown[]) => {
+              if (text.includes("INSERT INTO contract_request")) taken = true;
+              else if (taken && !hung && text.includes("FROM ship_task WHERE ship_symbol")) {
+                hung = true;
+                await held;
+              }
+              return await of.query(text, values);
+            };
+          }
+          const value = Reflect.get(of, name) as unknown;
+          return typeof value === "function" ? (value.bind(of) as unknown) : value;
+        },
+      });
+      await stopBackgroundSchedulers(app);
+      app = build(slow);
+      releases.push(release);
+      await arm("shadow");
+      const pressed = press().then((r) => r);
+      await until(() => hung);
+      clock.advance(6 * MINUTE);
+      release();
+      const res = await pressed;
+      expect([res.status, res.body]).toEqual([409, { error: { message: "changed" } }]);
+      expect(negotiations()).toHaveLength(0);
+    });
+  });
+
   describe("a change while it is at work", () => {
     const stop = {
       pause: () => post("/autopilot/pause"),

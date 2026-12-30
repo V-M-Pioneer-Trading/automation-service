@@ -25,6 +25,8 @@ import { negotiateLabel } from "./workLabel";
 const PAUSE_MS = 5 * 60_000;
 /** The tick judges this often, and on every tick while it waits for a ship, which may be free for one tick only. */
 const JUDGE_EVERY_MS = 30_000;
+/** A turn older than this sends nothing: a database read after it hung, and a later judgement may free the row. */
+const SEND_WITHIN_MS = 60_000;
 /** How long a waypoint that refused is used last. */
 const REFUSED_WAYPOINT_MS = 60 * 60_000;
 
@@ -319,13 +321,14 @@ export class NextContractKeeper {
     // The turn, committed before the call: tick, press, second tab, replica and restart share this one lock, and no
     // connection is held during the call. A failed write sends nothing. A `sent` row is written over only once the
     // pause and a reconcile have both freed it, whatever the caller judged.
+    const askedAt = clock.now();
     const turn = await pool.query<{ stamp: number }>(
       `INSERT INTO contract_request (id, stamp, asked_at, outcome, ship_symbol) VALUES (1, 1, $1, 'sent', $2)
        ON CONFLICT (id) DO UPDATE SET stamp = contract_request.stamp + 1, asked_at = $1, outcome = 'sent', ship_symbol = $2, contract_id = NULL
        WHERE contract_request.stamp = $3
          AND (contract_request.outcome <> 'sent' OR (contract_request.asked_at <= $4 AND contract_request.asked_at < $5))
        RETURNING stamp`,
-      [clock.now(), shipSymbol, judged.stamp, new Date(clock.now().getTime() - PAUSE_MS), judged.freeBefore]
+      [askedAt, shipSymbol, judged.stamp, new Date(askedAt.getTime() - PAUSE_MS), judged.freeBefore]
     );
     const stamp = turn.rows.at(0)?.stamp;
     if (stamp === undefined) return { kind: "taken" };
@@ -341,7 +344,7 @@ export class NextContractKeeper {
       try {
         const manual = (await tasks.get(shipSymbol))?.manual === true;
         const contractsOn = (await knobs.getValues())["contract.taskWeight"] > 0;
-        go = !manual && contractsOn && allowed();
+        go = !manual && contractsOn && clock.now().getTime() - askedAt.getTime() < SEND_WITHIN_MS && allowed();
       } finally {
         // A read that threw ends here too: nothing was sent.
         if (!go) await record("unsent");
