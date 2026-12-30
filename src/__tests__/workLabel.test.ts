@@ -12,6 +12,7 @@ import { createPool, migrate } from "../db";
 import { createGameClients, type WorkLabel } from "../gameClients";
 import { startMiningTask } from "../miningTask";
 import { startScoutTask } from "../scoutTask";
+import { labelOf as workLabelOf } from "../workLabel";
 import { isIdle, ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
 import { forceFleetTick, stopBackgroundSchedulers } from "../testSupport/appHooks";
 import { bearer, MACHINE_TOKEN } from "../testSupport/authTokens";
@@ -23,12 +24,21 @@ import { startStub, type Recorded, type Stub } from "../testSupport/stubServers"
 import { BELT, CONTRACT, DEST, MARKET, SHIP, T0, World } from "../testSupport/world";
 
 const BASE = "/api/automation/v1/autopilot";
+const CYCLES = "/earnings/cycles";
 
 const labelOf = (call: Recorded) => ({
   kind: call.headers["x-work-kind"],
   cycle: call.headers["x-work-cycle"],
   contract: call.headers["x-work-contract"],
 });
+const routeOf = (call: Recorded) => ({
+  from: call.headers["x-work-from"],
+  to: call.headers["x-work-to"],
+  good: call.headers["x-work-good"],
+});
+const MINING = { from: BELT, to: MARKET, good: undefined };
+const TRIP = { from: MARKET, to: DEST, good: "IRON_ORE" };
+const NONE = { from: undefined, to: undefined, good: undefined };
 /** `POST /ships/MINING-1/sell` is "sell", `POST /contracts/<id>/fulfill` is "fulfill". */
 const actionOf = (call: Recorded): string => call.url.replace(/^\/(ships|contracts)\/[^/]+\//, "").replace("/survey", "");
 
@@ -117,11 +127,11 @@ describe("the work label (meta#476)", () => {
     }
     throw new Error("never done");
   };
-  /** Resolves when a sale has reached the stub, or the tick is over. */
-  const soldOrDone = async (ticking: Promise<unknown>): Promise<void> => {
+  /** Resolves when `action` has reached the stub, or the tick is over. */
+  const reachedOrDone = async (action: string, ticking: Promise<unknown>): Promise<void> => {
     const state = { done: false };
     void ticking.finally(() => (state.done = true));
-    while (!state.done && sent("sell").length === 0) await new Promise((resolve) => setImmediate(resolve));
+    while (!state.done && sent(action).length === 0) await new Promise((resolve) => setImmediate(resolve));
   };
   const toIdle = (app: Express) => until(app, async () => isIdle(await row()));
 
@@ -137,7 +147,7 @@ describe("the work label (meta#476)", () => {
       (method as (...args: unknown[]) => Promise<unknown>)("a").catch(() => undefined);
 
     it("labels every action of a labelled client, each of which sends one", async () => {
-      const label: WorkLabel = { kind: "contract", cycle: "cycle-1", contract: "C-9" };
+      const label: WorkLabel = { kind: "contract", cycle: "cycle-1", contract: "C-9", from: "X1-A", to: "X1-B", good: "FUEL" };
       const reads = Object.keys(clients());
       const actions = Object.entries(clients().forWork(label)).filter(([name]) => !reads.includes(name));
       expect(actions.length).toBeGreaterThan(0);
@@ -147,12 +157,14 @@ describe("the work label (meta#476)", () => {
         const nonGet = stub.calls.filter((c) => c.method !== "GET");
         expect([name, nonGet.length]).toEqual([name, 1]);
         expect([name, labelOf(nonGet[0])]).toEqual([name, { kind: "contract", cycle: "cycle-1", contract: "C-9" }]);
+        expect([name, routeOf(nonGet[0])]).toEqual([name, { from: "X1-A", to: "X1-B", good: "FUEL" }]);
       }
     });
 
     it("sends no contract header where there is no contract", async () => {
-      await clients().forWork({ kind: "mining", cycle: "cycle-2", contract: null }).refuel(SHIP);
+      await clients().forWork({ kind: "mining", cycle: "cycle-2", contract: null, from: null, to: null, good: null }).refuel(SHIP);
       expect(labelOf(posts()[0])).toEqual({ kind: "mining", cycle: "cycle-2", contract: undefined });
+      expect(routeOf(posts()[0])).toEqual(NONE);
     });
 
     it("can send nothing but the reconcile without a label", async () => {
@@ -162,6 +174,7 @@ describe("the work label (meta#476)", () => {
         await call(method);
         for (const c of stub.calls.filter((c) => c.method !== "GET")) {
           expect([name, c.url, labelOf(c)]).toEqual(["reconcileCopy", "/copy/reconcile", { kind: undefined, cycle: undefined, contract: undefined }]);
+          expect([name, routeOf(c)]).toEqual([name, NONE]);
         }
       }
     });
@@ -266,6 +279,7 @@ describe("the work label (meta#476)", () => {
       const app = await startApp();
       await until(app, () => sent("accept").length === 1);
       expect(labelOf(sent("accept")[0])).toEqual(accepted);
+      expect(routeOf(sent("accept")[0])).toEqual(TRIP);
     });
 
     it("labels the operator's press on an offer", async () => {
@@ -288,6 +302,7 @@ describe("the work label (meta#476)", () => {
       const res = await request(app).post(`${BASE}/contracts/${CONTRACT}/accept`).set("Authorization", bearer()).send({});
       expect(res.status).toBe(200);
       expect(labelOf(sent("accept")[0])).toEqual(accepted);
+      expect(routeOf(sent("accept")[0])).toEqual(TRIP);
     });
   });
 
@@ -306,9 +321,11 @@ describe("the work label (meta#476)", () => {
       await seedMining();
       const before = await row();
       clock.advance(60_000);
-      const id = await tasks().ensureCycle(SHIP);
-      expect(await tasks().ensureCycle(SHIP)).toBe(id);
-      expect(await row()).toEqual({ ...before, cycleId: id });
+      const made = await tasks().ensureCycle(SHIP);
+      expect(made.cycleBeganAt).toEqual(clock.now());
+      clock.advance(60_000);
+      expect(await tasks().ensureCycle(SHIP)).toEqual(made);
+      expect(await row()).toEqual({ ...before, ...made });
     });
 
     it("survives an abort while a sale is held, and is used again once armed", async () => {
@@ -328,7 +345,7 @@ describe("the work label (meta#476)", () => {
       let ticking = Promise.resolve();
       for (let i = 0; i < 20 && sent("sell").length === 0; i++) {
         ticking = tick(app);
-        await soldOrDone(ticking);
+        await reachedOrDone("sell", ticking);
       }
       expect(sent("sell")).toHaveLength(1);
 
@@ -380,5 +397,233 @@ describe("the work label (meta#476)", () => {
       expect(posts()).toEqual([]);
       expect(await row()).toMatchObject({ failureCount: 0, unrelatedFailureCount: 0 });
     });
+  });
+
+  describe("the route of the work (meta#492)", () => {
+    it("is the field and the market of a mining cycle, the market left out until it is chosen", async () => {
+      const app = await startApp();
+      await seedMining();
+      await toIdle(app);
+      expect(routeOf(posts()[0])).toEqual({ ...MINING, to: undefined });
+      expect(routeOf(sent("sell")[0])).toEqual(MINING);
+      expect(routeOf(sent("refuel").at(-1) as Recorded)).toEqual(MINING);
+    });
+
+    it("is the market, the destination and the good on every action of a contract", async () => {
+      const app = await startApp();
+      await seedContract();
+      await toIdle(app);
+      expect(sent("fulfill")).toHaveLength(1);
+      for (const call of posts().filter((c) => c.url !== CYCLES)) expect([call.url, routeOf(call)]).toEqual([call.url, TRIP]);
+    });
+
+    it("is the system alone for a scout", async () => {
+      const app = await startApp();
+      world.ship.fuel.current = 5;
+      await tasks().save(startScoutTask(await tasks().getOrCreate(SHIP), DEST));
+      await until(app, () => sent("refuel").length === 1);
+      expect(routeOf(sent("refuel")[0])).toEqual({ from: "X1-TEST", to: undefined, good: undefined });
+    });
+
+    it("trims a part, and leaves out one that agent-service would refuse", () => {
+      const task = { taskKind: "contract", cycleId: "c", contractId: "C-9" } as ShipTask & { cycleId: string };
+      expect(workLabelOf({ ...task, marketWaypoint: "  X1-A  ", destinationWaypoint: "   ", tradeSymbol: "IRON\u00d6RE" })).toMatchObject({
+        from: "X1-A",
+        to: null,
+        good: null,
+      });
+      expect(workLabelOf({ ...task, marketWaypoint: "x".repeat(65), destinationWaypoint: "x".repeat(64), tradeSymbol: null })).toMatchObject({
+        from: null,
+        to: "x".repeat(64),
+        good: null,
+      });
+    });
+  });
+
+  describe("finished cycles (meta#492)", () => {
+    const reports = () => posts().filter((c) => c.url === CYCLES);
+    const startedAt = (call: Recorded) => (JSON.parse(call.body) as { startedAt: string }).startedAt;
+    const began = async () => (await row()).cycleBeganAt?.toISOString();
+    const delivered = (app: Express, times: number) => until(app, () => sent("deliver").length === times);
+    let logged: jest.SpyInstance;
+    beforeEach(() => {
+      logged = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    });
+    afterEach(() => logged.mockRestore());
+    const reportErrors = () => logged.mock.calls.filter((c) => String(c[0]).includes("cycle_report_error"));
+
+    it("reports a mining cycle once, with its label, route and start", async () => {
+      const app = await startApp();
+      await seedMining();
+      await tick(app);
+      const start = await began();
+      await toIdle(app);
+      expect(reports()).toHaveLength(1);
+      expect(start).toBeDefined();
+      expect(startedAt(reports()[0])).toBe(start);
+      expect(labelOf(reports()[0])).toEqual(labelOf(sent("sell")[0]));
+      expect(routeOf(reports()[0])).toEqual(MINING);
+      expect((await row()).cycleBeganAt).toBeNull();
+      await tick(app);
+      expect(reports()).toHaveLength(1);
+    });
+
+    it("keeps the start over a restart", async () => {
+      const app = await startApp();
+      await seedMining();
+      await until(app, () => sent("extract").length === 1);
+      const start = await began();
+      await request(app).post(`${BASE}/abort`).set("Authorization", bearer());
+      await stopBackgroundSchedulers(app);
+      clock.advance(600_000);
+      await toIdle(await startApp());
+      expect(reports().map(startedAt)).toEqual([start]);
+    });
+
+    it("reports every trip of a contract with its own start, the last one at its delivery", async () => {
+      const app = await startApp();
+      await seedContract();
+      await delivered(app, 3);
+      expect(reports()).toHaveLength(3);
+      expect(sent("fulfill")).toHaveLength(0);
+      await toIdle(app);
+      expect(sent("fulfill")).toHaveLength(1);
+      expect(reports()).toHaveLength(3);
+      expect(reports().map((c) => labelOf(c).cycle)).toEqual(sent("deliver").map((c) => labelOf(c).cycle));
+      expect(reports().map(routeOf)).toEqual([TRIP, TRIP, TRIP]);
+      const starts = reports().map((c) => Date.parse(startedAt(c)));
+      expect(starts[1]).toBeGreaterThan(starts[0]);
+      expect(starts[2]).toBeGreaterThan(starts[1]);
+    });
+
+    it("has reported the last trip when the contract is then fulfilled by hand", async () => {
+      const app = await startApp();
+      await seedContract();
+      await delivered(app, 3);
+      world.contract.fulfilled = true;
+      for (let i = 0; i < 5; i++) await tick(app);
+      expect(reports()).toHaveLength(3);
+    });
+
+    it("reports one trip when the rest is delivered by hand", async () => {
+      const app = await startApp();
+      await seedContract();
+      await delivered(app, 1);
+      world.contract.terms.deliver[0].unitsFulfilled = 100;
+      await toIdle(app);
+      expect(reports()).toHaveLength(1);
+    });
+
+    it("reports a scout when its routine ends", async () => {
+      const app = await startApp();
+      await tasks().save(startScoutTask(await tasks().getOrCreate(SHIP), DEST));
+      await toIdle(app);
+      expect(reports().map(labelOf)).toEqual([{ kind: "scout", cycle: expect.any(String) as string, contract: undefined }]);
+      expect(routeOf(reports()[0])).toEqual({ from: "X1-TEST", to: undefined, good: undefined });
+    });
+
+    it("reports a confirmed Shadow cycle", async () => {
+      world.fieldType = "ASTEROID_FIELD";
+      const app = await startApp();
+      await request(app).post(`${BASE}/abort`).set("Authorization", bearer());
+      await request(app).post(`${BASE}/arm`).set("Authorization", bearer()).send({ mode: "shadow" });
+      await seedMining();
+      const stamp = (await request(app).get("/api/automation/v1/planner/evaluation").query({ ships: SHIP })).body as {
+        evaluations: { stamp: number }[];
+      };
+      const res = await request(app)
+        .post(`${BASE}/ships/${SHIP}/cycle`)
+        .set("Authorization", bearer())
+        .send({ kind: "mining", target: BELT, proposal: false, stamp: stamp.evaluations[0].stamp });
+      expect(res.status).toBe(200);
+      await toIdle(app);
+      expect(sent("sell")).toHaveLength(1);
+      expect(routeOf(sent("sell")[0])).toEqual(MINING);
+      expect(reports()).toHaveLength(1);
+      expect(labelOf(reports()[0])).toEqual(labelOf(sent("sell")[0]));
+    });
+
+    it("reports nothing for a hold that was emptied by hand", async () => {
+      const app = await startApp();
+      await seedMining();
+      await until(app, () => sent("extract").length === 1);
+      world.load(world.ship, 0);
+      await tasks().save({ ...(await row()), phase: "SELL", marketWaypoint: MARKET, tradeSymbol: "IRON_ORE" });
+      await toIdle(app);
+      expect(sent("sell")).toHaveLength(0);
+      expect(reports()).toEqual([]);
+    });
+
+    it("reports nothing for a skipped delivery", async () => {
+      const app = await startApp();
+      await seedContract();
+      await until(app, () => sent("purchase").length === 1);
+      world.load(world.ship, 0);
+      await until(app, () => sent("purchase").length === 2);
+      expect(reports()).toEqual([]);
+    });
+
+    it("reports nothing for a task the operator takes", async () => {
+      const app = await startApp();
+      await seedMining();
+      await until(app, () => sent("extract").length === 1);
+      await request(app).post(`${BASE}/ships/${SHIP}/manual`).set("Authorization", bearer());
+      for (let i = 0; i < 5; i++) await tick(app);
+      expect(isIdle(await row())).toBe(true);
+      expect((await row()).cycleBeganAt).toBeNull();
+      expect(reports()).toEqual([]);
+    });
+
+    it("reports nothing for a delivery whose result is discarded", async () => {
+      const app = await startApp();
+      await seedContract();
+      await until(app, async () => (await row()).phase === "CONTRACT_DELIVER");
+      const release = world.hold("deliver");
+      let ticking = Promise.resolve();
+      for (let i = 0; i < 20 && sent("deliver").length === 0; i++) {
+        ticking = tick(app);
+        await reachedOrDone("deliver", ticking);
+      }
+      const aborting = request(app).post(`${BASE}/abort`).set("Authorization", bearer()).then((r) => r);
+      for (let i = 0; i < 200; i++) {
+        const status = await request(app).get(`${BASE}/status`);
+        if ((status.body as { status: string }).status === "aborted") break;
+      }
+      release();
+      await aborting;
+      await ticking;
+      expect(reports()).toEqual([]);
+    });
+
+    it("reports nothing for a cycle that was running at the deploy", async () => {
+      const app = await startApp();
+      await seedMining();
+      await until(app, () => sent("extract").length === 1);
+      await pool.query("UPDATE ship_task SET cycle_began_at = NULL");
+      await toIdle(app);
+      expect(reports()).toEqual([]);
+    });
+
+    it.each([500, 404, "never"] as const)("saves the step once and sends nothing again when the report answers %s", async (how) => {
+      const app = await startApp();
+      await seedContract();
+      const answer = world.answer;
+      let release = (): void => undefined;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      world.answer = (req) => {
+        if (req.url !== CYCLES) return answer(req);
+        return how === "never" ? { status: 204, body: {}, until: gate } : { status: how, body: { error: "no" } };
+      };
+      try {
+        await delivered(app, 1);
+        expect(await row()).toMatchObject({ phase: "CONTRACT_TRAVEL_TO_MARKET", unitsDelivered: 40, cycleId: null, failureCount: 0 });
+        expect(reportErrors()).toHaveLength(1);
+        await until(app, () => sent("purchase").length === 2);
+        expect(reports()).toHaveLength(1);
+        expect(sent("deliver")).toHaveLength(1);
+      } finally {
+        release();
+      }
+    }, 15_000);
   });
 });

@@ -64,6 +64,8 @@ export interface ShipTask {
    * contract trip with its delivery, one scout assignment. Null until the next step makes one (`ensureCycle`).
    */
   cycleId: string | null;
+  /** When `cycleId` was made (meta#492), null with it, and for a cycle that was running when the column came. */
+  cycleBeganAt: Date | null;
   /** Last time this task's row changed — drives the ship-idle anomaly check. */
   updatedAt: Date;
   /**
@@ -119,11 +121,12 @@ export const idleTask = (task: ShipTask): ShipTask => ({
   cycleTravelDistance: 0,
   cycleUnitsExtracted: 0,
   cycleId: null,
+  cycleBeganAt: null,
 });
 
 const TASK_COLUMNS = `ship_symbol, task_kind, phase, waiting_until, survey, trade_symbol, market_waypoint,
        asteroid_waypoint, failure_count, unrelated_failure_count, contract_id, destination_waypoint, units_delivered,
-       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind, cycle_id`;
+       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind, cycle_id, cycle_began_at`;
 
 interface TaskRow extends QueryResultRow {
   ship_symbol: string;
@@ -147,6 +150,7 @@ interface TaskRow extends QueryResultRow {
   manual: boolean;
   pinned_kind: TaskKind | null;
   cycle_id: string | null;
+  cycle_began_at: Date | null;
 }
 
 function rowToTask(row: TaskRow): ShipTask {
@@ -169,6 +173,7 @@ function rowToTask(row: TaskRow): ShipTask {
     cycleTravelDistance: Number(row.cycle_travel_distance),
     cycleUnitsExtracted: Number(row.cycle_units_extracted),
     cycleId: row.cycle_id,
+    cycleBeganAt: row.cycle_began_at,
     updatedAt: row.updated_at,
     manual: row.manual,
     pinnedKind: row.pinned_kind,
@@ -265,7 +270,7 @@ export class ShipTaskRepo {
        SET task_kind = $2, phase = $3, waiting_until = $4, survey = $5, trade_symbol = $6, market_waypoint = $7,
            asteroid_waypoint = $8, failure_count = $9, contract_id = $10, destination_waypoint = $11,
            units_delivered = $12, cycle_started_at = $13, cycle_revenue = $14, cycle_travel_distance = $15,
-           cycle_units_extracted = $16, unrelated_failure_count = $17, updated_at = $18, cycle_id = $19
+           cycle_units_extracted = $16, unrelated_failure_count = $17, updated_at = $18, cycle_id = $19, cycle_began_at = $20
        WHERE ship_symbol = $1`,
       [
         task.shipSymbol,
@@ -287,6 +292,7 @@ export class ShipTaskRepo {
         task.unrelatedFailureCount,
         this.clock.now(),
         task.cycleId,
+        task.cycleBeganAt,
       ]
     );
   }
@@ -295,12 +301,14 @@ export class ShipTaskRepo {
    * The ship's cycle identity, made here when it has none (meta#476): a new task, the next trip and a row running at the
    * deploy are one case. `updated_at` is left alone, because `ship_idle` measures from it.
    */
-  async ensureCycle(shipSymbol: string): Promise<string> {
-    const { rows } = await this.pool.query<{ cycle_id: string }>(
-      `UPDATE ship_task SET cycle_id = COALESCE(cycle_id, $2) WHERE ship_symbol = $1 RETURNING cycle_id`,
-      [shipSymbol, randomUUID()]
+  async ensureCycle(shipSymbol: string): Promise<{ cycleId: string; cycleBeganAt: Date | null }> {
+    // The start is written only with a new identity: `cycle_id` on the right side is the value before this statement.
+    const { rows } = await this.pool.query<{ cycle_id: string; cycle_began_at: Date | null }>(
+      `UPDATE ship_task SET cycle_id = COALESCE(cycle_id, $2), cycle_began_at = CASE WHEN cycle_id IS NULL THEN $3 ELSE cycle_began_at END
+       WHERE ship_symbol = $1 RETURNING cycle_id, cycle_began_at`,
+      [shipSymbol, randomUUID(), this.clock.now()]
     );
-    return rows[0].cycle_id;
+    return { cycleId: rows[0].cycle_id, cycleBeganAt: rows[0].cycle_began_at };
   }
 
   /**

@@ -1052,11 +1052,16 @@ credential header:
 
 Every action that can move credits also says what it was for (meta#476), so
 agent-service can count it: `X-Work-Kind` (`mining`, `contract`, `scout`),
-`X-Work-Cycle` and, on contract work, `X-Work-Contract`. One cycle is one
+`X-Work-Cycle` and, on contract work, `X-Work-Contract`. The route of the work goes
+with them (meta#492): `X-Work-From`, `X-Work-To` and `X-Work-Good`. One cycle is one
 mining run (fill and sell), one contract trip with its delivery (the last trip
 includes the fulfil), or one scout assignment; it keeps its identity over
 restart, pause, abort and re-arm. An accept has a cycle of its own,
 `accept-<contractId>`. An action without these headers counts as made by hand.
+
+When a cycle is finished (a mining run that sold, a contract delivery, a scout
+assignment), the service tells agent-service once, with the time it began
+(`POST /earnings/cycles`). The report is not repeated.
 
 "Which agent is this acting for?" is no longer this service's question:
 st-gateway injects the fleet's agent token itself (auth-design.md decision 5).

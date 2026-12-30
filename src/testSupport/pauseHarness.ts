@@ -170,6 +170,7 @@ export class FakeGame {
       refuel: counted("refuel"),
       purchase: counted("purchase"),
       deliverContract: counted("deliverContract"),
+      finishCycle: counted("finishCycle"),
       getCopyStatus: counted("getCopyStatus"),
       reconcileCopy: counted("reconcileCopy"),
       getCopyDifferences: counted("getCopyDifferences"),

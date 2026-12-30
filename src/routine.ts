@@ -1,6 +1,6 @@
 import type { ContractRecord } from "./contractRepo";
 import type { ContractPhase, MiningPhase, ScoutPhase, ShipTask, TaskKind, TaskPhase } from "./shipTaskRepo";
-import { idleTask } from "./shipTaskRepo";
+import { idleTask, isIdle } from "./shipTaskRepo";
 import type { TaskContext, TickResult } from "./taskFsm";
 import { sellsFuel, storedSellsFuel } from "./refuelPoints";
 import { backToTravel, dockIfNeeded, hasPrices, readMarketHere, refuelShip, requireTarget, resolveWaitIfElapsed, tankIsFull, travelTo, withPhase } from "./taskFsm";
@@ -184,7 +184,9 @@ export function loadRoutine<K extends TaskKind>(
     const outcome = await ACTIONS[step.action](ctx, kind, PLACES[step.place](ctx.task, kind));
     if (outcome === null) return null;
     if (!outcome.finished) return outcome.result;
-    return { ...outcome.result, task: follow({ ...ctx, task: outcome.result.task }, at, step.then) };
+    const next = follow({ ...ctx, task: outcome.result.task }, at, step.then);
+    // The routine's end is the end of the work (meta#492).
+    return { ...outcome.result, task: next, ...(isIdle(next) ? { finished: true } : {}) };
   };
 }
 

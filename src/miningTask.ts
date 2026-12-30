@@ -385,6 +385,8 @@ async function dispatchSell(ctx: TaskContext): Promise<TickResult> {
     event: "mining_cycle_complete",
     detail: { shipSymbol: task.shipSymbol, ...summary },
     ...(cycleHours > 0 ? { observations: { miningCycle: summary } } : {}),
+    // A hold emptied by hand is no finished cycle.
+    ...(task.cycleRevenue > 0 ? { finished: true } : {}),
   };
 }
 

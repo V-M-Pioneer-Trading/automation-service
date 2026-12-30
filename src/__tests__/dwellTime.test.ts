@@ -96,7 +96,7 @@ describe("measured dock time (meta#132)", () => {
     await rig.tick();
 
     expect((await rig.one()).asteroidWaypoint).toBeNull();
-    expect(rig.game.calls.slice(before)).toEqual(["getShips", "getStoredMarket", "getMarket"]);
+    expect(rig.game.calls.slice(before)).toEqual(["getShips", "getStoredMarket", "getMarket", "finishCycle"]); // the last one reaches no game (meta#492)
     expect(await samples()).toEqual([{ task_kind: "scout", task_hours: 0.01, travel_distance: 0 }]);
     expect((await model()).model).toMatchObject({ transactOverheadHours: 0.01, provenance: { transactOverhead: "measured", dwellSampleCount: 1 } });
   });

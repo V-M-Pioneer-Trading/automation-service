@@ -75,17 +75,26 @@ export interface WaypointSummary {
 }
 
 /**
- * What an action was for, sent as `X-Work-Kind`, `X-Work-Cycle` and `X-Work-Contract`: agent-service stores it with the
- * ledger entry, and an action without it counts as made by hand. Each is 1 to 64 printable ASCII characters.
+ * What an action was for, sent as `X-Work-Kind`, `X-Work-Cycle` and `X-Work-Contract`, and its route as `X-Work-From`,
+ * `X-Work-To` and `X-Work-Good` (a null one is not sent): agent-service stores it with the ledger entry, and an action
+ * without it counts as made by hand. Each is 1 to 64 printable ASCII characters. `workLabel.ts` builds it.
  */
 export interface WorkLabel {
   kind: TaskKind;
   cycle: string;
   contract: string | null;
+  from: string | null;
+  to: string | null;
+  good: string | null;
 }
 
-/** An accept is one send and has no ship task yet, so its cycle follows from the contract: the same after a restart. */
-export const acceptLabel = (contractId: string): WorkLabel => ({ kind: "contract", cycle: `accept-${contractId}`, contract: contractId });
+/** The headers of a label. */
+const workHeaders = ({ kind, cycle, contract, from, to, good }: WorkLabel): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries({ Kind: kind, Cycle: cycle, Contract: contract, From: from, To: to, Good: good }).flatMap(([name, value]) =>
+      value === null ? [] : [[`X-Work-${name}`, value]]
+    )
+  );
 
 export interface AgentSnapshot {
   credits: number;
@@ -360,6 +369,8 @@ const CALL_TIMEOUT_MS = 15_000;
 
 /** `profit_drop`'s read is asked from the anomaly tick, which every other alarm waits on. */
 const EARNINGS_TIMEOUT_MS = 5_000;
+/** A cycle report holds up the walk, and a lost one only undercounts. */
+const CYCLE_REPORT_TIMEOUT_MS = 2000;
 
 /** The stored-market read is a local lookup asked from inside the tick and the fleet walk, so it gives up fast. */
 const STORED_MARKET_TIMEOUT_MS = 2_000;
@@ -442,10 +453,7 @@ export function createGameClients(config: {
       {
         method: "POST",
         body: body !== undefined ? JSON.stringify(body) : undefined,
-        headers:
-          label === null
-            ? {}
-            : { "X-Work-Kind": label.kind, "X-Work-Cycle": label.cycle, ...(label.contract !== null ? { "X-Work-Contract": label.contract } : {}) },
+        headers: label === null ? {} : workHeaders(label),
       },
       timeoutMs
     );
@@ -537,6 +545,10 @@ export function createGameClients(config: {
 
       fulfillContract: (contractId: string) =>
         send<{ agent: AgentSnapshot; contract: Contract }>(label, `${config.agentServiceUrl}/contracts/${contractId}/fulfill`),
+
+      /** The finish of a cycle that began at `startedAt` (meta#492): no game call. One try. */
+      finishCycle: (startedAt: Date) =>
+        send<undefined>(label, `${config.agentServiceUrl}/earnings/cycles`, { startedAt }, CYCLE_REPORT_TIMEOUT_MS),
 
       orbit: (shipSymbol: string) => fleetAction(shipSymbol, "orbit"),
       dock: (shipSymbol: string) => fleetAction(shipSymbol, "dock"),

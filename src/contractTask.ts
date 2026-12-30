@@ -194,7 +194,7 @@ async function dispatchDeliver(ctx: TaskContext, contract: ContractRecord): Prom
     // instead of burning failure budget on a call that can never progress.
     return {
       // Nothing aboard (a lost answer or sold by hand): the next load is a new trip (meta#476).
-      task: { ...withPhase(task, "CONTRACT_TRAVEL_TO_MARKET"), cycleId: null },
+      task: { ...withPhase(task, "CONTRACT_TRAVEL_TO_MARKET"), cycleId: null, cycleBeganAt: null },
       event: "contract_deliver_skipped",
       detail: { shipSymbol: task.shipSymbol, contractId, tradeSymbol, reason: "cargo hold has none of the contract good" },
     };
@@ -207,9 +207,11 @@ async function dispatchDeliver(ctx: TaskContext, contract: ContractRecord): Prom
   const done = unitsDelivered >= unitsRequired;
   return {
     // A trip ends with its delivery; the last one goes on to the fulfil (meta#476).
-    task: { ...withPhase(task, done ? "CONTRACT_FULFILL" : "CONTRACT_TRAVEL_TO_MARKET"), unitsDelivered, cycleId: done ? task.cycleId : null },
+    task: { ...withPhase(task, done ? "CONTRACT_FULFILL" : "CONTRACT_TRAVEL_TO_MARKET"), unitsDelivered, cycleId: done ? task.cycleId : null, cycleBeganAt: done ? task.cycleBeganAt : null },
     event: "contract_deliver",
     detail: { shipSymbol: task.shipSymbol, contractId, tradeSymbol, units, unitsDelivered, unitsRequired },
+    // Every trip, the last one too: the fulfil cannot tell who delivered (meta#492).
+    finished: true,
   };
 }
 

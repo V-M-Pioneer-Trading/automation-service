@@ -76,6 +76,8 @@ export interface TickResult {
    * sees it standing, and logs the event once per spell.
    */
   stalled?: boolean;
+  /** Set by the step that ends a cycle's work (meta#492): the scheduler reports it once the step is saved. */
+  finished?: boolean;
 }
 
 /** Everything an FSM needs to advance one ship by one action. */

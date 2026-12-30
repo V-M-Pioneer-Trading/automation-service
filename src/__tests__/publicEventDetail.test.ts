@@ -258,7 +258,8 @@ describe("public event detail never names an internal address (#45)", () => {
     expect(errors).toHaveLength(1);
     expect(errors[0].detail.request).toBe("ECONNREFUSED");
     expect(events.map((e) => e.type)).toContain("scout_market_refresh"); // best-effort: the tick still succeeded
-    expect(loggedFailures(LEAKS[0])).toHaveLength(1);
+    // The report of the finished scout fails too and is logged, with no event (meta#492).
+    expect(loggedFailures(LEAKS[0]).filter((args) => !String(args[0]).includes("cycle_report_error"))).toHaveLength(1);
   });
 
   it("the anomaly loop's own error handler", async () => {

@@ -872,7 +872,8 @@ describe("the press (meta#484)", () => {
       await press(app, await other(app, "mining", BELT)).expect(200);
       await until(app, async () => isIdle(await row()));
 
-      expect(posts().every((c) => c.url.startsWith(`/ships/${SHIP}/`))).toBe(true);
+      // The one other send is the finished cycle's report (meta#492).
+      expect(posts().every((c) => c.url === "/earnings/cycles" || c.url.startsWith(`/ships/${SHIP}/`))).toBe(true);
       expect(await tasks().get(OTHER)).toBeNull();
     });
   });
