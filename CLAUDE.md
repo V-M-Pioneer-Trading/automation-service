@@ -453,6 +453,7 @@ for callers who look there first.
   missed the accept) before its deadline, or open for accepting. An unreadable date counts as ahead. Our table alone
   never holds it.
 - **One request.** `contract_request` has one row; its `stamp` is the turn, taken by one guarded write before the call.
+  The write also refuses a `sent` row that the pause and a reconcile have not both freed, so the row alone holds a request in flight, across processes and restarts; the read shows `asking` for one of its own, for display only. A press then answers `already-sent`.
   A failed write sends nothing. Status, mode, manual and the weight are read again after the turn (`unsent`, no pause).
   No `await` between the status check and the call.
 - **The pause** is 5 minutes. `refused` (`rejected`, `denied`, `malformed`, `credentials`) waits only that. `sent`

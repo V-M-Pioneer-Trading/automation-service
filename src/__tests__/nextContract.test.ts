@@ -8,6 +8,8 @@
 import type { Express } from "express";
 import type { Pool } from "pg";
 import request from "supertest";
+import type { ConfirmedCycles } from "../confirmedCycles";
+import { startConfirmedCycle } from "../confirmedCycles";
 import { createPool, migrate } from "../db";
 import { forceFleetTick, stopBackgroundSchedulers } from "../testSupport/appHooks";
 import { bearer, machineBearer } from "../testSupport/authTokens";
@@ -17,6 +19,7 @@ import { FakeClock } from "../testSupport/fakeClock";
 import { makeFlakyPool } from "../testSupport/flakyPool";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { startStub, type Recorded, type Stub } from "../testSupport/stubServers";
+import { withTransaction } from "../transaction";
 
 const T0 = new Date("2026-01-01T00:00:00Z");
 const V1 = "/api/automation/v1";
@@ -93,6 +96,7 @@ describe("ask for a contract when the game holds none (meta#511)", () => {
         ],
       });
     }
+    if (/^\/ships\/[^/]+\/orbit$/.test(url)) return ok({ data: { nav: { status: "IN_ORBIT" } } });
     if (NEGOTIATE.test(url)) {
       if (typeof game.negotiate === "number") return { status: game.negotiate, body: { error: { message: "refused" } }, until };
       const offer = contractOf(`${OFFER}-${String(negotiations().length)}`, { acceptBy: new Date(clock.now().getTime() + 24 * 60 * MINUTE).toISOString() });
@@ -149,7 +153,11 @@ describe("ask for a contract when the game holds none (meta#511)", () => {
     return release;
   };
   const until = async (done: () => boolean | Promise<boolean>) => {
-    while (!(await done())) await new Promise((resolve) => setImmediate(resolve));
+    const giveUp = Date.now() + 3000;
+    while (!(await done())) {
+      if (Date.now() > giveUp) throw new Error("never got there");
+      await new Promise((resolve) => setImmediate(resolve));
+    }
   };
   const reached = (url: string) => until(() => stub.calls.some((c) => c.url === url));
   const sent = () => until(() => negotiations().length > 0);
@@ -553,16 +561,102 @@ describe("ask for a contract when the game holds none (meta#511)", () => {
       expect(negotiations()).toHaveLength(0);
     });
 
-    it("leaves a running confirmed cycle's task alone", async () => {
+    it("asks with a ship in a running confirmed cycle, which goes on with it", async () => {
       await arm("shadow");
       await pool.query(
         `INSERT INTO ship_task (ship_symbol, phase, task_kind, asteroid_waypoint, updated_at)
-         VALUES ('SHIP-1', 'EXTRACT', 'mining', 'X1-A-ROCK', $1)`,
+         VALUES ('SHIP-1', 'TRAVEL_TO_ASTEROID', 'mining', 'X1-A-ROCK', $1)`,
         [clock.now()]
       );
-      const before = (await pool.query("SELECT * FROM ship_task")).rows;
+      // A tank of 0 flies straight: this world sells no fuel, so a tank would find no way out of the field.
+      game.ships[0].fuel = { current: 0, capacity: 0 };
+      // What the press for a cycle does: mark the row, then register it as running.
+      const cycle = await withTransaction(pool, (client) => startConfirmedCycle(client, clock, "SHIP-1", { actor: "user_op", continued: false }));
+      (app.locals.confirmedCycles as ConfirmedCycles).start("SHIP-1", cycle);
+
       expect((await press()).status).toBe(200);
-      expect((await pool.query("SELECT * FROM ship_task")).rows).toEqual(before);
+      expect(askedBy()).toEqual(["SHIP-1"]);
+      await tick();
+
+      const orbits = stub.calls.filter((c) => c.url === "/ships/SHIP-1/orbit");
+      expect(orbits.map((c) => c.headers["x-work-cycle"])).toEqual([cycle]);
+      expect(negotiations()).toHaveLength(1);
+    });
+  });
+
+  describe("a request in flight: one game call, whoever comes next (restart: a second process)", () => {
+    const BODY = "/ships/SHIP-1/negotiate/contract";
+    const apps: Express[] = [];
+    afterEach(async () => {
+      releases.splice(0).forEach((release) => { release(); });
+      for (const other of apps.splice(0)) {
+        await stopBackgroundSchedulers(other);
+        await request(other).post(`${V1}/autopilot/abort`).set("Authorization", bearer());
+      }
+    });
+    /** A second process on the same database, which holds nothing in memory; `post` and `tick` go to it. */
+    const restart = () => {
+      apps.push(app);
+      app = build();
+    };
+    /** A press with what a read shows now, which is the running request's own stamp. */
+    const pressMidFlight = async () => {
+      const { stamp } = await read();
+      return await post("/autopilot/contracts/negotiate", { shipSymbol: "SHIP-1", stamp });
+    };
+    const finish = async (release: () => void, first: Promise<unknown>) => {
+      release();
+      await first;
+      expect(negotiations()).toHaveLength(1);
+    };
+
+    it.each([false, true])("press, then a second press (restart: %s)", async (restarted) => {
+      await arm("shadow");
+      const release = hold(BODY);
+      const first = press().then((r) => r);
+      await sent();
+      if (restarted) restart();
+      const second = await pressMidFlight();
+      expect([second.status, second.body]).toEqual([409, { error: { message: "already-sent" } }]);
+      await finish(release, first);
+      expect((await first).status).toBe(200);
+    });
+
+    it.each([false, true])("press, then a Live tick (restart: %s)", async (restarted) => {
+      await arm("shadow");
+      const release = hold(BODY);
+      const first = press().then((r) => r);
+      await sent();
+      if (restarted) restart();
+      await arm("live");
+      clock.advance(31_000);
+      await forceFleetTick(app);
+      await finish(release, first);
+    });
+
+    it.each([false, true])("Live tick, then a press in Shadow (restart: %s)", async (restarted) => {
+      await arm();
+      clock.advance(31_000);
+      const release = hold(BODY);
+      const first = forceFleetTick(app);
+      await sent();
+      if (restarted) restart();
+      await arm("shadow");
+      const second = await pressMidFlight();
+      expect([second.status, second.body]).toEqual([409, { error: { message: "already-sent" } }]);
+      await finish(release, first);
+    });
+
+    it("a ship taken between, and a lost answer: the pause still holds", async () => {
+      await arm("shadow");
+      game.negotiate = 503;
+      const release = hold(BODY);
+      const first = press().then((r) => r);
+      await sent();
+      const second = await pressMidFlight();
+      expect(second.status).toBe(409);
+      await finish(release, first);
+      expect(await read()).toMatchObject({ state: "waiting-after-request", reason: "outcome-unknown" });
     });
   });
 

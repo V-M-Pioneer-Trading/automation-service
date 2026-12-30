@@ -30,7 +30,7 @@ const GATEWAY_SLACK_MS = 30_000;
  */
 const COPY_WALK_BUDGET_MS = 70_000;
 /** A reconcile settled no later than this after the call started may not have seen the game's answer to it (135 s). */
-const ACCEPT_SETTLE_MS = HAND_ACCEPT_TIMEOUT_MS + GATEWAY_SLACK_MS + COPY_WALK_BUDGET_MS;
+export const ACCEPT_SETTLE_MS = HAND_ACCEPT_TIMEOUT_MS + GATEWAY_SLACK_MS + COPY_WALK_BUDGET_MS;
 
 /**
  * Presses in flight in this process (a fixed bound, not a knob). A press holds a pooled connection for its transaction
