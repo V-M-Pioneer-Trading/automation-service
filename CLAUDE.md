@@ -442,7 +442,7 @@ for callers who look there first.
   writes the task, then `register.start` after the commit.
 - **A cycle ends in the transaction that ends its task** (`endConfirmedCycle`): `completed` (`saveCycleEnd`,
   `applyHandWork` fulfilled), `failed` (`failTask`), `taken` (`dropManualTask`), `ship-gone` (`dropGoneShipTask`), `replaced` (the press),
-  `taken-over-by-live` (the arm-live transaction, every confirmed row). A new way to end a task must call it.
+  `taken-over-by-live` (the arm-live transaction, every confirmed row), `out-of-range` (`giveContractBack`, meta#490). A new way to end a task must call it.
 - **One cycle of a contract is one delivery**: a result without an identity releases the contract (`accepted`, owing
   what was delivered less) instead of starting the next trip.
 - **At most one purchase.** `bought_cycle` is written right before `purchase` (in live too, which never reads it) and
@@ -1016,7 +1016,7 @@ any `detail.actor` in the body.
   dock and refuel when the trip needs more than is aboard, else orbit, else navigate to the hop. The market leg of a
   contract passes the delivery point, and the later trips, as onward targets. The stored reads are the system's waypoints and
   the marketplaces' rows (the check before a purchase, `plannedTrip`, reads rows only when the fuel aboard does not do). No stops for tank 0 or a flight mode other than
-  CRUISE (`fliesStops`): such a ship flies straight, and the guard before a purchase then takes a direct flight only. A contract of several trips plans all loads still to buy (`loadsToBuy`), so a ship may refuel for later
+  CRUISE (`fliesStops`): such a ship flies straight, and the planner's contract score and the guard before a purchase both take direct flights only (`tripOf`, `straightTrip`: BURN twice the distance, DRIFT 1, meta#490). Discovery judges as in CRUISE. BURN mining and scouting use `straightRoute` too. The guard runs on a full tank too; no route sets `giveBack` and the scheduler releases the contract at once (`giveContractBack`, outcome `out-of-range`), unless goods are aboard. A contract of several trips plans all loads still to buy (`loadsToBuy`), so a ship may refuel for later
   trips; where the whole sequence has no route, only this trip must (`fallback`). `planTrip` takes the
   shortest legs, and where those run dry, legs that arrive with the most fuel. A flight's wait that ends away from the phase's target keeps the phase (`resolveWaitIfElapsed`), but only
   when the copy knows the flight; if it missed the navigate answer the phase advances, and the step finds after its

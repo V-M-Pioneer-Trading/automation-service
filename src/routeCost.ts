@@ -229,6 +229,37 @@ export function planTrip(waypoints: RouteWaypoint[], from: string, targets: stri
   return { distance, nextHop: hops.at(0)?.symbol ?? null, fuelNeeded: fuelToRefuel(waypoints, hops) };
 }
 
+/*
+ * meta#490: only CRUISE plans refuel stops (`fliesStops`). In every other mode the ship flies each leg straight, on what
+ * is aboard, and is full again only where FUEL is sold (`hasFuelStation`).
+ */
+
+/** The fuel one straight flight burns in `mode`: BURN twice the distance, DRIFT 1 however far, else the distance. */
+const straightFuel = (mode: string | undefined, distance: number): number =>
+  mode === "DRIFT" ? 1 : (mode === "BURN" ? 2 : 1) * hopFuel(distance);
+
+/** The one straight flight to `to`, or null. `distance` and `fuelUsed` stay unburnt distance, as the planner prices fuel. */
+export function straightRoute(mode: string | undefined, waypoints: RouteWaypoint[], from: string, to: string, fuel: number, tank: number): RouteResult | null {
+  const origin = waypoints.find((w) => w.symbol === from);
+  const target = waypoints.find((w) => w.symbol === to);
+  if (origin === undefined || target === undefined) return null;
+  const aboard = origin.hasFuelStation ? tank : fuel;
+  if (from === to) return { distance: 0, fuelUsed: 0, fuelLeft: aboard, hops: [] };
+  const distance = legDistance(origin, target);
+  const burnt = tank === 0 ? 0 : straightFuel(mode, distance);
+  return burnt > aboard ? null : { distance, fuelUsed: distance, fuelLeft: aboard - burnt, hops: [{ symbol: to, fuel: burnt }] };
+}
+
+/** `planTrip` for a ship that flies straight in `mode`: `targets` one flight after the other. */
+export const straightTrip =
+  (mode: string | undefined): typeof planTrip =>
+  (waypoints, from, targets, fuel, tank) => {
+    const leg: Leg = (a, b, aboard) => straightRoute(mode, waypoints, a, b, aboard, tank);
+    const route = walk(from, targets, fuel, leg, leg);
+    if (route === null) return null;
+    return { distance: route.distance, nextHop: route.hops.at(0)?.symbol ?? null, fuelNeeded: route.hops.at(0)?.fuel ?? 0 };
+  };
+
 /** The fuel `hops` burn up to and into the first refuel point, or to their end. */
 function fuelToRefuel(waypoints: RouteWaypoint[], hops: RouteHop[]): number {
   const sellsFuelAt = new Set(waypoints.filter((w) => w.hasFuelStation).map((w) => w.symbol));

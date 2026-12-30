@@ -15,7 +15,7 @@ import type { Clock } from "./clock";
 import { EventLog } from "./eventLog";
 import { ShipTaskRepo, type TaskKind } from "./shipTaskRepo";
 
-export type CycleOutcome = "completed" | "failed" | "taken" | "replaced" | "taken-over-by-live" | "ship-gone";
+export type CycleOutcome = "completed" | "failed" | "taken" | "replaced" | "taken-over-by-live" | "ship-gone" | "out-of-range";
 
 /** What makes two presses the same one. */
 export interface PressIdentity {

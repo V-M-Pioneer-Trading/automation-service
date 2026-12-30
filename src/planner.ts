@@ -7,7 +7,7 @@ import type { MarketIntel, MarketIntelRepo } from "./marketIntelRepo";
 import type { ObservationRepo, ScoringModel } from "./observations";
 import { priorsFromKnobs } from "./observations";
 import type { NoRoute, RouteResult, RouteWaypoint } from "./routeCost";
-import { exitInReach, fuelAwareRoute, hopFuel, planTrip, planTripOut, routeOut, toRouteWaypoints } from "./routeCost";
+import { exitInReach, fuelAwareRoute, hopFuel, planTripOut, routeOut, straightRoute, toRouteWaypoints } from "./routeCost";
 import { breachesReserveFloor, contractBreachesReserveFloor, contractHold, cycleHours, floorCredits, contractScore, isViableCandidate, miningScore, roundTrips, scoutScore, tripsFor } from "./scoring";
 import type { MiningDecisionRecord, PlannerCandidate } from "./plannerDecision";
 import { decisionDetail } from "./plannerDecision";
@@ -18,7 +18,7 @@ import { cannotDo } from "./shipCapability";
 import { claimedMarkets } from "./scoutTask";
 import type { ShipTask, ShipTaskRepo, TaskKind } from "./shipTaskRepo";
 import { isIdle } from "./shipTaskRepo";
-import { fliesStops } from "./taskFsm";
+import { fliesStops, tripOf } from "./taskFsm";
 
 /**
  * Decides what a ship should do next.
@@ -244,6 +244,8 @@ type ScoredCandidate = Required<Omit<PlannerCandidate, "reason" | "returnDistanc
 function flightTo(ship: ShipSnapshot, context: DecisionContext, to: string): RouteResult | NoRoute {
   const { waypointSymbol: from } = ship.nav;
   const { current, capacity } = ship.fuel;
+  // meta#490: BURN burns twice the distance and flies no stops, so mining and scouting reach one flight's worth.
+  if (ship.nav.flightMode === "BURN") return straightRoute("BURN", context.routeWaypoints, from, to, current, capacity) ?? "unreachable";
   if (!fliesStops(ship)) return fuelAwareRoute(context.routeWaypoints, from, to, current, capacity) ?? "unreachable";
   const out = routeOut(context.routeWaypoints, from, to, current, capacity);
   return typeof out === "string" ? out : out.route;
@@ -254,7 +256,7 @@ const isStuck = (ship: ShipSnapshot, routeWaypoints: RouteWaypoint[]): boolean =
   fliesStops(ship) && !exitInReach(routeWaypoints, ship.nav.waypointSymbol, ship.fuel.current);
 
 /** The trip function for this ship, by the same rule as `flightTo`. */
-const tripFor = (ship: ShipSnapshot): typeof planTrip => (fliesStops(ship) ? planTripOut : planTrip);
+const tripFor = (ship: ShipSnapshot): typeof planTripOut => (fliesStops(ship) ? planTripOut : tripOf(ship));
 
 interface MiningScoring {
   chosen: ScoredCandidate | null;
@@ -899,12 +901,14 @@ export class Planner {
     const tank = ship.fuel.capacity;
     const unitsRequired = deliverable.unitsRequired - deliverable.unitsFulfilled;
     const trips = tripsFor(unitsRequired, ship.cargo.capacity);
+    // meta#490: and judged as in CRUISE, for the same reason: a flight mode is the ship's state, not the contract's.
+    const cruising = { ...ship, nav: { ...ship.nav, flightMode: "CRUISE" } };
     const toMarket = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, cheapest.waypoint, tank, tank);
     const onward = roundTrips(cheapest.waypoint, deliverable.destinationSymbol, trips).slice(1);
     const fromMarket =
       toMarket === null
         ? null
-        : tripFor(ship)(routeWaypoints, cheapest.waypoint, onward, bestFuelAt(cheapest.waypoint, tank, ship, context), tank);
+        : tripFor(cruising)(routeWaypoints, cheapest.waypoint, onward, bestFuelAt(cheapest.waypoint, tank, ship, context), tank);
     if (toMarket === null || fromMarket === null) return unviable("unreachable route", { procurementMarket: cheapest.waypoint });
 
     const travelDistance = toMarket.distance + fromMarket.distance;
