@@ -132,7 +132,7 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
     it("evaluateShip agrees with assignTarget: the probe's options carry no mining and no contract", async () => {
       await contracts.record(contract());
       const shared = await planner.loadShared([PROBE]);
-      const context = contextOf("X1", { waypoints: WAYPOINTS, refuelPoints: new Set(), unreadMarkets: new Set(), sites: new Map() }, shared);
+      const context = contextOf("X1", { waypoints: WAYPOINTS, refuelPoints: new Set(), unreadMarkets: new Set(), sites: new Map([["X1-BELT", "unknown" as const]]) }, shared);
       const { options } = planner.evaluateShip({
         ship: PROBE,
         task: null,

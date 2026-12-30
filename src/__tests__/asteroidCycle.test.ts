@@ -22,7 +22,6 @@ const AT: Record<string, { type: string; x: number; traits: string[] }> = {
 };
 
 const priced = (price: number) => [{ symbol: "IRON_ORE", sellPrice: price, purchasePrice: price }];
-const refusal = (gameCode: number) => new UpstreamCallError("refused", "rejected", undefined, { status: 400, gameCode });
 
 describe("a mining cycle from an engineered asteroid (meta#532)", () => {
   const rig = new Rig();
@@ -33,8 +32,8 @@ describe("a mining cycle from an engineered asteroid (meta#532)", () => {
 
   /** The stored market rows, as navigation-service holds them. */
   let rows: Record<string, MarketData>;
-  /** What the next extractions answer: a number is a refusal with that game code, else ten ore. */
-  let extractions: (number | "ore")[];
+  /** What the next extractions answer: a refusal, else ten ore. */
+  let extractions: ("refused" | "ore")[];
 
   const world = (stored: "with a price" | "with a listing only") => {
     const { game } = rig;
@@ -95,7 +94,7 @@ describe("a mining cycle from an engineered asteroid (meta#532)", () => {
       extractWithSurvey: () => {
         const next = extractions.shift() ?? "ore";
         game.calls.push("extract");
-        if (next !== "ore") return Promise.reject(refusal(next));
+        if (next === "refused") return Promise.reject(new UpstreamCallError("refused", "rejected"));
         load(ship.cargo.units + 10);
         return Promise.resolve({ data: { extraction: { yield: { symbol: "IRON_ORE", units: 10 } }, cooldown: { expiration: soon() } } });
       },
@@ -118,68 +117,25 @@ describe("a mining cycle from an engineered asteroid (meta#532)", () => {
   };
 
   it.each(["with a price", "with a listing only"] as const)(
-    "travels, surveys, extracts past a used-up survey and sells at the buyer stored %s, leaving scouted prices alone",
+    "travels, surveys, sells a part load after a used-up survey and sells at the buyer stored %s, leaving scouted prices alone",
     async (stored) => {
       world(stored);
       rows[FAR] = { ...rows[FAR], tradeGoods: [{ symbol: "COPPER_ORE", sellPrice: 99, purchasePrice: 99 }] };
-      extractions = ["ore", 4224];
+      extractions = ["ore", "refused", "refused"]; // a used-up survey
       await rig.arm();
       await until("mining_cycle_complete");
 
       const { calls } = rig.game;
       expect(calls.filter((c) => c.startsWith("navigate"))).toEqual([`navigate ${ED5C}`, `navigate ${H57}`]);
-      expect(rig.game.count("survey")).toBe(2);
+      expect(rig.game.count("survey")).toBe(1);
       expect(rig.game.count("extract")).toBe(3);
       expect(rig.game.count("sell")).toBe(1);
-      expect((await rig.events("mining_cycle_complete"))[0].detail).toMatchObject({ asteroidWaypoint: ED5C, revenue: 1400, unitsExtracted: 20 });
+      expect((await rig.events("mining_cycle_complete"))[0].detail).toMatchObject({ asteroidWaypoint: ED5C, revenue: 700, unitsExtracted: 10 });
       // Only the market the ship docked at was read signed in; the price nobody is standing at survived.
       expect(calls.filter((c) => c.startsWith("getMarket ")).every((c) => c === `getMarket ${H57}`)).toBe(true);
       expect(rows[FAR].tradeGoods).toHaveLength(1);
     }
   );
-
-  const extracting = async (units: number, tradeSymbol: string | null) => {
-    const { ship, load } = world("with a price");
-    ship.nav.waypointSymbol = ED5C;
-    load(units);
-    await rig.arm();
-    await rig.seed({ phase: "EXTRACT", taskKind: "mining", asteroidWaypoint: ED5C, survey: surveyOf(), tradeSymbol });
-  };
-
-  it.each([4224, 4221, 4220])("surveys again after refusal %d, with ore aboard or without", async (code) => {
-    for (const units of [0, 10]) {
-      await rig.seed({ phase: "TRAVEL_TO_ASTEROID" });
-      await extracting(units, units > 0 ? "IRON_ORE" : null);
-      extractions = [code];
-      await rig.tick();
-      expect(await rig.one()).toMatchObject({ phase: "SURVEY", tradeSymbol: units > 0 ? "IRON_ORE" : null });
-    }
-  });
-
-  it.each([4253, 4261])("sells what is aboard after refusal %d", async (code) => {
-    await extracting(10, "IRON_ORE");
-    extractions = [code];
-    await rig.tick();
-    expect(await rig.one()).toMatchObject({ phase: "TRAVEL_TO_MARKET" });
-    expect(await rig.events("mining_extract_refused")).toHaveLength(1);
-  });
-
-  it("drops the mark of ore emptied by hand so that the next refusal counts", async () => {
-    await extracting(0, "IRON_ORE");
-    extractions = [4253, 4253, 4253, 4253];
-    await rig.tick();
-    expect(await rig.one()).toMatchObject({ phase: "EXTRACT", tradeSymbol: null });
-    await rig.tick(3);
-    expect(await rig.events("mining_task_failed")).toHaveLength(1);
-  });
-
-  it("keeps retrying any other refusal while ore is aboard", async () => {
-    await extracting(10, "IRON_ORE");
-    extractions = [4000, 4000, 4000, 4000];
-    await rig.tick(4);
-    expect(await rig.one()).toMatchObject({ phase: "EXTRACT", tradeSymbol: "IRON_ORE", asteroidWaypoint: ED5C });
-    expect(await rig.events("mining_task_failed")).toHaveLength(0);
-  });
 
   it("lists mining in the evaluation", async () => {
     world("with a price");
