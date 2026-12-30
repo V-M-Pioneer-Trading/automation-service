@@ -247,7 +247,7 @@ export function straightRoute(mode: string | undefined, waypoints: RouteWaypoint
   if (from === to) return { distance: 0, fuelUsed: 0, fuelLeft: aboard, hops: [] };
   const distance = legDistance(origin, target);
   const burnt = tank === 0 ? 0 : straightFuel(mode, distance);
-  return burnt > aboard ? null : { distance, fuelUsed: distance, fuelLeft: aboard - burnt, hops: [{ symbol: to, fuel: burnt }] };
+  return burnt > aboard ? null : { distance, fuelUsed: tank === 0 ? 0 : distance, fuelLeft: aboard - burnt, hops: [{ symbol: to, fuel: burnt }] };
 }
 
 /** `planTrip` for a ship that flies straight in `mode`: `targets` one flight after the other. */
