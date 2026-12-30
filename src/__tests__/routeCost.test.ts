@@ -1,5 +1,5 @@
 import { contextOf, Planner, type SharedContext } from "../planner";
-import { fuelAwareRoute, planTrip, planTripOut, routeOut, type RouteWaypoint } from "../routeCost";
+import { fuelAwareRoute, planTrip, planTripOut, routeOut, straightRoute, straightTrip, type RouteWaypoint } from "../routeCost";
 import { contractOf, DEST, MARKET } from "../testSupport/pauseHarness";
 
 /** meta#457: the one fuel judgement of planner and travel. */
@@ -151,5 +151,14 @@ describe("planTrip over several contract trips (meta#465)", () => {
     const started = Date.now();
     expect(planTrip(near, "MARKET", targets, 100, 100)?.distance).toBe(30 * 9999);
     expect(Date.now() - started).toBeLessThan(500);
+  });
+});
+
+describe("a ship with no tank flies straight for free (meta#490)", () => {
+  const map = [at("MARKET", 0), at("DEST", 100)];
+
+  it.each(["CRUISE", "BURN", "DRIFT", "STEALTH"])("uses no fuel in %s", (mode) => {
+    expect(straightRoute(mode, map, "MARKET", "DEST", 0, 0)).toMatchObject({ distance: 100, fuelUsed: 0, fuelLeft: 0 });
+    expect(straightTrip(mode)(map, "MARKET", ["DEST"], 0, 0)).toEqual({ distance: 100, nextHop: "DEST", fuelNeeded: 0 });
   });
 });
