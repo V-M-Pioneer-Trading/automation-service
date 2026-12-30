@@ -175,6 +175,15 @@ describe("the limits of the public reads (meta#533)", () => {
     await Promise.all(reads);
   });
 
+  it("reads what the autopilot does about the next contract inside the contract queue (meta#511)", async () => {
+    holding = "gate";
+    const reads = await fill(CONTRACTS, 10);
+    release();
+    expect(await statuses(reads)).toEqual([200]);
+    // The one under way, and the one the nine others joined.
+    expect(queries.filter((q) => q.includes("FROM contract_request"))).toHaveLength(2);
+  });
+
   it("keeps an invalid request's 400 when the queue is full", async () => {
     holding = "gate";
     const reads = await fillAll(["/autopilot/events", EVALUATION]);

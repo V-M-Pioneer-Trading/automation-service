@@ -18,6 +18,7 @@ import type { EventLog } from "../eventLog";
 import type { ShipSnapshot } from "../gameClients";
 import type { KnobRepo } from "../knobs";
 import type { Press } from "../press";
+import type { NextContractKeeper } from "../nextContract";
 import type { Gone, ReadQueues } from "../readQueue";
 import type { ObservationRepo } from "../observations";
 import type { FleetScheduler } from "../scheduler";
@@ -69,6 +70,8 @@ export interface AutopilotDeps {
   clock: Clock;
   /** Take awaits `settled()` (meta#191). Null without mining config; the ship routes are then not registered. */
   scheduler: FleetScheduler | null;
+  /** The next contract (meta#511): the read's part, the press, and what pause, abort and take wait for. Null without mining config. */
+  nextContract: NextContractKeeper | null;
   /** The running confirmed cycles (meta#484). */
   confirmed: ConfirmedCycles;
   /** The press that confirms one cycle (meta#484). Absent without mining config; the route is then not registered. */

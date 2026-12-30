@@ -72,6 +72,8 @@ export interface WaypointSummary {
   x: number;
   y: number;
   traits: { symbol: string }[];
+  /** The faction present there (meta#511): a ship there can be asked for a contract. Absent where there is none. */
+  faction?: { symbol: string };
 }
 
 /**
@@ -372,8 +374,8 @@ const EARNINGS_TIMEOUT_MS = 5_000;
 /** A cycle report holds up the walk, and a lost one only undercounts. */
 const CYCLE_REPORT_TIMEOUT_MS = 2000;
 
-/** The stored-market read is a local lookup asked from inside the tick and the fleet walk, so it gives up fast. */
-const STORED_MARKET_TIMEOUT_MS = 2_000;
+/** A stored read is a local lookup asked from inside the tick, the fleet walk and public reads, so it gives up fast. */
+const STORED_READ_TIMEOUT_MS = 2_000;
 
 /**
  * A hand-pressed accept waits longer than agent-service does (30 s, meta#193): at the default 15 s a timeout here would
@@ -467,6 +469,18 @@ export function createGameClients(config: {
       throw err;
     });
 
+  /** A read without `Authorization`, so navigation-service answers from its store or with a 401 (null). */
+  const storedRead = async <T>(url: string, unread: string): Promise<T | null> => {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(STORED_READ_TIMEOUT_MS) });
+      if (res.status === 401) return null;
+      if (!res.ok) throw new Error(`answered ${String(res.status)}`);
+      return JSON.parse(await res.text()) as T;
+    } catch (err) {
+      throw new UpstreamCallError(`GET ${url}: ${String(err)}`, "unavailable", `${requestOf("GET", url)}: ${unread}`, { cause: err });
+    }
+  };
+
   const reads = {
     getShip: async (shipSymbol: string, timeoutMs?: number) => {
       try {
@@ -514,19 +528,14 @@ export function createGameClients(config: {
      * keeps navigation-service from ever calling SpaceTraders for it; a method of its own, so no argument can turn
      * it into the signed-in read. Null when nothing is stored (401); every other failure is `unavailable`.
      */
-    getStoredMarket: async (waypointSymbol: string): Promise<MarketData | null> => {
-      const url = `${config.navigationServiceUrl}/waypoints/${waypointSymbol}/market`;
-      try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(STORED_MARKET_TIMEOUT_MS) });
-        if (res.status === 401) return null;
-        if (!res.ok) throw new Error(`answered ${String(res.status)}`);
-        return JSON.parse(await res.text()) as MarketData;
-      } catch (err) {
-        throw new UpstreamCallError(`GET ${url}: ${String(err)}`, "unavailable", `${requestOf("GET", url)}: stored market unread`, {
-          cause: err,
-        });
-      }
-    },
+    getStoredMarket: (waypointSymbol: string): Promise<MarketData | null> =>
+      storedRead<MarketData>(`${config.navigationServiceUrl}/waypoints/${waypointSymbol}/market`, "stored market unread"),
+
+    /** The stored waypoints of a system, on the same terms (meta#511): null when it is not stored (401). */
+    getStoredWaypoints: (systemSymbol: string): Promise<WaypointSummary[] | null> =>
+      storedRead<{ data: WaypointSummary[] }>(`${config.navigationServiceUrl}/systems/${systemSymbol}/waypoints`, "stored waypoints unread").then(
+        (answer) => answer?.data ?? null
+      ),
 
   };
 
@@ -542,6 +551,9 @@ export function createGameClients(config: {
       /** `timeoutMs` only for the operator's press (HAND_ACCEPT_TIMEOUT_MS); discovery keeps the default. */
       acceptContract: (contractId: string, timeoutMs?: number) =>
         send<{ agent: AgentSnapshot; contract: Contract }>(label, `${config.agentServiceUrl}/contracts/${contractId}/accept`, undefined, timeoutMs),
+
+      /** Asks the faction where the ship is for a contract (meta#511). The default timeout; fleet-service stores the answer. */
+      negotiateContract: (shipSymbol: string) => fleetAction<{ data: { contract: Contract } }>(shipSymbol, "negotiate/contract"),
 
       fulfillContract: (contractId: string) =>
         send<{ agent: AgentSnapshot; contract: Contract }>(label, `${config.agentServiceUrl}/contracts/${contractId}/fulfill`),

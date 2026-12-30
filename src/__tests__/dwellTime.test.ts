@@ -90,6 +90,8 @@ describe("measured dock time (meta#132)", () => {
   it("measures a finished scout from assignment to idle, and the finishing tick calls the game no more than before", async () => {
     await assignScout();
     expect((await model()).model).toMatchObject({ transactOverheadHours: 0.1, provenance: { transactOverhead: "prior" } });
+    // Nor does the rule that asks for a contract read anything (meta#511).
+    await rig.pool.query("UPDATE knob SET value = 0 WHERE name = 'contract.taskWeight'");
     rig.clock.advance(DOCK_MS);
     await rig.tick();
     const before = rig.game.calls.length;

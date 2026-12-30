@@ -702,7 +702,7 @@ describe("automation-service contract loop (meta#11)", () => {
         ...fleet.calls.slice(before.fleet).map((c) => `fleet ${c.method} ${c.url}`),
         ...nav.calls.slice(before.nav).map((c) => `nav ${c.method} ${c.url}`),
       ].sort();
-      expect(log.filter((l) => l === "agent GET /copy/contracts")).toHaveLength(2); // meta#473: an accepted row is judged by the copy
+      expect(log.filter((l) => l === "agent GET /copy/contracts")).toHaveLength(3); // meta#473: an accepted row is judged by the copy; meta#511: and whether the game holds a contract
       expect(log).toEqual(EXPECTED_IDLE_TICK_REQUESTS);
     }, 20_000);
   });
@@ -836,6 +836,8 @@ describe("automation-service contract loop (meta#11)", () => {
       await seedTask("CONTRACT_DELIVER", 0);
       holdIron(2);
       const gateway = app();
+      // Nor does the rule that asks for a contract read anything (meta#511).
+      await pool.query("UPDATE knob SET value = 0 WHERE name = 'contract.taskWeight'");
       await arm(gateway);
       const before = copyReads();
       await tick(gateway, 1);
@@ -896,6 +898,8 @@ describe("automation-service contract loop (meta#11)", () => {
         await seedTask("CONTRACT_PURCHASE", 0);
         ship.nav.status = "IN_ORBIT";
         const gateway = app();
+        // Nor does the rule that asks for a contract read anything (meta#511).
+        await pool.query("UPDATE knob SET value = 0 WHERE name = 'contract.taskWeight'");
         await arm(gateway);
         const before = copyReads();
         await tick(gateway, 1);
@@ -944,4 +948,4 @@ describe("automation-service contract loop (meta#11)", () => {
 });
 
 /** What one idle tick with nothing new to discover requests, pinned on main before meta#279: the refresh adds none. */
-const EXPECTED_IDLE_TICK_REQUESTS = ["agent GET /copy/agent", "agent GET /copy/contracts", "agent GET /copy/contracts", "agent GET /copy/ships", "nav GET /systems", "nav GET /systems/X1-TEST/waypoints", "nav GET /waypoints/X1-TEST-MARKET/market"]; // meta#198: the store-only known-systems read; meta#394: one stored market row per marketplace, no token
+const EXPECTED_IDLE_TICK_REQUESTS = ["agent GET /copy/agent", "agent GET /copy/contracts", "agent GET /copy/contracts", "agent GET /copy/contracts", "agent GET /copy/ships", "nav GET /systems", "nav GET /systems/X1-TEST/waypoints", "nav GET /waypoints/X1-TEST-MARKET/market"]; // meta#198: the store-only known-systems read; meta#394: one stored market row per marketplace, no token

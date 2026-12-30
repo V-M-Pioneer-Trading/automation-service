@@ -30,7 +30,7 @@ const GATEWAY_SLACK_MS = 30_000;
  */
 const COPY_WALK_BUDGET_MS = 70_000;
 /** A reconcile settled no later than this after the call started may not have seen the game's answer to it (135 s). */
-const ACCEPT_SETTLE_MS = HAND_ACCEPT_TIMEOUT_MS + GATEWAY_SLACK_MS + COPY_WALK_BUDGET_MS;
+export const ACCEPT_SETTLE_MS = HAND_ACCEPT_TIMEOUT_MS + GATEWAY_SLACK_MS + COPY_WALK_BUDGET_MS;
 
 /**
  * Presses in flight in this process (a fixed bound, not a knob). A press holds a pooled connection for its transaction
@@ -94,8 +94,8 @@ export class ContractDecisionError extends Error {
   }
 }
 
-/** An attempt (marked when its call starts) blocks the contract's press until a reconcile settled later than `attemptedAt` plus `ACCEPT_SETTLE_MS`. */
-const isAcceptBlocked = (attemptedAt: Date, lastReconciledAt: string | null): boolean =>
+/** Also the rule for a negotiation whose outcome nobody saw (meta#511). An attempt (marked when its call starts) blocks the contract's press until a reconcile settled later than `attemptedAt` plus `ACCEPT_SETTLE_MS`. */
+export const isAcceptBlocked = (attemptedAt: Date, lastReconciledAt: string | null): boolean =>
   lastReconciledAt === null || Date.parse(lastReconciledAt) <= attemptedAt.getTime() + ACCEPT_SETTLE_MS;
 
 /** A read of agent-service's stored copy, its failures worded for the caller: no copy yet is 503, anything else 502. */

@@ -317,6 +317,19 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
     )
   `);
 
+  // The one request for a new contract (meta#511, nextContract.ts): one row, whose stamp is the turn every caller
+  // takes before asking the game, and what the pause after it is judged by.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS contract_request (
+      id SMALLINT PRIMARY KEY CHECK (id = 1),
+      stamp INTEGER NOT NULL,
+      asked_at TIMESTAMPTZ NOT NULL,
+      outcome TEXT NOT NULL,
+      ship_symbol TEXT NOT NULL,
+      contract_id TEXT
+    )
+  `);
+
   // Returned rather than logged here: db.ts has no event log and the caller
   // does. See `KnobClamp` for why a silent clamp is worth an audit entry.
   return knobClamps;

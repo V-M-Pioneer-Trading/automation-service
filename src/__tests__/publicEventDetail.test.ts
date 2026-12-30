@@ -202,7 +202,8 @@ describe("public event detail never names an internal address (#45)", () => {
     expect(discovery[0].detail.failureKind).toBe("unavailable");
     // Once per failure event: discovery, then the planner's failed read.
     expect(errorEvents(events).length).toBeGreaterThanOrEqual(2);
-    expect(loggedFailures(LEAKS[0])).toHaveLength(errorEvents(events).length);
+    // The next contract's own read fails too and is logged, with no event (meta#511).
+    expect(loggedFailures(LEAKS[0]).filter((args) => !String(args[0]).includes("next_contract_error"))).toHaveLength(errorEvents(events).length);
   });
 
   it("a dispatch to an unreachable upstream (handleTickFailure)", async () => {
@@ -258,8 +259,8 @@ describe("public event detail never names an internal address (#45)", () => {
     expect(errors).toHaveLength(1);
     expect(errors[0].detail.request).toBe("ECONNREFUSED");
     expect(events.map((e) => e.type)).toContain("scout_market_refresh"); // best-effort: the tick still succeeded
-    // The report of the finished scout fails too and is logged, with no event (meta#492).
-    expect(loggedFailures(LEAKS[0]).filter((args) => !String(args[0]).includes("cycle_report_error"))).toHaveLength(1);
+    // The report of the finished scout fails too and is logged, with no event (meta#492); so does the next contract's read (meta#511).
+    expect(loggedFailures(LEAKS[0]).filter((args) => !/cycle_report_error|next_contract_error/.test(String(args[0])))).toHaveLength(1);
   });
 
   it("the anomaly loop's own error handler", async () => {

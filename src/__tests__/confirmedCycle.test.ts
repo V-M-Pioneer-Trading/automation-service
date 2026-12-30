@@ -258,7 +258,8 @@ describe("a confirmed cycle (meta#484)", () => {
       expect(await endings()).toEqual(["completed"]);
       expect((await events("cycle_confirmed"))[0]).toMatchObject({ shipSymbol: SHIP, kind: "contract", target: CONTRACT, actor: "user_op", continued: false });
       // Only the shadow preview reads again, and it reads stored rows only: a market and, while a row is accepted, the contracts (meta#473).
-      expect(reads(`/waypoints/${MARKET}/market`) + reads("/copy/contracts") - marketReads).toBeLessThanOrEqual(120);
+      // So does the rule that asks for a contract, at most once per 30 s (meta#511).
+      expect(reads(`/waypoints/${MARKET}/market`) + reads("/copy/contracts") - marketReads).toBeLessThanOrEqual(130);
       expect((await taskRead(app)).confirmedCycle).toBe("none");
     });
 

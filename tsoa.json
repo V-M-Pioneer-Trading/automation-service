@@ -37,6 +37,32 @@
             }
           }
         },
+        "/api/automation/v1/autopilot/contracts/negotiate": {
+          "post": {
+            "requestBody": {
+              "required": true,
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "required": [
+                      "shipSymbol",
+                      "stamp"
+                    ],
+                    "properties": {
+                      "shipSymbol": {
+                        "type": "string"
+                      },
+                      "stamp": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "/api/automation/v1/autopilot/ships/{shipSymbol}/pin": {
           "post": {
             "requestBody": {

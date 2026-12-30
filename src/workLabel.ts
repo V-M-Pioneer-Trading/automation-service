@@ -34,6 +34,9 @@ export function labelOf(task: ShipTask & { cycleId: string }): WorkLabel {
   }
 }
 
+/** A negotiation is one send with no task and no contract yet (meta#511): one cycle per request. */
+export const negotiateLabel = (stamp: number): WorkLabel => ({ kind: "contract", cycle: `negotiate-${String(stamp)}`, contract: null, ...route(null, null, null) });
+
 /** An accept is one send and has no ship task yet, so its cycle follows from the contract: the same after a restart. */
 export const acceptLabel = (contract: ContractRecord): WorkLabel => ({
   kind: "contract",

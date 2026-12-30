@@ -40,6 +40,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `miningSites.ts` | Which waypoints are mined and the way from each to a market that lists its ores (meta#532), from waypoints and stored rows; worked out once per system in `Planner.loadSystem` | refuelPoints, gameClients |
 | `refuelPoints.ts` | Where a ship can refuel (meta#394): the market sells FUEL. `storedRefuelPoints` reads one stored market row per marketplace, no game call | gameClients |
 | `contractDiscovery.ts` | See/evaluate/accept contracts, called inline by the scheduler before each assignment | planner, contractRepo, scoring |
+| `nextContract.ts` | Asking for a contract when the game holds none (meta#511): the one rule over stored data for tick, decisions read and press, the `contract_request` row, the send. See "Asking for a contract" | contractRepo, contractDecisions (`isAcceptBlocked`), eventLog, gameClients, knobs, shipCapability, shipTaskRepo, workLabel |
 | `goneContract.ts` | `goneContract(game, now)` / `deliverableRows`: the one rule for a contract the stored copy no longer lists, shows fulfilled or past its deadline (meta#372, meta#465, meta#473). Pure | contractRepo, gameClients |
 | `contractHandWork.ts` | `decideHandWork(task, row, game)`: pure, DB-free; from the stored contract copy, what a refused deliver/fulfil (meta#304) or a purchase about to be made (meta#353) means: settled, all delivered, partly delivered, or null. The scheduler's `applyHandWork` applies it (`reconcileHandWork` for the failure path) | types from contractRepo, gameClients, shipTaskRepo |
 | `taskFsm.ts` | Shared task pieces: `TickResult`, `TaskContext`, travel (with its refuel stops, meta#457)/dock/refuel/wait resolution | gameClients, shipTaskRepo, routeCost, refuelPoints |
@@ -442,6 +443,31 @@ for callers who look there first.
   pin-or-none) spell, so N pool ships with nothing to do do not log 2N rows a tick. **Known limits:** a pin committing during the accept call itself (after the re-read) still lets that accept finish: discovery has no row lock; the once-per-pin memory is per process (a restart reports once
   more); pin, unpin, pin again between two ticks of a ship that reported `none` is not reported a second time;
   contracts are scored per ship from that ship's own position (meta#321). **Capability (meta#320):** the pin route refuses (409) a kind `cannotDo` rules out, after one `readShip` (`getShip`, wrapped in `copyRead`, read before the transaction: no HTTP under the row lock; 404 / 503 / 502 as Evaluate answers). `assignTarget` masks capability for pinned and unpinned ships alike (meta#198), so a ship pinned then losing a part gets `none`, never the pinned kind it can no longer do.
+
+## Asking for a contract (meta#511)
+
+- **One rule** (`NextContractKeeper.judge`) for the tick, `GET /autopilot/contracts` and the press. No game call. It reads
+  status, `contract.taskWeight`, the request row, the copy's last reconcile (only for a `sent` or `offered` row past
+  the pause, and before the list it vouches for), the stored contracts, ships, then `getStoredWaypoints` (no token, 2 s).
+- **A stored contract holds the place** when unfulfilled and accepted (or `accepted`/`assigned` in our table: the copy
+  missed the accept) before its deadline, or open for accepting. An unreadable date counts as ahead. Our table alone
+  never holds it.
+- **One request.** `contract_request` has one row; its `stamp` is the turn, taken by one guarded write before the call.
+  The write also refuses a `sent` row that the pause and a reconcile have not both freed, so the row alone holds a request in flight, across processes and restarts; the read shows `asking` for one of its own, for display only. A press then answers `already-sent`.
+  A failed write sends nothing. Status, mode, manual and the weight are read again after the turn (`unsent`, no pause).
+  No `await` between the status check and the call.
+- **The pause** is 5 minutes. `refused` (`rejected`, `denied`, `malformed`, `credentials`) waits only that. `sent`
+  (unclear, or a death in the call) and an `offered` contract missing from the list also wait for a reconcile
+  (`isAcceptBlocked`); with the reconcile timer at 0 that needs a reconcile by hand or a restart. The row is not
+  emptied at a universe reset.
+- **The tick** (armed, before replan and walk, its own unit) judges once per 30 s, on every tick while waiting for a
+  ship. Its errors stay inside it and never count for `repeated_denied`. Live sends, shadow only logs.
+- **Pause, abort and take** also await `settled()` of this module, so none answers while a press's request is under way.
+- **Which ship:** not in flight, not manual, at a waypoint with a `faction`. Waypoints that refused in the last hour
+  last (in memory), then the system of the ship discovery would judge from, docked, symbol.
+- **Not built:** sending a ship to a faction waypoint. Without one there the state is `waiting-for-ship`,
+  `no-free-ship`.
+- Events are `negotiation_*`, not `contract_*`: that prefix counts as task progress (`fleetEvents.ts`).
 
 ## Confirmed cycles (meta#484)
 

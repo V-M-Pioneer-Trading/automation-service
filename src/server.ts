@@ -32,6 +32,7 @@ import { AUTOPILOT_LOCAL, type AutopilotDeps, EVENTS_LOCAL, HttpError, OBSERVABI
 import { createPool, migrate } from "./db";
 import { EventLog } from "./eventLog";
 import { acceptByHand, listContractDecisions } from "./contractDecisions";
+import { NextContractKeeper } from "./nextContract";
 import { evaluateShips } from "./evaluation";
 import { createGameClients } from "./gameClients";
 import { LegacyErrorTextScrubber } from "./legacyScrub";
@@ -230,6 +231,9 @@ export function createApp(options: AppOptions) {
   // meta#484: which confirmed cycles run is this process's memory only.
   const confirmed = new ConfirmedCycles();
   app.locals.confirmedCycles = confirmed;
+  // meta#511: one for the tick, the decisions read and the press, so they judge by one rule and settle together.
+  const nextContract =
+    gameClients !== null ? new NextContractKeeper({ pool, clock, clients: gameClients, knobs, state, tasks, events }) : null;
   const scheduler =
     mining !== undefined && gameClients !== null && planner !== null
       ? new FleetScheduler({
@@ -245,6 +249,7 @@ export function createApp(options: AppOptions) {
           observations,
           pool,
           confirmed,
+          nextContract: nextContract ?? undefined,
           intervalMs: mining.schedulerIntervalMs,
           replanIntervalMs: mining.replanIntervalMs,
         })
@@ -323,6 +328,7 @@ export function createApp(options: AppOptions) {
     pool,
     clock,
     scheduler,
+    nextContract,
     confirmed,
     readShip: gameClients !== null ? (shipSymbol: string, timeoutMs?: number) => gameClients.getShip(shipSymbol, timeoutMs) : null,
     readShips: gameClients !== null ? (timeoutMs?: number) => gameClients.getShips(timeoutMs) : null,
@@ -370,6 +376,7 @@ export function createApp(options: AppOptions) {
     omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/cycle");
     omitted.add("GET /api/automation/v1/autopilot/contracts");
     omitted.add("POST /api/automation/v1/autopilot/contracts/:contractId/accept");
+    omitted.add("POST /api/automation/v1/autopilot/contracts/negotiate");
     omitted.add("GET /api/automation/v1/autopilot/ships/:shipSymbol/hand-control");
     omitted.add("POST /api/automation/v1/planner/replan");
     omitted.add("GET /api/automation/v1/planner/evaluation");
