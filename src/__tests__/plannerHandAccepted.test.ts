@@ -10,6 +10,7 @@ import type { TaskKind } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
+import { liveContracts } from "../testSupport/liveContracts";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { ShipTaskRepo } from "../shipTaskRepo";
 
@@ -54,6 +55,7 @@ describe("planner with a hand-accepted contract (meta#193)", () => {
     credits = 1_000_000;
     calls = [];
     const clients: GameClients = fakeGameClients({
+      getContracts: () => Promise.resolve(liveContracts("C-1", "C-AUTO", "C-HAND", "C-A", "C-B", "C-C")),
       getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
       getSystemWaypoints: () => {
         calls.push("getSystemWaypoints");

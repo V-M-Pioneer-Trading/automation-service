@@ -9,6 +9,7 @@ import { MarketIntelRepo } from "../marketIntelRepo";
 import { ObservationRepo } from "../observations";
 import { Planner } from "../planner";
 import { databaseUrl } from "../testSupport/databaseUrl";
+import { liveContracts } from "../testSupport/liveContracts";
 import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients } from "../testSupport/fakeGameClients";
 import { resetDatabase } from "../testSupport/resetDatabase";
@@ -74,6 +75,7 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
   };
   const plannerOver = (waypoints: WaypointSummary[]) => {
     const clients = fakeGameClients({
+      getContracts: () => Promise.resolve(liveContracts("C-1")),
       getSystemWaypoints: () => Promise.resolve(waypoints),
       getAgent: () => Promise.resolve({ credits: 1_000_000 }),
       getStoredMarket,

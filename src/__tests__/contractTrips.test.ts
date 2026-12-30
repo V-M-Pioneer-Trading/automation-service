@@ -10,6 +10,7 @@ import { ObservationRepo } from "../observations";
 import { Planner } from "../planner";
 import { ShipTaskRepo } from "../shipTaskRepo";
 import { databaseUrl } from "../testSupport/databaseUrl";
+import { liveContracts } from "../testSupport/liveContracts";
 import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients } from "../testSupport/fakeGameClients";
 import { resetDatabase } from "../testSupport/resetDatabase";
@@ -146,6 +147,9 @@ describe("contract trips and the reserve floor at accept (meta#465)", () => {
   });
 
   describe("score per ship", () => {
+    beforeEach(() => {
+      offered = liveContracts("C-1");
+    });
     const score = async (by: ShipSnapshot) => {
       const context = await planner.loadContext("X1", []);
       return planner.assignTarget({ ship: by, now: NOW, fleet: [by] }).then((a) => ({ ...a.detail, context }));

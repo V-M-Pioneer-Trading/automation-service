@@ -10,6 +10,7 @@ import type { TaskKind } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
+import { liveContracts } from "../testSupport/liveContracts";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { ShipTaskRepo } from "../shipTaskRepo";
 
@@ -52,6 +53,7 @@ describe("planner with a pin (meta#192)", () => {
     knobs = new KnobRepo(pool);
     contracts = new ContractRepo(pool, clock);
     const clients: GameClients = fakeGameClients({
+      getContracts: () => Promise.resolve(liveContracts("C-1")),
       getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
       getSystemWaypoints: () =>
         Promise.resolve([waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]), waypoint("X1-BELT", "ASTEROID_FIELD", 20), waypoint("X1-MARKET", "PLANET", 10, ["MARKETPLACE"])]),

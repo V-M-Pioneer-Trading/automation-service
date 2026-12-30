@@ -689,7 +689,7 @@ describe("automation-service contract loop (meta#11)", () => {
       expect((await taskRow()).contract_id).toBeNull();
     }, 20_000);
 
-    it("T6: an idle tick that discovers nothing new reads the contracts once and makes no request beyond the ones it made before", async () => {
+    it("T6: an idle tick that discovers nothing new reads the stored contracts for discovery and for the assignment, and makes no request beyond the ones it made before", async () => {
       await seedRow("accepted", 2, { required: 2, fulfilled: 0 });
       const gateway = app();
       await arm(gateway);
@@ -702,7 +702,7 @@ describe("automation-service contract loop (meta#11)", () => {
         ...fleet.calls.slice(before.fleet).map((c) => `fleet ${c.method} ${c.url}`),
         ...nav.calls.slice(before.nav).map((c) => `nav ${c.method} ${c.url}`),
       ].sort();
-      expect(log.filter((l) => l === "agent GET /copy/contracts")).toHaveLength(1);
+      expect(log.filter((l) => l === "agent GET /copy/contracts")).toHaveLength(2); // meta#473: an accepted row is judged by the copy
       expect(log).toEqual(EXPECTED_IDLE_TICK_REQUESTS);
     }, 20_000);
   });
@@ -944,4 +944,4 @@ describe("automation-service contract loop (meta#11)", () => {
 });
 
 /** What one idle tick with nothing new to discover requests, pinned on main before meta#279: the refresh adds none. */
-const EXPECTED_IDLE_TICK_REQUESTS = ["agent GET /copy/agent", "agent GET /copy/contracts", "agent GET /copy/ships", "nav GET /systems", "nav GET /systems/X1-TEST/waypoints", "nav GET /waypoints/X1-TEST-MARKET/market"]; // meta#198: the store-only known-systems read; meta#394: one stored market row per marketplace, no token
+const EXPECTED_IDLE_TICK_REQUESTS = ["agent GET /copy/agent", "agent GET /copy/contracts", "agent GET /copy/contracts", "agent GET /copy/ships", "nav GET /systems", "nav GET /systems/X1-TEST/waypoints", "nav GET /waypoints/X1-TEST-MARKET/market"]; // meta#198: the store-only known-systems read; meta#394: one stored market row per marketplace, no token
