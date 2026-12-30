@@ -707,9 +707,11 @@ describe("only targets a ship can leave (meta#456)", () => {
   const selling = async (places: Place[], fuel: number, buyers?: string[]) => {
     const game = world(rig, places, fuel);
     if (buyers !== undefined) {
-      const priced = rig.game.clients.getMarket;
-      rig.game.clients.getMarket = async (waypoint) =>
-        buyers.includes(waypoint) ? priced(waypoint) : { ...(await priced(waypoint)), tradeGoods: [] };
+      const stored = rig.game.clients.getStoredMarket;
+      rig.game.clients.getStoredMarket = async (waypoint) => {
+        const row = await stored(waypoint);
+        return buyers.includes(waypoint) || row === null ? row : { ...row, tradeGoods: [] };
+      };
     }
     ore(3);
     await rig.arm();

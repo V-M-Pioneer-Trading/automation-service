@@ -49,8 +49,8 @@ export class World {
   contract = contractOwing(CONTRACT, true);
   /** Contracts in the copy besides `contract`, for an offer nobody accepted. */
   readonly offers: ReturnType<typeof contractOwing>[] = [];
-  /** The type the field is listed with; the planner mines an `ASTEROID_FIELD` only. */
-  fieldType = "ASTEROID";
+  /** The type the field is listed with; the planner does not mine an `ASTEROID_BASE`. */
+  fieldType = "ASTEROID_BASE";
   /** Actions (`purchase`, `sell`) the game executes and whose answer is lost, without the copy learning of it. */
   readonly lost = new Set<string>();
   /** Actions the game refuses, with the status it refuses them with. */

@@ -29,6 +29,8 @@ export interface PlannerCandidate {
   waypoint: string;
   reachable: boolean;
   distance?: number;
+  /** From the asteroid to the nearest market that lists its ores (meta#532); absent where the way back is `distance`. */
+  returnDistance?: number;
   cycleHours?: number;
   estimatedFuelCost?: number;
   /** What one cycle here is expected to earn, and whether that is measured or assumed. */
@@ -36,8 +38,8 @@ export interface PlannerCandidate {
   creditsPerCycleSource?: "measured-here" | "fleet-average" | "prior";
   score?: number;
   breachesReserveFloor?: boolean;
-  /** Why an unreachable field is so, where it is not the distance there (meta#456). */
-  reason?: "no-way-out";
+  /** Why an unreachable field is so, where it is not the distance there (meta#456), or no market lists its ores (meta#532). */
+  reason?: "no-way-out" | "no-buyer";
 }
 
 /** The scoring block a replay can re-run: the same evidence, under different policy. */
@@ -49,6 +51,8 @@ export interface MiningDecisionRecord {
   /** What the reserve floor held back for assigned contracts (meta#198); 0 on rows written before it existed. The floor is judged on `currentCredits - committedCredits`. */
   committedCredits: number;
   candidates: PlannerCandidate[];
+  /** How many asteroids there were to choose from; `candidates` holds the best placed of them (meta#532). */
+  asteroidsConsidered?: number;
   chosen: string | null;
   knobsUsed: Record<string, number>;
   /** The calibrated numbers actually scored with, so a replay reproduces the beliefs too. */

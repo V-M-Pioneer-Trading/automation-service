@@ -30,7 +30,7 @@ const pick = async (
   const clients = fakeGameClients({
     getSystemWaypoints: () =>
       Promise.resolve([waypoint(BELT, 0, []), ...buyers.map((b) => waypoint(b.symbol, b.x, [{ symbol: "MARKETPLACE" }]))]),
-    getMarket: (symbol: string) => {
+    getStoredMarket: (symbol: string) => {
       const b = buyers.find((m) => m.symbol === symbol);
       return Promise.resolve({ symbol, tradeGoods: [{ symbol: b?.good ?? "IRON_ORE", sellPrice: b?.price ?? 0, purchasePrice: 0 }] });
     },

@@ -125,6 +125,7 @@ export interface MarketData {
   symbol: string;
   tradeGoods?: { symbol: string; sellPrice: number; purchasePrice: number }[];
   /** Listed without a ship at the market, unlike `tradeGoods` (meta#394). */
+  imports?: { symbol: string }[];
   exchange?: { symbol: string }[];
   exports?: { symbol: string }[];
 }

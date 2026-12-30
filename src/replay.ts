@@ -118,7 +118,7 @@ export function replayDecision(decision: ReplayDecision, overrides: Record<strin
     if (!candidate.reachable || candidate.distance === undefined) {
       return { waypoint: candidate.waypoint, score: null, excluded: candidate.reason ?? "unreachable" };
     }
-    const roundTripDistance = candidate.distance * 2;
+    const roundTripDistance = candidate.distance + (candidate.returnDistance ?? candidate.distance);
     // What a cycle here was believed to be worth is a measurement, not a knob —
     // replaying it as recorded is what keeps this an honest "same evidence,
     // different policy" comparison.

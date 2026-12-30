@@ -37,6 +37,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `contractDecisions.ts` | The operator's side of contracts (meta#193): `listContractDecisions` (the Contracts read: Postgres joined with agent-service's stored copy, no game call) and `acceptByHand` (the press: one transaction around row lock, copy read and at most one `acceptContract`) | contractRepo, eventLog, failureDetail, gameClients, knobs, scoring, transaction, clock, autopilotState and shipTaskRepo (types) |
 | `scoring.ts` | The credits-per-hour arithmetic. Pure, no imports from the rest of `src` | nothing |
 | `routeCost.ts` | `fuelAwareRoute`: Dijkstra over waypoints with fuel constraints (a hop costs the rounded distance, at least 1), and the one fuel-free rule (tank capacity 0: no range limit, `fuelUsed` 0, meta#198). `planTrip`: a route through several targets, its next hop and the fuel needed to the next refuel point; the planner and travel both judge with it (meta#457). Pure | gameClients (types) |
+| `miningSites.ts` | Which waypoints are mined and the way from each to a market that lists its ores (meta#532), from waypoints and stored rows; worked out once per system in `Planner.loadSystem` | refuelPoints, gameClients |
 | `refuelPoints.ts` | Where a ship can refuel (meta#394): the market sells FUEL. `storedRefuelPoints` reads one stored market row per marketplace, no game call | gameClients |
 | `contractDiscovery.ts` | See/evaluate/accept contracts, called inline by the scheduler before each assignment; `goneContract`, shared with the scheduler | planner, contractRepo, scoring |
 | `contractHandWork.ts` | `decideHandWork(task, row, game)`: pure, DB-free; from the stored contract copy, what a refused deliver/fulfil (meta#304) or a purchase about to be made (meta#353) means: settled, all delivered, partly delivered, or null. The scheduler's `applyHandWork` applies it (`reconcileHandWork` for the failure path) | types from contractRepo, gameClients, shipTaskRepo |
@@ -167,12 +168,12 @@ for callers who look there first.
   knob and `fuelPerDistance`. It is called only when a market buys the good, so
   no other tick reads the database for it. The ranking itself is pure
   (`rankSellMarkets`, `scoring.ts`).
-- **A `stalled` result is not saved** (meta#393: no sell market in reach). The
+- **A `stalled` result is not saved** (meta#393: no sell market in reach; meta#532: a docked market without prices). The
   row keeps its age so `ship_idle` fires, the failure counts stay, and the event
   is logged once per spell, from memory like `reportedNoTarget`; the ship's next
   other result ends the spell. The entry (`stalls`) also holds the step back for
   `STALLED_REPICK_WAIT_MS` (10 min) unless its `stallKey` changed, because a
-  pick reads every market. The wait gates a sell-market pick only: in any other state the entry is dropped.
+  pick reads every market. The wait gates a sell-market pick and the mining `SELL` step: in any other state the entry is dropped.
 - **Persist order: task → observations → event.** Readers of an event can
   trust the state it describes is already visible. Observation writes are
   best-effort (caught, logged as `observation_write_error`); the task save is
@@ -735,8 +736,9 @@ prices refreshes nothing. When a scout is there and gets none,
 `marketsUnpriced` holds the market out of scouting for `UNPRICED_HOLD_MS` (1 h,
 `MarketIntelRepo.unpricedAt`, in memory), after which it ages from the attempt.
 Scouts also skip the markets other ships' scout tasks target (`claimedMarkets`,
-meta#458), derived from the stored rows on every decision. `findBuyers`'
-from-afar reads are **not** refreshes;
+meta#458), derived from the stored rows on every decision. `findBuyers` reads
+stored rows only (meta#532): a signed-in read of a market no ship is at gets no
+prices and overwrites the scouted ones. Its reads are **not** refreshes;
 they only feed `mining_market_selected.detail.marketsChecked`, which is what
 `market_stale` uses to define "in active use" (24h lookback, hard-coded).
 Both the planner's scout scoring and the `market_stale` check read

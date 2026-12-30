@@ -105,3 +105,16 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-29 README.md:587: was (no entry) → now the pointer to the heartbeat, see src/scheduler.ts `lastTickCompletedAt`; why: meta#48
 - 2026-12-29 CLAUDE.md:473: was (no entry) → now the heartbeat bullet, see src/controllers/health.controller.ts; why: meta#48
 - 2026-12-29 CHANGELOG.md:11: was (no entry) → now the entry "A dead-man switch watches the autopilot from outside (meta#48)"; why: CLAUDE.md Conventions ask for an entry
+- 2026-12-30 README.md:47: was "an asteroid field" → now "an asteroid", see src/miningSites.ts; why: meta#532
+- 2026-12-30 README.md:78: was "score every asteroid field" → now "score the asteroids", see src/planner.ts `scoreMining`; why: meta#532
+- 2026-12-30 README.md:346: was (no entry) → now which asteroids are mined and how one is chosen, see src/miningSites.ts and src/miningTask.ts; why: meta#532
+- 2026-12-30 README.md:371: was "queries every in-system marketplace" → now reads the stored rows, see src/miningTask.ts `findBuyers`; why: meta#532
+- 2026-12-30 README.md:391: was (no entry) → now the listed-only buyer rule, see src/miningTask.ts `travelToMarket`; why: meta#532
+- 2026-12-30 CLAUDE.md:40: was (no entry) → now the `miningSites.ts` row, see src/miningSites.ts; why: meta#532
+- 2026-12-30 CLAUDE.md:739: was "`findBuyers` from-afar reads" → now stored reads only, see src/miningTask.ts `findBuyers`; why: meta#532
+- 2026-12-30 CHANGELOG.md:11: was (no entry) → now the entry "Every asteroid type is mined, and the sell pick reads stored rows (meta#532)"; why: meta#532
+- 2026-12-30 CHANGELOG.md:15: was "a used-up survey or an asteroid without yield" → now the second refusal in a row and the price-less docked market, see src/miningTask.ts; why: meta#532
+- 2026-12-30 CLAUDE.md:171: was "no sell market in reach" → now also a docked market without prices, see src/miningTask.ts `dispatchSell`; why: meta#532
+- 2026-12-30 CLAUDE.md:176: was "gates a sell-market pick only" → now also the mining `SELL` step, see src/scheduler.ts; why: meta#532
+- 2026-12-30 README.md:351: was the refusal rule by survey and yield → now the second refusal in a row, see src/miningTask.ts `afterRefusedExtraction`; why: meta#532
+- 2026-12-30 README.md:399: was (no entry) → now the wait at a price-less market, see src/miningTask.ts `dispatchSell`; why: meta#532
