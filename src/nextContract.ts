@@ -172,7 +172,8 @@ export class NextContractKeeper {
       this.judgedAt = now;
       const { next, error, freeBefore, go } = await this.judge(ships);
       if (error !== undefined) logFailure("next_contract_error", error);
-      this.waitingForShip = next.state === "waiting-for-ship";
+      // A failed judgement says nothing about the wait: the ship may be free for this one tick only.
+      if (next.state !== "unknown") this.waitingForShip = next.state === "waiting-for-ship";
       const { shipSymbol, waypoint } = next;
       if (next.state !== "unknown") this.chosen = next.reason === "after-its-stop" ? shipSymbol : null;
       const asks = next.state === "asking";
@@ -355,11 +356,16 @@ export class NextContractKeeper {
       return row?.taskKind === "scout" && !isIdle(row) ? row.asteroidWaypoint : null;
     };
 
-    for (const s of driven) {
+    // A scout that moves first: in shadow one left by Live stands still and must not hide it.
+    const heading = driven.flatMap((s) => {
       const row = rowOf.get(s.symbol);
       const stop = scoutStop(s);
-      if (row?.asteroidWaypoint === undefined || stop === null || !targets.has(stop)) continue;
-      return { reason: moves(row) ? "on-the-way" : "needs-detour", shipSymbol: s.symbol, waypoint: stop };
+      return row === undefined || stop === null || !targets.has(stop) ? [] : [{ shipSymbol: s.symbol, waypoint: stop, moves: moves(row) }];
+    });
+    const awaited = heading.find((h) => h.moves) ?? heading.at(0);
+    if (awaited !== undefined) {
+      const { shipSymbol, waypoint } = awaited;
+      return { reason: awaited.moves ? "on-the-way" : "needs-detour", shipSymbol, waypoint };
     }
 
     const idle = (s: ShipSnapshot): boolean => {
@@ -383,7 +389,8 @@ export class NextContractKeeper {
       (await nearest([...atStop, ...mayScout.filter((s) => idle(s) && scoutOnly(s))])) ??
       (await nearest(mayScout.filter(idle)));
     if (target === null) return { reason: "no-free-ship" };
-    if (atStop.some((s) => s.symbol === target.shipSymbol)) return { reason: "after-its-stop", ...target };
+    // Shadow sends nobody after a stop either.
+    if (atStop.some((s) => s.symbol === target.shipSymbol)) return { reason: live ? "after-its-stop" : "needs-detour", ...target };
     return live ? { reason: "on-the-way", ...target, go: target } : { reason: "needs-detour", ...target };
   }
 
