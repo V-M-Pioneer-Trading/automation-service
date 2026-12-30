@@ -178,7 +178,8 @@ export class NextContractKeeper {
       const asks = next.state === "asking";
       if ((!asks && next.reason !== "needs-detour") || shipSymbol === null || waypoint === null) {
         this.shadowLogged = null;
-        if (go !== undefined) await sendShip(ships.find((s) => s.symbol === go.shipSymbol) as ShipSnapshot, go.waypoint);
+        const goes = ships.find((s) => s.symbol === go?.shipSymbol);
+        if (go !== undefined && goes !== undefined) await sendShip(goes, go.waypoint);
         return;
       }
       if (mode === "live") {
@@ -351,13 +352,13 @@ export class NextContractKeeper {
     // Where the scout task of this ship ends, if it has one.
     const scoutStop = (s: ShipSnapshot): string | null => {
       const row = rowOf.get(s.symbol);
-      return row !== undefined && row.taskKind === "scout" && !isIdle(row) ? row.asteroidWaypoint : null;
+      return row?.taskKind === "scout" && !isIdle(row) ? row.asteroidWaypoint : null;
     };
 
     for (const s of driven) {
       const row = rowOf.get(s.symbol);
       const stop = scoutStop(s);
-      if (row === undefined || stop === null || !targets.has(stop)) continue;
+      if (row?.asteroidWaypoint === undefined || stop === null || !targets.has(stop)) continue;
       return { reason: moves(row) ? "on-the-way" : "needs-detour", shipSymbol: s.symbol, waypoint: stop };
     }
 
