@@ -134,3 +134,9 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-30 CLAUDE.md:95: was "(no invariant)" → now "**The public reads are limited** (meta#533)", see src/readQueue.ts:1; why: new invariant (meta#533)
 - 2026-12-30 README.md:905: was "(no paragraph)" → now "**Limits on the public reads** (meta#533)", see src/readQueue.ts:1; why: the public reads are limited (meta#533)
 - 2026-12-30 CHANGELOG.md:11: was "(no entry)" → now "## A limit for the public reads (meta#533)", see src/readQueue.ts:1; why: CLAUDE.md Conventions ask for an entry
+- 2026-12-30 CHANGELOG.md:11: was (no entry) → now the entry "The autopilot asks for a new contract (meta#511)"; why: CLAUDE.md Conventions ask for an entry
+- 2026-12-30 CLAUDE.md:43: was (no module-map row) → now `nextContract.ts`, see src/nextContract.ts `NextContractKeeper`; why: meta#511
+- 2026-12-30 CLAUDE.md:438: was (no section) → now "Asking for a contract", see src/nextContract.ts `judge`; why: meta#511
+- 2026-12-30 README.md:452: was (no section) → now "Asking for the next contract", see src/nextContract.ts `judge`; why: meta#511
+- 2026-12-30 README.md:959: was (no `nextContract`, no negotiate route) → now both, see src/controllers/autopilot.controller.ts `negotiateContractByHand`; why: meta#511
+- 2026-12-30 README.md:1051: was the accept route alone → now with the negotiate route, see src/auth.ts `routePolicy`; why: meta#511

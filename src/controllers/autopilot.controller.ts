@@ -9,6 +9,7 @@ import { CopyNotFilledError, UpstreamCallError } from "../gameClients";
 import { logFailure } from "../failureDetail";
 import { handControlVerdict } from "../handControl";
 import { dropManualTask } from "../manualTaskDrop";
+import type { NegotiateAnswer, NextContract } from "../nextContract";
 import { PressBusy, PressRefusal } from "../press";
 import { confirmedCycleOf, pauseStateOf, type ConfirmedCycleState, type PauseState } from "../pauseState";
 import { cannotDo, unableOf, type UnableKind } from "../shipCapability";
@@ -67,6 +68,8 @@ export interface HandControlAnswer {
 /** The Contracts read (meta#193). */
 export interface ContractDecisionsAnswer {
   contracts: ContractDecision[];
+  /** What the autopilot is doing about the next contract (meta#511). Optional in the schema, always sent. */
+  nextContract?: NextContract;
 }
 
 const MAX_EVENTS_LIMIT = MAX_EVENT_PAGE;
@@ -356,6 +359,8 @@ export class AutopilotController extends Controller {
    * The contracts the autopilot looked at (meta#193): every declined offer still open, with the numbers behind the
    * decision (payment, expected cost, expected profit, why it was declined, the deadline to accept), and every accepted
    * contract nobody works yet, with why it waits. Joins Postgres with agent-service's stored copy and makes no game call.
+   * `nextContract` (meta#511) says what the autopilot is doing about the next contract; it makes no game call either,
+   * and is `unknown` when a store it needs does not answer.
    * Public, like every read: it reads stores only and uses this service's own machine token, never the caller's header. Served only when the service has a fleet scheduler.
    */
   @Extension("x-auth", "public")
@@ -368,7 +373,39 @@ export class AutopilotController extends Controller {
     // Never null here: the route is not registered without a scheduler (server.ts).
     const decisions = autopilotOf(req).contractDecisions;
     if (decisions === null) throw new HttpError(404, "not found");
-    return await readQueuesOf(req).contracts.shared(goneOf(req), async () => ({ contracts: await answering(() => decisions.list()) }));
+    // The next contract's queries are bounded by the same queue (meta#511).
+    return await readQueuesOf(req).contracts.shared(goneOf(req), async () => ({
+      contracts: await answering(() => decisions.list()),
+      nextContract: await autopilotOf(req).nextContract?.read(),
+    }));
+  }
+
+  /**
+   * Asks the game for a new contract in armed shadow (meta#511), where the autopilot only says that it would. The body
+   * is `{ "shipSymbol", "stamp" }`, both from `nextContract` of the contracts read, while it is `pressable`. At most one
+   * game call, and a stamp works once: a double press, a second tab or a retry sends nothing. The rule is judged again,
+   * and nothing is sent unless it still says to ask with that ship. Operator only. The 409 messages are the codes:
+   * `disarmed`, `paused`, `live`, `already-sent`, `changed` (read again), `refused` (the game refused).
+   */
+  @Extension("x-auth", SCOPE_FLEET_CONTROL)
+  @Post("contracts/negotiate")
+  @Response<ErrorBody>(400, "shipSymbol and stamp are required")
+  @Response<ErrorBody>(403, "only an operator may ask for a contract")
+  @Response<ErrorBody>(409, "disarmed, paused, live, already-sent, changed or refused")
+  @Response<ErrorBody>(502, "outcome-unknown, or a store the press reads did not answer")
+  @Response<ErrorBody>(503, "the stored copy does not exist yet")
+  public async negotiateContractByHand(@Request() req: ExpressRequest): Promise<NegotiateAnswer> {
+    const res = req.res as ExpressResponse;
+    if (kindOf(res) !== "operator") throw new HttpError(403, "only an operator may ask for a contract");
+    const { shipSymbol, stamp } = (req.body ?? {}) as { shipSymbol?: unknown; stamp?: unknown };
+    if (typeof shipSymbol !== "string" || !SHIP_SYMBOL_PATTERN.test(shipSymbol) || typeof stamp !== "string") {
+      throw new HttpError(400, "shipSymbol and stamp are required");
+    }
+    this.setHeader("Cache-Control", "no-store");
+    // Never null here: the route is not registered without a scheduler (server.ts).
+    const { nextContract } = autopilotOf(req);
+    if (nextContract === null) throw new HttpError(404, "not found");
+    return await answering(() => nextContract.press(shipSymbol, stamp, actorOf(res)));
   }
 
   /**
@@ -493,6 +530,8 @@ export class AutopilotController extends Controller {
     // Take answers only once the tick that may have read the ship before the flag landed has finished: from then on
     // nothing more is dispatched for it. That tick's own action lands, as with pause; the answer shows the row after it.
     await scheduler?.settled();
+    // Nor while a press's request for a contract that may use this ship is under way (meta#511).
+    await autopilotOf(req).nextContract?.settled();
     // Then the task goes, in every mode and on every take, a repeat included (meta#289): both task reads show the ship
     // idle once take has answered, not after the next live tick. It must come after settled(): that tick saves its
     // result unchecked, so a drop before it would be undone and the released contract put back to work. The drop is
@@ -511,6 +550,8 @@ export class AutopilotController extends Controller {
       // its result only after its game call returns, so before then the row still says "waiting" for a flight or sale
       // under way. Outside the lifecycle queue, so abort is never held up by it; the status is already persisted.
       if (action === "pause") await scheduler?.settled();
+      // Pause and abort both answer only after a request for a contract under way has ended (meta#511).
+      await autopilotOf(req).nextContract?.settled();
       return snapshot;
     } catch (err) {
       if (err instanceof InvalidTransitionError) {

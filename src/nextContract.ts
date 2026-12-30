@@ -1,0 +1,360 @@
+/**
+ * @file Asking the game for a new contract when it holds none (meta#511).
+ *
+ * One rule over stored data ({@link NextContractKeeper.judge}), called by the fleet tick, the decisions read and the
+ * operator's press, so they cannot disagree. **Never two requests for the one free place**: before a request the caller
+ * takes the turn, one guarded write of the single `contract_request` row at the stamp it judged. **Never a request
+ * while the stored contracts cannot be read or may lag.** The rule itself makes no game call.
+ */
+
+import type { Pool } from "pg";
+import type { AutopilotMode, AutopilotState } from "./autopilotState";
+import type { Clock } from "./clock";
+import { ContractDecisionError, isAcceptBlocked } from "./contractDecisions";
+import { ContractRepo } from "./contractRepo";
+import type { EventLog } from "./eventLog";
+import { logFailure } from "./failureDetail";
+import { CopyNotFilledError, UpstreamCallError, type Contract, type ShipSnapshot, type UnlabelledClients, type UpstreamFailureKind } from "./gameClients";
+import type { KnobRepo } from "./knobs";
+import { cannotDo } from "./shipCapability";
+import { mayTakeContract, type ShipTask, type ShipTaskRepo } from "./shipTaskRepo";
+import { negotiateLabel } from "./workLabel";
+
+/** After a request that made no contract the game is not asked again at once (a fixed pause, no knob). */
+const PAUSE_MS = 5 * 60_000;
+/** The tick judges this often, and on every tick while it waits for a ship, which may be free for one tick only. */
+const JUDGE_EVERY_MS = 30_000;
+/** How long a waypoint that refused is used last. */
+const REFUSED_WAYPOINT_MS = 60 * 60_000;
+
+/** The verdicts that prove no contract was made. None is final: every condition behind one can change. */
+const PROVES_NOTHING_MADE: ReadonlySet<UpstreamFailureKind> = new Set(["rejected", "denied", "malformed", "credentials"]);
+
+export type NextContractState = "off" | "running" | "offered" | "asking" | "waiting-for-ship" | "waiting-after-request" | "unknown";
+
+/** `on-the-way`, `after-its-stop`, `needs-detour` and `no-faction-waypoint` belong to the detour, which is not built yet. */
+export type NextContractReason =
+  | "contracts-off"
+  | "disarmed"
+  | "paused"
+  | "aborted"
+  | "on-the-way"
+  | "after-its-stop"
+  | "needs-detour"
+  | "no-free-ship"
+  | "no-faction-waypoint"
+  | "refused"
+  | "outcome-unknown"
+  | "offer-not-stored"
+  | "stores-unreadable";
+
+/** What the autopilot is doing about the next contract. Every member is always sent; null means not applicable. */
+export interface NextContract {
+  state: NextContractState;
+  reason: NextContractReason | null;
+  /** `running`: the contract's deadline. `offered`: the accept deadline. `waiting-after-request`: the end of the pause; null once only a reconcile is missing. */
+  until: string | null;
+  shipSymbol: string | null;
+  waypoint: string | null;
+  /** Opaque: a press sends it back, and it works once. */
+  stamp: string;
+  /** True only for `asking` in armed shadow: a press would send the request. */
+  pressable: boolean;
+}
+
+/** What a press answers: the offer the game made. */
+export interface NegotiateAnswer {
+  contractId: string;
+}
+
+export interface NextContractDeps {
+  pool: Pool;
+  clock: Clock;
+  clients: UnlabelledClients;
+  knobs: KnobRepo;
+  state: AutopilotState;
+  tasks: ShipTaskRepo;
+  events: EventLog;
+}
+
+/** The last request: `sent` is one in flight or one whose outcome nobody saw. */
+interface RequestRow {
+  stamp: number;
+  asked_at: Date;
+  outcome: "sent" | "offered" | "refused" | "unsent";
+  contract_id: string | null;
+}
+
+interface Target {
+  shipSymbol: string;
+  waypoint: string;
+}
+
+type Outcome = { kind: "offered"; contractId: string } | { kind: "refused" | "unclear" | "unsent" | "taken" };
+
+interface Judged {
+  next: NextContract;
+  /** Why the state is `unknown`. */
+  error?: Error;
+}
+
+/** A date the game sent that cannot be read counts as ahead: it may still hold the place. */
+const ahead = (date: string, now: number): boolean => !(Date.parse(date) <= now);
+const readable = (date: string): string | null => (Number.isNaN(Date.parse(date)) ? null : date);
+
+export class NextContractKeeper {
+  private readonly refusedUntil = new Map<string, number>();
+  private readonly inFlight = new Set<Promise<unknown>>();
+  private asking: Target | null = null;
+  private mode: AutopilotMode | null = null;
+  private judgedAt: number | null = null;
+  private waitingForShip = false;
+  private shadowLogged: string | null = null;
+
+  constructor(private readonly deps: NextContractDeps) {}
+
+  /** The decisions read. Never throws: what cannot be read is `unknown`. */
+  async read(): Promise<NextContract> {
+    return (await this.judge()).next;
+  }
+
+  /** Resolves once no request is under way, from the tick or a press: what pause, abort and take answer after. */
+  async settled(): Promise<void> {
+    await Promise.allSettled([...this.inFlight]);
+  }
+
+  /** The armed tick's part, on the tick's own ship list. Live asks; shadow only logs, once per change. Never throws. */
+  async tick(ships: ShipSnapshot[], mode: AutopilotMode | null): Promise<void> {
+    const { clock, events, state } = this.deps;
+    try {
+      if (mode !== this.mode) {
+        this.mode = mode;
+        this.judgedAt = null;
+        this.waitingForShip = false;
+        this.shadowLogged = null;
+      }
+      const now = clock.now().getTime();
+      if (!this.waitingForShip && this.judgedAt !== null && now - this.judgedAt < JUDGE_EVERY_MS) return;
+      this.judgedAt = now;
+      const { next, error } = await this.judge(ships);
+      if (error !== undefined) logFailure("next_contract_error", error);
+      this.waitingForShip = next.state === "waiting-for-ship";
+      const { shipSymbol, waypoint } = next;
+      if (next.state !== "asking" || shipSymbol === null || waypoint === null) {
+        this.shadowLogged = null;
+        return;
+      }
+      if (mode === "live") {
+        const live = (): boolean => state.getStatus() === "armed" && state.getMode() === "live";
+        await this.send({ shipSymbol, waypoint }, Number(next.stamp), live, { by: "autopilot" });
+        return;
+      }
+      const key = `${shipSymbol}|${waypoint}`;
+      if (key === this.shadowLogged) return;
+      await events.append("negotiation_shadow", { shipSymbol, waypoint });
+      this.shadowLogged = key;
+    } catch (err) {
+      logFailure("next_contract_error", err);
+    }
+  }
+
+  /**
+   * The operator's press in armed shadow: at most one request, with the ship and stamp the read named. The 409 messages
+   * are the codes: `disarmed`, `paused`, `live`, `already-sent` (the stamp is used), `changed`, `refused`.
+   */
+  async press(shipSymbol: string, stamp: string, actor: string | null): Promise<NegotiateAnswer> {
+    const { state } = this.deps;
+    const status = state.getStatus();
+    if (status !== "armed" && status !== "paused") throw new ContractDecisionError(409, "disarmed");
+    if (status === "paused") throw new ContractDecisionError(409, "paused");
+    if (state.getMode() === "live") throw new ContractDecisionError(409, "live");
+    const { next, error } = await this.judge();
+    if (error !== undefined) {
+      if (!(error instanceof UpstreamCallError)) throw error;
+      logFailure("next_contract_error", error);
+      if (error instanceof CopyNotFilledError) throw new ContractDecisionError(503, "the stored copy does not exist yet; try again shortly");
+      throw new ContractDecisionError(502, "a store the press reads did not answer");
+    }
+    if (next.stamp !== stamp) throw new ContractDecisionError(409, "already-sent");
+    if (next.state !== "asking" || next.shipSymbol !== shipSymbol || next.waypoint === null) throw new ContractDecisionError(409, "changed");
+    const shadow = (): boolean => state.getStatus() === "armed" && state.getMode() === "shadow";
+    const outcome = await this.send({ shipSymbol, waypoint: next.waypoint }, Number(stamp), shadow, { by: "operator", actor });
+    switch (outcome.kind) {
+      case "offered":
+        return { contractId: outcome.contractId };
+      case "refused":
+        throw new ContractDecisionError(409, "refused");
+      case "unclear":
+        throw new ContractDecisionError(502, "outcome-unknown");
+      case "taken":
+        throw new ContractDecisionError(409, "already-sent");
+      case "unsent":
+        throw new ContractDecisionError(409, "changed");
+    }
+  }
+
+  /**
+   * The rule. Reads in this order and stops at the first that settles it: status, `contract.taskWeight`, the request
+   * row (and, for a request that may have made a contract, the copy's last reconcile, BEFORE the list it vouches for),
+   * the stored contracts, the ships, their systems' stored waypoints.
+   */
+  private async judge(tickShips?: ShipSnapshot[]): Promise<Judged> {
+    const { pool, clock, clients, knobs, state, tasks } = this.deps;
+    let stamp = "0";
+    const judged = (s: NextContractState, rest: Partial<NextContract> = {}): Judged => ({
+      next: {
+        state: s,
+        reason: null,
+        until: null,
+        shipSymbol: null,
+        waypoint: null,
+        stamp,
+        pressable: s === "asking" && this.asking === null && state.getStatus() === "armed" && state.getMode() === "shadow",
+        ...rest,
+      },
+    });
+    try {
+      const row = (await pool.query<RequestRow>("SELECT stamp, asked_at, outcome, contract_id FROM contract_request")).rows.at(0);
+      stamp = String(row?.stamp ?? 0);
+      const status = state.getStatus();
+      if (status !== "armed") return judged("off", { reason: status });
+      if ((await knobs.getValues())["contract.taskWeight"] <= 0) return judged("off", { reason: "contracts-off" });
+      if (this.asking !== null) return judged("asking", this.asking);
+
+      const now = clock.now().getTime();
+      const pauseEnd = row === undefined ? 0 : row.asked_at.getTime() + PAUSE_MS;
+      // Whether a reconcile has settled late enough after the request to have seen what it made.
+      let reconciled = false;
+      if (row !== undefined && (row.outcome === "sent" || row.outcome === "offered") && now >= pauseEnd) {
+        const { lastReconciledAt } = await clients.getCopyStatus();
+        reconciled = !Number.isNaN(Date.parse(lastReconciledAt ?? "")) && !isAcceptBlocked(row.asked_at, lastReconciledAt);
+      }
+
+      const contracts: Contract[] = await clients.getContracts();
+      const taken = await new ContractRepo(pool, clock).takenIds();
+      let offer: Contract | undefined;
+      for (const c of contracts) {
+        if (c.fulfilled) continue;
+        // Our own table alone never holds the place (it keeps rows of earlier universes); it only fills in an accept
+        // the copy missed.
+        if ((c.accepted || taken.has(c.id)) && ahead(c.terms.deadline, now)) return judged("running", { until: readable(c.terms.deadline) });
+        if (!c.accepted && ahead(c.deadlineToAccept, now)) offer ??= c;
+      }
+      if (offer !== undefined) return judged("offered", { until: readable(offer.deadlineToAccept) });
+
+      const until = now < pauseEnd ? new Date(pauseEnd).toISOString() : null;
+      const waiting = (reason: NextContractReason): Judged => judged("waiting-after-request", { reason, until });
+      if (row?.outcome === "refused" && until !== null) return waiting("refused");
+      if (row?.outcome === "sent" && !reconciled) return waiting("outcome-unknown");
+      if (row?.outcome === "offered" && !reconciled && !contracts.some((c) => c.id === row.contract_id)) return waiting("offer-not-stored");
+
+      const target = await this.shipFor(tickShips ?? (await clients.getShips()), await tasks.listAll());
+      return target === null ? judged("waiting-for-ship", { reason: "no-free-ship" }) : judged("asking", target);
+    } catch (err) {
+      return { ...judged("unknown", { reason: "stores-unreadable" }), error: err as Error };
+    }
+  }
+
+  /**
+   * A ship that is at a faction waypoint already, whatever its task: the call does not interrupt it. First a waypoint
+   * that has not just refused, then the system of the ship discovery would judge the offer from (a decline there is for
+   * good), then docked ships, then by symbol.
+   */
+  private async shipFor(ships: ShipSnapshot[], rows: ShipTask[]): Promise<Target | null> {
+    const { clients, clock } = this.deps;
+    const rowOf = new Map(rows.map((r) => [r.shipSymbol, r]));
+    const bySymbol = [...ships].sort((a, b) => (a.symbol < b.symbol ? -1 : 1));
+    const driven = bySymbol.filter((s) => rowOf.get(s.symbol)?.manual !== true);
+    const free = driven.filter((s) => s.nav.status === "DOCKED" || s.nav.status === "IN_ORBIT");
+    const taker = driven.find((s) => {
+      const row = rowOf.get(s.symbol);
+      return (row === undefined || mayTakeContract(row)) && cannotDo(s, "contract") === null;
+    });
+    const systems = [...new Set(free.map((s) => s.nav.systemSymbol))];
+    // Read without a token: navigation-service answers from its store alone, so neither the tick nor the public read
+    // can make it call the game. An uncharted system (null) holds no faction waypoint we know of.
+    const waypoints = await Promise.all(systems.map((system) => clients.getStoredWaypoints(system)));
+    const faction = new Set(waypoints.flatMap((list) => (list ?? []).filter((w) => w.faction != null).map((w) => w.symbol)));
+    const now = clock.now().getTime();
+    const rank = (s: ShipSnapshot): number =>
+      ((this.refusedUntil.get(s.nav.waypointSymbol) ?? 0) > now ? 4 : 0) +
+      (s.nav.systemSymbol === taker?.nav.systemSymbol ? 0 : 2) +
+      (s.nav.status === "DOCKED" ? 0 : 1);
+    // Stable: ties stay in symbol order.
+    const best = free.filter((s) => faction.has(s.nav.waypointSymbol)).sort((a, b) => rank(a) - rank(b)).at(0);
+    return best === undefined ? null : { shipSymbol: best.symbol, waypoint: best.nav.waypointSymbol };
+  }
+
+  private send(target: Target, judgedStamp: number, allowed: () => boolean, by: Record<string, unknown>): Promise<Outcome> {
+    const sending = this.request(target, judgedStamp, allowed, by);
+    this.inFlight.add(sending);
+    const done = (): void => { this.inFlight.delete(sending); };
+    void sending.then(done, done);
+    return sending;
+  }
+
+  private async request(target: Target, judgedStamp: number, allowed: () => boolean, by: Record<string, unknown>): Promise<Outcome> {
+    const { pool, clock, clients, events, knobs, tasks } = this.deps;
+    const { shipSymbol, waypoint } = target;
+    // The turn, committed before the call: tick, press, second tab, replica and restart share this one lock, and no
+    // connection is held during the call. A failed write sends nothing.
+    const turn = await pool.query<{ stamp: number }>(
+      `INSERT INTO contract_request (id, stamp, asked_at, outcome, ship_symbol) VALUES (1, 1, $1, 'sent', $2)
+       ON CONFLICT (id) DO UPDATE SET stamp = contract_request.stamp + 1, asked_at = $1, outcome = 'sent', ship_symbol = $2, contract_id = NULL
+       WHERE contract_request.stamp = $3
+       RETURNING stamp`,
+      [clock.now(), shipSymbol, judgedStamp]
+    );
+    const stamp = turn.rows.at(0)?.stamp;
+    if (stamp === undefined) return { kind: "taken" };
+    const record = async (outcome: RequestRow["outcome"], contractId: string | null = null): Promise<void> => {
+      await pool.query("UPDATE contract_request SET outcome = $2, contract_id = $3 WHERE id = 1 AND stamp = $1", [stamp, outcome, contractId]);
+    };
+
+    this.asking = target;
+    try {
+      // Read again right before the call. Status and mode last, with no await between them and the call, and judged
+      // once: a change and its undoing while `unsent` is written must not send a request recorded as not sent.
+      let go = false;
+      try {
+        const manual = (await tasks.get(shipSymbol))?.manual === true;
+        const contractsOn = (await knobs.getValues())["contract.taskWeight"] > 0;
+        go = !manual && contractsOn && allowed();
+      } finally {
+        // A read that threw ends here too: nothing was sent.
+        if (!go) await record("unsent");
+      }
+      if (!go) return { kind: "unsent" };
+
+      // The event is written beside the call, not before it: nothing may come between the check above and the request.
+      const [answer, logged] = await Promise.allSettled([
+        clients.forWork(negotiateLabel(stamp)).negotiateContract(shipSymbol),
+        events.append("negotiation_sent", { shipSymbol, waypoint, ...by }),
+      ]);
+      if (logged.status === "rejected") logFailure("next_contract_error", logged.reason);
+
+      const contractId: unknown = answer.status === "fulfilled" ? (answer.value as { data?: { contract?: { id?: unknown } } } | undefined)?.data?.contract?.id : undefined;
+      if (typeof contractId === "string") {
+        await record("offered", contractId);
+        await events.append("negotiation_offered", { shipSymbol, contractId });
+        return { kind: "offered", contractId };
+      }
+      const err: unknown = answer.status === "rejected" ? answer.reason : new Error("the answer names no contract");
+      const failureKind = err instanceof UpstreamCallError ? err.kind : "internal";
+      const refused = err instanceof UpstreamCallError && PROVES_NOTHING_MADE.has(err.kind);
+      if (refused) {
+        this.refusedUntil.set(waypoint, clock.now().getTime() + REFUSED_WAYPOINT_MS);
+        await record("refused");
+      }
+      await events.append(refused ? "negotiation_refused" : "negotiation_unclear", {
+        shipSymbol,
+        waypoint,
+        request: logFailure("next_contract_error", err),
+        failureKind,
+      });
+      return { kind: refused ? "refused" : "unclear" };
+    } finally {
+      this.asking = null;
+    }
+  }
+}

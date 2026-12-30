@@ -23,6 +23,8 @@ describe("the measured fuel price (meta#459)", () => {
     };
     await rig.seed({ taskKind: "scout", phase: "SCOUT_REFRESH", asteroidWaypoint: MARKET });
     expect((await rig.arm()).status).toBe(200);
+    // Nor does the rule that asks for a contract read anything (meta#511).
+    await rig.pool.query("UPDATE knob SET value = 0 WHERE name = 'contract.taskWeight'");
 
     await rig.tick();
 

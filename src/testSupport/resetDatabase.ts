@@ -20,6 +20,7 @@ const STATE_TABLES = [
   "anomaly_acknowledgement",
   "market_intel",
   "contract",
+  "contract_request",
   "mining_observation",
   "travel_observation",
   "flight_observation",

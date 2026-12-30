@@ -262,6 +262,8 @@ describe("automation-service fleet replan (meta#13)", () => {
     // interval lets the test pin down exactly which tick a replan lands on.
     includeAsteroidField = false;
     const gateway = app(300_000, 1500);
+    // The reads counted below are discovery's: the rule that asks for a contract reads the same list (meta#511).
+    await pool.query("UPDATE knob SET value = 0 WHERE name = 'contract.taskWeight'");
     await request(gateway).post("/api/automation/v1/autopilot/arm").set("Authorization", bearer()).send({});
 
     // Wait for the first natural tick: it creates the ship_task row via

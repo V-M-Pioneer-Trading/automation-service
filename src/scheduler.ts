@@ -19,6 +19,7 @@ import { DispatchLock } from "./dispatchLock";
 import { DwellTracker } from "./dwellTracker";
 import { describeFailure, logFailure } from "./failureDetail";
 import { labelOf } from "./workLabel";
+import type { NextContractKeeper } from "./nextContract";
 import { advanceContractTask, contractCargoAtStake, startContractTask, type PurchaseGuard } from "./contractTask";
 import { EventLog } from "./eventLog";
 import type { Contract, ShipSnapshot, UnlabelledClients, UpstreamFailureKind } from "./gameClients";
@@ -116,6 +117,8 @@ export interface FleetSchedulerDeps {
   pool: Pool;
   /** The running confirmed cycles (meta#484): the one thing that lets shadow send. */
   confirmed: ConfirmedCycles;
+  /** Asks for a contract when the game holds none (meta#511). Absent in suites that drive the walk alone. */
+  nextContract?: NextContractKeeper;
   intervalMs: number;
   replanIntervalMs: number;
 }
@@ -492,6 +495,10 @@ export class FleetScheduler {
     // An empty list releases nothing: nobody could take a contract, and a bad copy would release the whole fleet.
     // In shadow only a confirmed cycle's ship is released (meta#484).
     if (ships.length > 0) await this.releaseGoneShips(walk);
+
+    // Before the replan and the walk, so the ships' places are this tick's and discovery sees a new offer at once
+    // (meta#511). Its own unit, its failures its own: it never stops the walk.
+    if (status === "armed") await this.unit(async () => this.deps.nextContract?.tick(ships, walk.mode));
 
     // A replan that considered a ship already spent its one action for this
     // tick (even a "no viable target" outcome); running its step as well would

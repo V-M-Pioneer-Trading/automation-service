@@ -8,6 +8,12 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## The autopilot asks for a new contract (meta#511)
+
+- When the game holds no contract, Live asks for one with a ship already at a faction waypoint. Shadow says that it would, and `POST /autopilot/contracts/negotiate` sends it.
+- `GET /autopilot/contracts` carries `nextContract`. New events `negotiation_*`, new table `contract_request`.
+- Sending a ship to a faction waypoint is not part of this.
+
 ## A limit for the public reads (meta#533)
 
 - The public reads of the database wait in bounded queues, one read at a time each; one too many is a `503` with `Retry-After`. The ship list and the contracts list share the read that waits.

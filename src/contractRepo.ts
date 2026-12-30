@@ -178,6 +178,12 @@ export class ContractRepo {
     return rows.map(rowToRecord);
   }
 
+  /** Ids of the rows that were accepted and not yet fulfilled (meta#511), whatever the stored copy says. */
+  async takenIds(): Promise<Set<string>> {
+    const { rows } = await this.pool.query<{ contract_id: string }>(`SELECT contract_id FROM contract WHERE status IN ('accepted', 'assigned')`);
+    return new Set(rows.map((r) => r.contract_id));
+  }
+
   /** Accepted contracts not yet assigned to a ship — candidates for the planner's scoring. */
   async listAccepted(): Promise<ContractRecord[]> {
     const { rows } = await this.pool.query<ContractRow>(`SELECT * FROM contract WHERE status = 'accepted' ORDER BY contract_id`);

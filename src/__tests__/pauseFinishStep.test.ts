@@ -261,6 +261,8 @@ describe("pause finishes the step (meta#197)", () => {
   describe("a wait that has not elapsed costs no step (meta#312; meta#198: no per-ship read at all)", () => {
     it.each<["armed" | "paused"]>([["armed"], ["paused"]])("%s: ticks before the wait elapses read nothing and leave the row alone", async (mode) => {
       await rig.seed(mining({ waitingUntil: past(600_000) }));
+      // Nor does the rule that asks for a contract read anything (meta#511).
+      await rig.pool.query("UPDATE knob SET value = 0 WHERE name = 'contract.taskWeight'");
       await rig.arm();
       if (mode === "paused") await rig.pause();
       const before = await rig.one();

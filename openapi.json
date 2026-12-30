@@ -1311,6 +1311,85 @@
         "type": "object",
         "additionalProperties": true
       },
+      "NextContractState": {
+        "type": "string",
+        "enum": [
+          "off",
+          "running",
+          "offered",
+          "asking",
+          "waiting-for-ship",
+          "waiting-after-request",
+          "unknown"
+        ]
+      },
+      "NextContractReason": {
+        "type": "string",
+        "enum": [
+          "contracts-off",
+          "disarmed",
+          "paused",
+          "aborted",
+          "on-the-way",
+          "after-its-stop",
+          "needs-detour",
+          "no-free-ship",
+          "no-faction-waypoint",
+          "refused",
+          "outcome-unknown",
+          "offer-not-stored",
+          "stores-unreadable"
+        ],
+        "description": "`on-the-way`, `after-its-stop`, `needs-detour` and `no-faction-waypoint` belong to the detour, which is not built yet."
+      },
+      "NextContract": {
+        "description": "What the autopilot is doing about the next contract. Every member is always sent; null means not applicable.",
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/NextContractState"
+          },
+          "reason": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/NextContractReason"
+              }
+            ],
+            "nullable": true
+          },
+          "until": {
+            "type": "string",
+            "nullable": true,
+            "description": "`running`: the contract's deadline. `offered`: the accept deadline. `waiting-after-request`: the end of the pause; null once only a reconcile is missing."
+          },
+          "shipSymbol": {
+            "type": "string",
+            "nullable": true
+          },
+          "waypoint": {
+            "type": "string",
+            "nullable": true
+          },
+          "stamp": {
+            "type": "string",
+            "description": "Opaque: a press sends it back, and it works once."
+          },
+          "pressable": {
+            "type": "boolean",
+            "description": "True only for `asking` in armed shadow: a press would send the request."
+          }
+        },
+        "required": [
+          "state",
+          "reason",
+          "until",
+          "shipSymbol",
+          "waypoint",
+          "stamp",
+          "pressable"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
       "ContractDecisionsAnswer": {
         "description": "The Contracts read (meta#193).",
         "properties": {
@@ -1319,10 +1398,27 @@
               "$ref": "#/components/schemas/ContractDecision"
             },
             "type": "array"
+          },
+          "nextContract": {
+            "$ref": "#/components/schemas/NextContract",
+            "description": "What the autopilot is doing about the next contract (meta#511). Optional in the schema, always sent."
           }
         },
         "required": [
           "contracts"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "NegotiateAnswer": {
+        "description": "What a press answers: the offer the game made.",
+        "properties": {
+          "contractId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "contractId"
         ],
         "type": "object",
         "additionalProperties": true
@@ -2271,7 +2367,7 @@
             }
           }
         },
-        "description": "The contracts the autopilot looked at (meta#193): every declined offer still open, with the numbers behind the\ndecision (payment, expected cost, expected profit, why it was declined, the deadline to accept), and every accepted\ncontract nobody works yet, with why it waits. Joins Postgres with agent-service's stored copy and makes no game call.\nPublic, like every read: it reads stores only and uses this service's own machine token, never the caller's header. Served only when the service has a fleet scheduler.",
+        "description": "The contracts the autopilot looked at (meta#193): every declined offer still open, with the numbers behind the\ndecision (payment, expected cost, expected profit, why it was declined, the deadline to accept), and every accepted\ncontract nobody works yet, with why it waits. Joins Postgres with agent-service's stored copy and makes no game call.\n`nextContract` (meta#511) says what the autopilot is doing about the next contract; it makes no game call either,\nand is `unknown` when a store it needs does not answer.\nPublic, like every read: it reads stores only and uses this service's own machine token, never the caller's header. Served only when the service has a fleet scheduler.",
         "tags": [
           "autopilot"
         ],
@@ -2464,6 +2560,108 @@
                       "shadow"
                     ],
                     "default": "live"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/automation/v1/autopilot/contracts/negotiate": {
+      "post": {
+        "operationId": "NegotiateContractByHand",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NegotiateAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "shipSymbol and stamp are required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "only an operator may ask for a contract",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "disarmed, paused, live, already-sent, changed or refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "outcome-unknown, or a store the press reads did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the stored copy does not exist yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "Asks the game for a new contract in armed shadow (meta#511), where the autopilot only says that it would. The body\nis `{ \"shipSymbol\", \"stamp\" }`, both from `nextContract` of the contracts read, while it is `pressable`. At most one\ngame call, and a stamp works once: a double press, a second tab or a retry sends nothing. The rule is judged again,\nand nothing is sent unless it still says to ask with that ship. Operator only. The 409 messages are the codes:\n`disarmed`, `paused`, `live`, `already-sent`, `changed` (read again), `refused` (the game refused).",
+        "tags": [
+          "autopilot"
+        ],
+        "security": [
+          {
+            "clerk": [
+              "fleet:control"
+            ]
+          }
+        ],
+        "parameters": [],
+        "x-auth": "fleet:control",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "shipSymbol",
+                  "stamp"
+                ],
+                "properties": {
+                  "shipSymbol": {
+                    "type": "string"
+                  },
+                  "stamp": {
+                    "type": "string"
                   }
                 }
               }

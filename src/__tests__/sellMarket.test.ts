@@ -64,6 +64,8 @@ describe("the sell market tick (meta#393)", () => {
   it("makes the same game calls as before", async () => {
     world([{ symbol: MARKET, x: 0, price: 100 }, { symbol: FAR, x: 30, price: 500 }]);
     await selecting();
+    // Nor does the rule that asks for a contract read anything (meta#511).
+    await rig.pool.query("UPDATE knob SET value = 0 WHERE name = 'contract.taskWeight'");
     rig.game.calls.length = 0;
     await rig.tick();
     expect(rig.game.calls).toEqual(["getShips", "getSystemWaypoints", `getStoredMarket ${MARKET}`, `getStoredMarket ${FAR}`]);
