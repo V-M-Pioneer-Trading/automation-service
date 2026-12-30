@@ -406,7 +406,7 @@ describe("the work label (meta#476)", () => {
       await toIdle(app);
       expect(routeOf(posts()[0])).toEqual({ ...MINING, to: undefined });
       expect(routeOf(sent("sell")[0])).toEqual(MINING);
-      expect(routeOf(sent("refuel").at(-1) as Recorded)).toEqual(MINING);
+      expect(routeOf(sent("refuel")[sent("refuel").length - 1])).toEqual(MINING);
     });
 
     it("is the market, the destination and the good on every action of a contract", async () => {
@@ -449,8 +449,10 @@ describe("the work label (meta#476)", () => {
     beforeEach(() => {
       logged = jest.spyOn(console, "error").mockImplementation(() => undefined);
     });
-    afterEach(() => logged.mockRestore());
-    const reportErrors = () => logged.mock.calls.filter((c) => String(c[0]).includes("cycle_report_error"));
+    afterEach(() => {
+      logged.mockRestore();
+    });
+    const reportErrors = () => (logged.mock.calls as unknown[][]).filter((c) => String(c[0]).includes("cycle_report_error"));
 
     it("reports a mining cycle once, with its label, route and start", async () => {
       const app = await startApp();
