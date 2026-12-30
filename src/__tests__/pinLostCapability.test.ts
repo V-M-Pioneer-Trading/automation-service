@@ -28,6 +28,8 @@ beforeEach(async () => {
       { symbol: MARKET, type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
       { symbol: BELT, type: "ASTEROID_FIELD", x: 5, y: 0, traits: [{ symbol: "COMMON_METAL_DEPOSITS" }] },
     ]);
+  // A buyer for the belt's ores, or it is no candidate (meta#532).
+  rig.game.stored = { symbol: MARKET, exchange: [{ symbol: "FUEL" }], imports: [{ symbol: "IRON_ORE" }] };
   rig.game.ship.mounts = [SURVEYOR];
   await rig.tasks().getOrCreate(SHIP);
   await rig.tasks().setPin(SHIP, "mining");

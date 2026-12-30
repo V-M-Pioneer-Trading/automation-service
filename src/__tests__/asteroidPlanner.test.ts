@@ -1,7 +1,8 @@
 import type { Pool } from "pg";
 import { ContractRepo } from "../contractRepo";
 import { createPool, migrate } from "../db";
-import { UpstreamCallError, type MarketData, type ShipSnapshot, type WaypointSummary } from "../gameClients";
+import { createGameClients, UpstreamCallError, type MarketData, type ShipSnapshot, type WaypointSummary } from "../gameClients";
+import { startStub } from "../testSupport/stubServers";
 import { KnobRepo } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
 import { ObservationRepo } from "../observations";
@@ -58,7 +59,7 @@ describe("mining where the asteroids are not fields (meta#532)", () => {
   let pool: Pool;
   let planner: Planner;
   let waypoints: WaypointSummary[];
-  let rows: Record<string, MarketData | "unread">;
+  let rows: Partial<Record<string, MarketData | "unread">>;
   let storedReads: string[];
   let credits: number;
 
@@ -188,5 +189,19 @@ describe("mining where the asteroids are not fields (meta#532)", () => {
     expect(outcome.replayedChoice).toBe(ED5C.symbol);
     const replayed = outcome.replayedCandidates.find((c) => c.waypoint === ED5C.symbol);
     expect(replayed?.score).toBeCloseTo(candidate(detail, ED5C.symbol)?.score ?? 0);
+  });
+});
+
+describe("a refused action keeps the game's error code (meta#532)", () => {
+  it("carries it on the error", async () => {
+    const stub = await startStub(() => ({ status: 400, body: { error: { code: 4224, message: "exhausted" } } }));
+    const clients = createGameClients({
+      navigationServiceUrl: stub.url,
+      agentServiceUrl: stub.url,
+      fleetServiceUrl: stub.url,
+      authTokenSource: { getToken: () => Promise.resolve("t") },
+    });
+    await expect(clients.forWork({ kind: "mining", cycle: "c", contract: null }).orbit("S")).rejects.toMatchObject({ gameCode: 4224 });
+    await stub.close();
   });
 });

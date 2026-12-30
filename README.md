@@ -44,7 +44,7 @@ and coding agents live in [CLAUDE.md](CLAUDE.md).
 
 ## How it decides
 
-Three kinds of work compete for every ship: **mine** an asteroid field, **run**
+Three kinds of work compete for every ship: **mine** an asteroid, **run**
 a contract, **scout** a market to refresh its prices. They're compared in one
 currency, **expected credits per hour**, and the highest number wins.
 
@@ -75,7 +75,7 @@ These rules apply before any of it matters:
 flowchart TD
     S([ship needs a target]) --> D[discover & evaluate<br/>new contracts]
     D --> L[load one snapshot:<br/>waypoints, credits, knobs,<br/>calibrated model]
-    L --> M[score every<br/>asteroid field]
+    L --> M[score the<br/>asteroids]
     L --> C[score every accepted,<br/>unassigned contract]
     L --> K[score every<br/>marketplace by staleness]
     M & C & K --> F{drop anything unreachable,<br/>over the cash floor,<br/>or scoring ≤ 0}
@@ -343,6 +343,14 @@ goes to sell it instead (`mining_no_way_out`). Contract legs and the sell leg th
 
 ### Mining
 
+A ship mines an `ASTEROID`, an `ENGINEERED_ASTEROID` or an `ASTEROID_FIELD` (meta#532), never an `ASTEROID_BASE`.
+The cycle counted is the way out plus the straight line on to the nearest market whose stored row lists an ore of the
+asteroid's deposit trait. An asteroid whose ores no market lists is not offered (`no-buyer`). Without a deposit trait,
+or with a row unread and no buyer among the rest, the way back counts as long as the way out. Asteroids are routed in
+the order of their best possible score until 10 are viable; a decision records the first 10 routed, the chosen one and
+`asteroidsConsidered`. A used-up survey is replaced by a new one; an asteroid that gives nothing while ore is aboard
+sends the ship to sell it (`mining_extract_refused`).
+
 ```mermaid
 stateDiagram-v2
     [*] --> TRAVEL_TO_ASTEROID: planner assigns a field
@@ -360,7 +368,7 @@ stateDiagram-v2
     SELL --> [*]: hold empty → refuel → cycle recorded, ship idle
 ```
 
-The sell leg queries every in-system marketplace and picks, for the good it is
+The sell leg reads the stored row of every in-system marketplace, never the game (meta#532), and picks, for the good it is
 selling, the buyer after which the cycle has earned the most per hour (meta#393):
 
 ```
@@ -380,6 +388,8 @@ selling, the buyer after which the cycle has earned the most per hour (meta#393)
   route length counts. A ship in DRIFT or BURN, or without a tank, takes a
   direct flight only.
 - If no buyer comes out above 0, the largest amount wins instead of the best rate.
+- With no priced buyer in reach, a market that only lists the good counts at price 0, so the cheapest flight wins and
+  the ship reads the price once docked.
 - With no buyer in reach the ship waits where it is, logs
   `mining_no_market_found` once (`outOfRange` says how many were too far) and
   `ship_idle` fires after its usual threshold.

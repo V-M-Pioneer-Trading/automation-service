@@ -125,6 +125,7 @@ export interface MarketData {
   symbol: string;
   tradeGoods?: { symbol: string; sellPrice: number; purchasePrice: number }[];
   /** Listed without a ship at the market, unlike `tradeGoods` (meta#394). */
+  imports?: { symbol: string }[];
   exchange?: { symbol: string }[];
   exports?: { symbol: string }[];
 }
@@ -309,6 +310,9 @@ export class UpstreamCallError extends Error {
    */
   status?: number;
 
+  /** SpaceTraders' numeric `error.code` of the answer, when it carried one: tells one refusal from another (meta#532). */
+  gameCode?: number;
+
   /**
    * `message` is the whole story — the internal URL and the upstream's body —
    * and goes to the container log only. `requestLine` is what may be shown to
@@ -321,10 +325,11 @@ export class UpstreamCallError extends Error {
     message: string,
     public kind: UpstreamFailureKind,
     public requestLine?: string,
-    options?: { cause?: unknown; status?: number }
+    options?: { cause?: unknown; status?: number; gameCode?: number }
   ) {
     super(message, options);
     this.status = options?.status;
+    this.gameCode = options?.gameCode;
   }
 }
 
@@ -425,7 +430,7 @@ export function createGameClients(config: {
         `${init.method ?? "GET"} ${url}: ${String(res.status)} ${text}`,
         classifyUpstreamStatus(res.status, text),
         `${requestOf(init.method ?? "GET", url)}: ${String(res.status)}${gameCode === undefined ? "" : ` (code ${String(gameCode)})`}`,
-        { status: res.status }
+        { status: res.status, gameCode }
       );
     }
     return text.length > 0 ? (JSON.parse(text) as T) : (undefined as T);

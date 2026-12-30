@@ -88,7 +88,7 @@ describe("a contract's evaluation charges hops as the route does (meta#457)", ()
         fuel: { current: aboard, capacity: 100 },
         cargo: { units: 0, capacity: 10, inventory: [] },
       },
-      context: contextOf("X1", { waypoints: points.map((p) => ({ ...p, type: "PLANET", traits: [] })), refuelPoints: new Set(sellsFuel), unreadMarkets: new Set() }, shared),
+      context: contextOf("X1", { waypoints: points.map((p) => ({ ...p, type: "PLANET", traits: [] })), refuelPoints: new Set(sellsFuel), unreadMarkets: new Set(), sites: new Map() }, shared),
       markets: [{ symbol: MARKET, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] }],
     });
 

@@ -1,4 +1,6 @@
+import request from "supertest";
 import { UpstreamCallError, type MarketData, type ShipSnapshot } from "../gameClients";
+import { bearer } from "../testSupport/authTokens";
 import { Rig, SHIP, surveyOf } from "../testSupport/pauseHarness";
 
 jest.mock("../gameClients", () => ({
@@ -146,7 +148,7 @@ describe("a mining cycle from an engineered asteroid (meta#532)", () => {
 
   it.each([4224, 4221, 4220])("surveys again after refusal %d, with ore aboard or without", async (code) => {
     for (const units of [0, 10]) {
-      await rig.seed({ phase: "IDLE" });
+      await rig.seed({ phase: "TRAVEL_TO_ASTEROID" });
       await extracting(units, units > 0 ? "IRON_ORE" : null);
       extractions = [code];
       await rig.tick();
@@ -182,11 +184,8 @@ describe("a mining cycle from an engineered asteroid (meta#532)", () => {
   it("lists mining in the evaluation", async () => {
     world("with a price");
     await rig.arm("shadow");
-    const request = (await import("supertest")).default;
-    const { bearer } = await import("../testSupport/authTokens");
-    const res = await request(rig.app).get("/api/automation/v1/planner/evaluation").set("Authorization", bearer());
+    const res = await request(rig.app).get("/api/automation/v1/planner/evaluation").query({ ships: SHIP }).set("Authorization", bearer());
     expect(res.status).toBe(200);
     expect(JSON.stringify(res.body)).toContain(`"kind":"mining","target":"${ED5C}"`);
-    expect(SHIP).toBeDefined();
   });
 });

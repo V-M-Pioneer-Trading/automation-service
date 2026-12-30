@@ -8,6 +8,12 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Every asteroid type is mined, and the sell pick reads stored rows (meta#532)
+
+- The planner took only `ASTEROID_FIELD`, so a system of `ASTEROID`s was never mined. It now takes all three asteroid types and counts the way on to a market that lists the ores.
+- The sell pick read every market signed in, which overwrote scouted prices with price-less answers. It now reads the stored rows.
+- A used-up survey or an asteroid without yield no longer retries every tick with ore aboard.
+
 ## The metrics rollup is removed (meta#476)
 
 - The rollup loop, its retention prune and `METRICS_ROLLUP_INTERVAL_MS` are gone. `GET /metrics/context` is now always served: the recent events, with `rollups: []`. `rollupLimit` is accepted and ignored.

@@ -9,6 +9,7 @@ import { exitInReach, fuelAwareRoute, hopFuel, planTrip, planTripOut, routeOut, 
 import { breachesReserveFloor, contractBreachesReserveFloor, contractHold, cycleHours, floorCredits, contractScore, isViableCandidate, miningScore, roundTrips, scoutScore, tripsFor } from "./scoring";
 import type { MiningDecisionRecord, PlannerCandidate } from "./plannerDecision";
 import { decisionDetail } from "./plannerDecision";
+import { miningSites, type SellLeg } from "./miningSites";
 import { lookup } from "./lookup";
 import { isMarketplace, storedRefuelPoints } from "./refuelPoints";
 import { cannotDo } from "./shipCapability";
@@ -174,6 +175,8 @@ export interface DecisionContext {
   routeWaypoints: RouteWaypoint[];
   /** The waypoints that sell FUEL (meta#394, refuelPoints.ts). */
   refuelPoints: ReadonlySet<string>;
+  /** The asteroids and the way from each to a buyer (meta#532). */
+  sites: ReadonlyMap<string, SellLeg>;
   credits: number;
   /** Money already committed to assigned contracts that have not bought yet (meta#198); the floor is judged on `credits` minus this. */
   committedCredits: number;
@@ -196,6 +199,8 @@ export interface SystemMap {
   waypoints: WaypointSummary[];
   refuelPoints: ReadonlySet<string>;
   unreadMarkets: ReadonlySet<string>;
+  /** Worked out once per system, not per ship (meta#532). */
+  sites: ReadonlyMap<string, SellLeg>;
 }
 
 /** The part of a {@link DecisionContext} that is the same in every system. */
@@ -208,7 +213,7 @@ export interface SharedContext {
 
 export const contextOf = (
   systemSymbol: string,
-  { waypoints, refuelPoints, unreadMarkets }: SystemMap,
+  { waypoints, refuelPoints, unreadMarkets, sites }: SystemMap,
   shared: SharedContext
 ): DecisionContext => ({
   systemSymbol,
@@ -216,6 +221,7 @@ export const contextOf = (
   marketplaces: waypoints.filter(isMarketplace),
   routeWaypoints: toRouteWaypoints(waypoints, refuelPoints, unreadMarkets),
   refuelPoints,
+  sites,
   ...shared,
 });
 
@@ -230,7 +236,7 @@ const modelSummary = (model: ScoringModel) => ({
 });
 
 /** A candidate that was scored: every figure is there. */
-type ScoredCandidate = Required<Omit<PlannerCandidate, "reason">>;
+type ScoredCandidate = Required<Omit<PlannerCandidate, "reason" | "returnDistance">> & Pick<PlannerCandidate, "returnDistance">;
 
 /** The way to `to` for this ship: one it can leave again where it plans stops (meta#456), else any it can fly. */
 function flightTo(ship: ShipSnapshot, context: DecisionContext, to: string): RouteResult | NoRoute {
@@ -274,6 +280,62 @@ const UNPRICED_HOLD_MS = 3_600_000;
 /** How long a target abandoned on refusals is not offered to that ship again (meta#457). Fixed, not a knob. */
 const REFUSED_HOLD_MS = 3_600_000;
 
+/** How many viable asteroids are routed for a choice, and how many routed ones are recorded (meta#532). Fixed, not a knob. */
+const MINING_CANDIDATES = 10;
+
+/** What a cycle at an asteroid earns, and whether that is measured or assumed. */
+function cycleWorth(model: ScoringModel, asteroid: string): Required<Pick<PlannerCandidate, "creditsPerCycle" | "creditsPerCycleSource">> {
+  const measuredHere = lookup(model.creditsPerCycleByWaypoint, asteroid);
+  if (measuredHere !== undefined) return { creditsPerCycle: measuredHere, creditsPerCycleSource: "measured-here" };
+  return { creditsPerCycle: model.fleetCreditsPerCycle, creditsPerCycleSource: model.provenance.creditsPerCycle === "measured" ? "fleet-average" : "prior" };
+}
+
+/** A cycle's score: out by `distance`, on to the buyer, or back the same way where no buyer's place is known. */
+function cycleScore({ model, knobs, sites }: DecisionContext, asteroid: string, distance: number) {
+  const leg = sites.get(asteroid);
+  return miningScore({
+    roundTripDistance: distance + (typeof leg === "number" ? leg : distance),
+    creditsPerCycle: cycleWorth(model, asteroid).creditsPerCycle,
+    taskWeight: knobs["mine.taskWeight"],
+    speedUnitsPerHour: model.speedUnitsPerHour,
+    overheadHours: model.overheadHours,
+  });
+}
+
+const isViableMining = (c: PlannerCandidate): c is ScoredCandidate =>
+  isViableCandidate({ reachable: c.reachable, breachesReserveFloor: c.breachesReserveFloor ?? true, score: c.score ?? 0 });
+
+/** One asteroid for one ship, with no viability rule applied. */
+function miningCandidate(ship: ShipSnapshot, context: DecisionContext, asteroid: string): PlannerCandidate {
+  const { model, knobs, sites } = context;
+  const leg = sites.get(asteroid);
+  if (leg === "no-buyer") return { waypoint: asteroid, reachable: false, reason: leg };
+  // fuel.current bounds the first leg: a fresh assignment can land on a
+  // ship that isn't at full tank. fuel.capacity bounds every leg after a
+  // refuelling stop.
+  const route = flightTo(ship, context, asteroid);
+  if (typeof route === "string") {
+    return { waypoint: asteroid, reachable: false, ...(route === "no-way-out" ? { reason: route } : {}) };
+  }
+
+  const { cycleHours: hours, score } = cycleScore(context, asteroid, route.distance);
+  // Fuel actually burnt, not distance: a fuel-free ship (meta#198) flies the whole cycle for nothing.
+  let back = route.fuelUsed;
+  if (typeof leg === "number") back = ship.fuel.capacity === 0 ? 0 : leg;
+  const estimatedFuelCost = (route.fuelUsed + back) * model.fuelCreditsPerUnitDistance;
+  return {
+    waypoint: asteroid,
+    reachable: true,
+    distance: route.distance,
+    ...(typeof leg === "number" ? { returnDistance: leg } : {}),
+    cycleHours: hours,
+    estimatedFuelCost,
+    ...cycleWorth(model, asteroid),
+    score,
+    breachesReserveFloor: breachesReserveFloor({ currentCredits: floorCredits(context), estimatedCost: estimatedFuelCost, reserveFloor: knobs["credit.reserveFloor"] }),
+  };
+}
+
 const holdKey = (shipSymbol: string, target: string): string => `${shipSymbol}\n${target}`;
 
 export class Planner {
@@ -302,8 +364,8 @@ export class Planner {
   /** One system's waypoints, then one stored market read per marketplace (meta#394). */
   async loadSystem(systemSymbol: string): Promise<SystemMap> {
     const waypoints = await this.clients.getSystemWaypoints(systemSymbol);
-    const { refuelPoints, unread } = await storedRefuelPoints(this.clients, waypoints);
-    return { waypoints, refuelPoints, unreadMarkets: unread };
+    const { refuelPoints, unread, rows } = await storedRefuelPoints(this.clients, waypoints);
+    return { waypoints, refuelPoints, unreadMarkets: unread, sites: miningSites(waypoints, rows, unread) };
   }
 
   /**
@@ -508,7 +570,8 @@ export class Planner {
     switch (task.taskKind) {
       case "mining":
         target = task.asteroidWaypoint ?? "";
-        score = scored.mining.detail.candidates.find((c) => c.waypoint === target)?.score ?? null;
+        // Scored on its own: the recorded candidates are only the best placed ones (meta#532).
+        score = context.sites.has(target) && !this.isHeld(ship, target, now) ? (miningCandidate(ship, context, target).score ?? null) : null;
         break;
       case "scout": {
         target = task.asteroidWaypoint ?? "";
@@ -563,63 +626,40 @@ export class Planner {
   }
 
   /**
-   * Scores every asteroid field in the ship's system and picks the best one.
+   * Scores the asteroids in the ship's system and picks the best one.
    *
-   * A field's revenue estimate comes from cycles completed at that field where
+   * An asteroid's revenue estimate comes from cycles completed there where
    * there are any, the fleet-wide average where there aren't, and the cold-start
-   * prior only when nothing has been mined at all — so a rich field beats a
+   * prior only when nothing has been mined at all — so a rich one beats a
    * closer poor one once the fleet has flown enough to know the difference.
+   *
+   * A system can hold dozens (meta#532), so they are taken in the order of the
+   * score a straight flight out would give (no route scores higher) and routed
+   * until {@link MINING_CANDIDATES} viable ones are found.
    */
   private scoreMining(ship: ShipSnapshot, now: Date, context: DecisionContext): MiningScoring {
-    const { model, knobs, credits } = context;
-    const available = floorCredits(context);
-    const taskWeight = knobs["mine.taskWeight"];
-    const reserveFloor = knobs["credit.reserveFloor"];
+    const { model, knobs, credits, sites } = context;
+    const from = context.routeWaypoints.find((w) => w.symbol === ship.nav.waypointSymbol);
+    const ordered = context.routeWaypoints
+      .filter((w) => sites.has(w.symbol) && !this.isHeld(ship, w.symbol, now))
+      .map((w) => {
+        const straight = from === undefined ? 0 : Math.round(Math.hypot(w.x - from.x, w.y - from.y));
+        return { symbol: w.symbol, bound: sites.get(w.symbol) === "no-buyer" ? -1 : cycleScore(context, w.symbol, straight).score };
+      })
+      .sort((a, b) => b.bound - a.bound);
 
-    const candidates: PlannerCandidate[] = context.waypoints
-      .filter((w) => w.type === "ASTEROID_FIELD" && !this.isHeld(ship, w.symbol, now))
-      .map((asteroid) => {
-        // fuel.current bounds the first leg: a fresh assignment can land on a
-        // ship that isn't at full tank. fuel.capacity bounds every leg after a
-        // refuelling stop.
-        const route = flightTo(ship, context, asteroid.symbol);
-        if (typeof route === "string") {
-          return { waypoint: asteroid.symbol, reachable: false, ...(route === "no-way-out" ? { reason: route } : {}) };
-        }
-
-        const measuredHere = lookup(model.creditsPerCycleByWaypoint, asteroid.symbol);
-        const creditsPerCycle = measuredHere ?? model.fleetCreditsPerCycle;
-        const creditsPerCycleSource: PlannerCandidate["creditsPerCycleSource"] =
-          measuredHere !== undefined ? "measured-here" : model.provenance.creditsPerCycle === "measured" ? "fleet-average" : "prior";
-
-        const roundTripDistance = route.distance * 2;
-        const { cycleHours: hours, score } = miningScore({
-          roundTripDistance,
-          creditsPerCycle,
-          taskWeight,
-          speedUnitsPerHour: model.speedUnitsPerHour,
-          overheadHours: model.overheadHours,
-        });
-        // Fuel actually burnt, not distance: a fuel-free ship (meta#198) flies the round trip for nothing.
-        const estimatedFuelCost = route.fuelUsed * 2 * model.fuelCreditsPerUnitDistance;
-        return {
-          waypoint: asteroid.symbol,
-          reachable: true,
-          distance: route.distance,
-          cycleHours: hours,
-          estimatedFuelCost,
-          creditsPerCycle,
-          creditsPerCycleSource,
-          score,
-          breachesReserveFloor: breachesReserveFloor({ currentCredits: available, estimatedCost: estimatedFuelCost, reserveFloor }),
-        };
-      });
-
-    const chosen = candidates
-      .filter((c): c is ScoredCandidate =>
-        isViableCandidate({ reachable: c.reachable, breachesReserveFloor: c.breachesReserveFloor ?? true, score: c.score ?? 0 })
-      )
-      .reduce<ScoredCandidate | null>((best, c) => (best === null || c.score > best.score ? c : best), null);
+    const routed: PlannerCandidate[] = [];
+    let chosen: ScoredCandidate | null = null;
+    let viable = 0;
+    for (const { symbol } of ordered) {
+      const candidate = miningCandidate(ship, context, symbol);
+      routed.push(candidate);
+      if (!isViableMining(candidate)) continue;
+      if (chosen === null || candidate.score > chosen.score) chosen = candidate;
+      if (++viable === MINING_CANDIDATES) break;
+    }
+    const candidates = routed.slice(0, MINING_CANDIDATES);
+    if (chosen !== null && !candidates.includes(chosen)) candidates.push(chosen);
 
     return {
       chosen,
@@ -631,6 +671,7 @@ export class Planner {
         // What the floor held back for contracts already assigned (meta#198): replay judges the floor on the same number.
         committedCredits: context.committedCredits,
         candidates,
+        asteroidsConsidered: ordered.length,
         chosen: chosen?.waypoint ?? null,
         knobsUsed: knobs,
         // The calibrated numbers actually scored with, and where each came

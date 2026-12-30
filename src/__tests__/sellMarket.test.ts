@@ -39,8 +39,8 @@ describe("the sell market tick (meta#393)", () => {
         // The field a new task flies to (meta#457: travel reads its position).
         return Promise.resolve([...at, ...here, { symbol: BELT, type: "PLANET", x: 10, y: 0, traits: [] }]);
       },
-      getMarket: (waypoint: string) => {
-        game.calls.push(`getMarket ${waypoint}`);
+      getStoredMarket: (waypoint: string) => {
+        game.calls.push(`getStoredMarket ${waypoint}`);
         const price = buyers.find((b) => b.symbol === waypoint)?.price ?? 0;
         return Promise.resolve({ symbol: waypoint, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: price, purchasePrice: price }] });
       },
@@ -66,7 +66,7 @@ describe("the sell market tick (meta#393)", () => {
     await selecting();
     rig.game.calls.length = 0;
     await rig.tick();
-    expect(rig.game.calls).toEqual(["getShips", "getSystemWaypoints", `getMarket ${MARKET}`, `getMarket ${FAR}`]);
+    expect(rig.game.calls).toEqual(["getShips", "getSystemWaypoints", `getStoredMarket ${MARKET}`, `getStoredMarket ${FAR}`]);
     expect(await selected()).toBeDefined();
   });
 
@@ -118,7 +118,7 @@ describe("the sell market tick (meta#393)", () => {
     const before = await rig.tasks().get(SHIP);
     rig.clock.advance(60_000);
     await rig.tick(3);
-    expect(rig.game.dispatches().filter((c) => !c.startsWith("getMarket"))).toEqual([]);
+    expect(rig.game.dispatches().filter((c) => !c.startsWith("getStoredMarket"))).toEqual([]);
     expect((await rig.events("mining_no_market_found")).map((e) => e.detail)).toEqual([
       { shipSymbol: SHIP, tradeSymbol: "IRON_ORE", outOfRange: 1 },
     ]);
@@ -143,7 +143,7 @@ describe("the sell market tick (meta#393)", () => {
 
   /** Meta#393 fix 1: a stalled ship picks again only after a wait, so it does not read every market every tick. */
   describe("a stalled ship", () => {
-    const reads = () => rig.game.calls.filter((c) => c.startsWith("getMarket")).length;
+    const reads = () => rig.game.calls.filter((c) => c.startsWith("getStoredMarket")).length;
     const step = async (ticks = 1) => {
       for (let i = 0; i < ticks; i++) {
         await rig.tick();
@@ -157,10 +157,10 @@ describe("the sell market tick (meta#393)", () => {
       ["nothing buys the good", "COPPER_ORE"],
     ])("reads 25 markets once per wait while %s", async (_name, sold) => {
       world(many, { current: 29, capacity: 100 });
-      const priced = rig.game.clients.getMarket;
-      rig.game.clients.getMarket = async (waypoint) => {
+      const priced = rig.game.clients.getStoredMarket;
+      rig.game.clients.getStoredMarket = async (waypoint) => {
         const market = await priced(waypoint);
-        return { ...market, tradeGoods: [{ symbol: sold, sellPrice: 500, purchasePrice: 500 }] };
+        return { ...market, symbol: waypoint, tradeGoods: [{ symbol: sold, sellPrice: 500, purchasePrice: 500 }] };
       };
       await selecting();
       await step(STALLED_REPICK_WAIT_MS / 5000);
@@ -201,7 +201,7 @@ describe("the sell market tick (meta#393)", () => {
     it("does not repeat a market read that failed on a re-pick before the wait has passed", async () => {
       await stalled();
       let attempts = 0;
-      rig.game.clients.getMarket = () => {
+      rig.game.clients.getStoredMarket = () => {
         attempts++;
         return Promise.reject(new Error("navigation-service down"));
       };
@@ -216,6 +216,7 @@ describe("the sell market tick (meta#393)", () => {
     const newTask = async () => {
       rig.game.ship.cargo = { units: 0, capacity: 1, inventory: [] };
       rig.game.ship.fuel.current = 100; // enough for the field and on to a refuel point (meta#456)
+      rig.game.clients.getStoredMarket = (waypoint) => Promise.resolve({ symbol: waypoint, exchange: [{ symbol: "FUEL" }] }); // one, the sell pick reads the same rows
       await rig.seed({ phase: "TRAVEL_TO_ASTEROID", tradeSymbol: null });
     };
 

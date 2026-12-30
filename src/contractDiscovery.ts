@@ -73,7 +73,7 @@ export async function discoverAndEvaluateContracts(deps: {
   // decline is permanent (meta#394).
   const refuelPoints = new Set(marketplaces.filter((_, i) => sellsFuel(markets[i])).map((w) => w.symbol));
   // Every market was just read, so none is unread (meta#456).
-  const context = contextOf(system, { waypoints, refuelPoints, unreadMarkets: new Set() }, shared);
+  const context = contextOf(system, { waypoints, refuelPoints, unreadMarkets: new Set(), sites: new Map() }, shared);
   const evaluate = (contract: Contract) => planner.evaluateContract({ contract, ship, context, markets });
 
   for (const contract of orphanedAccepted) {
