@@ -454,7 +454,14 @@ need it.
 The game holds at most one contract at a time, offered or running. When it holds none, and `contract.taskWeight` is
 above 0, the autopilot asks for a new one with a ship that is already at a waypoint where a faction is present, docked
 or in orbit, whatever that ship is doing. The call costs nothing and the ship's task goes on. A ship flown by hand is
-never used. If no such ship exists it waits and says so; **it does not yet send a ship to a faction waypoint**.
+never used.
+
+With no ship there, one ship is sent to the nearest faction waypoint **with a marketplace** in its own system, as an
+ordinary scout task: the market is priced on arrival and the ship is planned as usual afterwards. A scout already on its
+way is awaited. Else the nearest scout goes, a busy one when its stop ends; else the nearest idle ship that is not pinned
+or is pinned to scouting. A ship with a task, under manual control or pinned to mining or contracts is never used, and
+the way must pass the fuel and reserve-floor checks of scouting. `scout.creditsPerRefresh` does not switch this off;
+`contract.taskWeight` 0 does. If nobody can go it waits and says why.
 
 - **Live** asks by itself. **Shadow** only says that it would, and with which ship; one press
   (`POST /autopilot/contracts/negotiate`) sends that one request. Paused, aborted and disarmed send nothing.
@@ -466,8 +473,8 @@ never used. If no such ship exists it waits and says so; **it does not yet send 
 - The offer is an ordinary one, accepted or declined by the rules above.
 
 The contracts read says which state applies (`nextContract`), and each request and refusal is an event
-(`negotiation_sent`, `negotiation_offered`, `negotiation_refused`, `negotiation_unclear`, and `negotiation_shadow` in
-Shadow).
+(`negotiation_ship_sent`, `negotiation_sent`, `negotiation_offered`, `negotiation_refused`, `negotiation_unclear`, and
+`negotiation_shadow` in Shadow). Shadow moves no ship for this; it names the ship that would have to fly.
 
 ### Scouting
 

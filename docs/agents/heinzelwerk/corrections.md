@@ -140,3 +140,9 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-30 README.md:452: was (no section) → now "Asking for the next contract", see src/nextContract.ts `judge`; why: meta#511
 - 2026-12-30 README.md:959: was (no `nextContract`, no negotiate route) → now both, see src/controllers/autopilot.controller.ts `negotiateContractByHand`; why: meta#511
 - 2026-12-30 README.md:1051: was the accept route alone → now with the negotiate route, see src/auth.ts `routePolicy`; why: meta#511
+- 2026-12-30 README.md:457: was (no detour to a faction waypoint) → now sends one ship, see src/nextContract.ts `detour`; why: meta#511
+- 2026-12-30 README.md:476: was (no `negotiation_ship_sent`) → now listed, see src/scheduler.ts `sendOnDetour`; why: meta#511
+- 2026-12-30 CLAUDE.md:43: was (no planner or confirmedCycles in the row) → now both, see src/nextContract.ts; why: meta#511
+- 2026-12-30 CLAUDE.md:464: was (no age limit on a turn) → now 60 s, see src/nextContract.ts `SEND_WITHIN_MS`; why: meta#511
+- 2026-12-30 CLAUDE.md:469: was "Not built: sending a ship" → now the detour, see src/nextContract.ts `detour`; why: meta#511
+- 2026-12-30 CHANGELOG.md:15: was (detour not part of this) → now Live sends a ship, see src/nextContract.ts `detour`; why: meta#511

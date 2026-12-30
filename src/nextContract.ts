@@ -11,14 +11,17 @@
 import type { Pool } from "pg";
 import type { AutopilotMode, AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
+import type { ConfirmedCycles } from "./confirmedCycles";
 import { ACCEPT_SETTLE_MS, ContractDecisionError, isAcceptBlocked } from "./contractDecisions";
 import { ContractRepo } from "./contractRepo";
 import type { EventLog } from "./eventLog";
 import { logFailure } from "./failureDetail";
-import { CopyNotFilledError, UpstreamCallError, type Contract, type ShipSnapshot, type UnlabelledClients, type UpstreamFailureKind } from "./gameClients";
+import { CopyNotFilledError, UpstreamCallError, type Contract, type ShipSnapshot, type UnlabelledClients, type UpstreamFailureKind, type WaypointSummary } from "./gameClients";
 import type { KnobRepo } from "./knobs";
+import type { Planner } from "./planner";
+import { isMarketplace } from "./refuelPoints";
 import { cannotDo } from "./shipCapability";
-import { mayTakeContract, type ShipTask, type ShipTaskRepo } from "./shipTaskRepo";
+import { isIdle, mayTakeContract, type ShipTask, type ShipTaskRepo } from "./shipTaskRepo";
 import { negotiateLabel } from "./workLabel";
 
 /** After a request that made no contract the game is not asked again at once (a fixed pause, no knob). */
@@ -35,7 +38,6 @@ const PROVES_NOTHING_MADE: ReadonlySet<UpstreamFailureKind> = new Set(["rejected
 
 export type NextContractState = "off" | "running" | "offered" | "asking" | "waiting-for-ship" | "waiting-after-request" | "unknown";
 
-/** `on-the-way`, `after-its-stop`, `needs-detour` and `no-faction-waypoint` belong to the detour, which is not built yet. */
 export type NextContractReason =
   | "contracts-off"
   | "disarmed"
@@ -78,7 +80,15 @@ export interface NextContractDeps {
   state: AutopilotState;
   tasks: ShipTaskRepo;
   events: EventLog;
+  planner: Planner;
+  confirmed: ConfirmedCycles;
 }
+
+/** Writes the detour of one ship as a scout task, if it may still go. */
+type SendShip = (ship: ShipSnapshot, waypoint: string) => Promise<unknown>;
+/** The stored waypoints of the fleet's systems, by system. */
+type Waypoints = ReadonlyMap<string, WaypointSummary[]>;
+type Detour = Partial<Pick<NextContract, "reason" | "shipSymbol" | "waypoint">> & { go?: Target };
 
 /** The last request: `sent` is one in flight or one whose outcome nobody saw. */
 interface RequestRow {
@@ -107,6 +117,8 @@ interface Judged {
   error?: Error;
   /** The last request has no outcome and nothing has freed it: it may be under way, here or in another process. */
   open: boolean;
+  /** The idle ship the detour sends now, when armed Live. */
+  go?: Target;
   /** The turn may be taken over a `sent` row asked before this; null while no reconcile is known to vouch for one. */
   freeBefore: Date | null;
 }
@@ -119,6 +131,8 @@ export class NextContractKeeper {
   private readonly refusedUntil = new Map<string, number>();
   private readonly inFlight = new Set<Promise<unknown>>();
   private asking: Target | null = null;
+  /** The busy scout waited for (`after-its-stop`): it goes when its stop ends. In memory, so a restart chooses anew. */
+  private chosen: string | null = null;
   private mode: AutopilotMode | null = null;
   private judgedAt: number | null = null;
   private waitingForShip = false;
@@ -139,8 +153,11 @@ export class NextContractKeeper {
     await Promise.allSettled([...this.inFlight]);
   }
 
-  /** The armed tick's part, on the tick's own ship list. Live asks; shadow only logs, once per change. Never throws. */
-  async tick(ships: ShipSnapshot[], mode: AutopilotMode | null): Promise<void> {
+  /**
+   * The armed tick's part, on the tick's own ship list. Live asks, or has `sendShip` write the detour; shadow only logs,
+   * once per change. Never throws.
+   */
+  async tick(ships: ShipSnapshot[], mode: AutopilotMode | null, sendShip: SendShip): Promise<void> {
     const { clock, events, state } = this.deps;
     try {
       if (mode !== this.mode) {
@@ -148,16 +165,20 @@ export class NextContractKeeper {
         this.judgedAt = null;
         this.waitingForShip = false;
         this.shadowLogged = null;
+        this.chosen = null;
       }
       const now = clock.now().getTime();
       if (!this.waitingForShip && this.judgedAt !== null && now - this.judgedAt < JUDGE_EVERY_MS) return;
       this.judgedAt = now;
-      const { next, error, freeBefore } = await this.judge(ships);
+      const { next, error, freeBefore, go } = await this.judge(ships);
       if (error !== undefined) logFailure("next_contract_error", error);
       this.waitingForShip = next.state === "waiting-for-ship";
       const { shipSymbol, waypoint } = next;
-      if (next.state !== "asking" || shipSymbol === null || waypoint === null) {
+      if (next.state !== "unknown") this.chosen = next.reason === "after-its-stop" ? shipSymbol : null;
+      const asks = next.state === "asking";
+      if ((!asks && next.reason !== "needs-detour") || shipSymbol === null || waypoint === null) {
         this.shadowLogged = null;
+        if (go !== undefined) await sendShip(ships.find((s) => s.symbol === go.shipSymbol) as ShipSnapshot, go.waypoint);
         return;
       }
       if (mode === "live") {
@@ -165,7 +186,7 @@ export class NextContractKeeper {
         await this.send({ shipSymbol, waypoint }, { stamp: Number(next.stamp), freeBefore }, live, { by: "autopilot" });
         return;
       }
-      const key = `${shipSymbol}|${waypoint}`;
+      const key = `${next.state}|${shipSymbol}|${waypoint}`;
       if (key === this.shadowLogged) return;
       await events.append("negotiation_shadow", { shipSymbol, waypoint });
       this.shadowLogged = key;
@@ -270,8 +291,17 @@ export class NextContractKeeper {
       if (row?.outcome === "sent" && !reconciled) return waiting("outcome-unknown");
       if (row?.outcome === "offered" && !reconciled && !contracts.some((c) => c.id === row.contract_id)) return waiting("offer-not-stored");
 
-      const target = await this.shipFor(tickShips ?? (await clients.getShips()), await tasks.listAll());
-      return target === null ? judged("waiting-for-ship", { reason: "no-free-ship" }) : judged("asking", target);
+      const ships = [...(tickShips ?? (await clients.getShips()))].sort((a, b) => (a.symbol < b.symbol ? -1 : 1));
+      const rows = new Map((await tasks.listAll()).map((r) => [r.shipSymbol, r]));
+      // Read without a token: navigation-service answers from its store alone, so neither the tick nor the public read
+      // can make it call the game. An uncharted system (null) holds no faction waypoint we know of.
+      const systems = [...new Set(ships.map((s) => s.nav.systemSymbol))];
+      const lists = await Promise.all(systems.map((system) => clients.getStoredWaypoints(system)));
+      const waypoints = new Map(systems.map((system, i) => [system, lists[i] ?? []]));
+      const target = this.shipFor(ships, rows, waypoints);
+      if (target !== null) return judged("asking", target);
+      const { go, ...detour } = await this.detour(ships, rows, waypoints);
+      return { ...judged("waiting-for-ship", detour), go };
     } catch (err) {
       return { ...judged("unknown", { reason: "stores-unreadable" }), error: err as Error };
     }
@@ -280,23 +310,17 @@ export class NextContractKeeper {
   /**
    * A ship that is at a faction waypoint already, whatever its task: the call does not interrupt it. First a waypoint
    * that has not just refused, then the system of the ship discovery would judge the offer from (a decline there is for
-   * good), then docked ships, then by symbol.
+   * good), then docked ships, then by symbol. `ships` come sorted by symbol.
    */
-  private async shipFor(ships: ShipSnapshot[], rows: ShipTask[]): Promise<Target | null> {
-    const { clients, clock } = this.deps;
-    const rowOf = new Map(rows.map((r) => [r.shipSymbol, r]));
-    const bySymbol = [...ships].sort((a, b) => (a.symbol < b.symbol ? -1 : 1));
-    const driven = bySymbol.filter((s) => rowOf.get(s.symbol)?.manual !== true);
+  private shipFor(ships: ShipSnapshot[], rowOf: ReadonlyMap<string, ShipTask>, waypoints: Waypoints): Target | null {
+    const { clock } = this.deps;
+    const driven = ships.filter((s) => rowOf.get(s.symbol)?.manual !== true);
     const free = driven.filter((s) => s.nav.status === "DOCKED" || s.nav.status === "IN_ORBIT");
     const taker = driven.find((s) => {
       const row = rowOf.get(s.symbol);
       return (row === undefined || mayTakeContract(row)) && cannotDo(s, "contract") === null;
     });
-    const systems = [...new Set(free.map((s) => s.nav.systemSymbol))];
-    // Read without a token: navigation-service answers from its store alone, so neither the tick nor the public read
-    // can make it call the game. An uncharted system (null) holds no faction waypoint we know of.
-    const waypoints = await Promise.all(systems.map((system) => clients.getStoredWaypoints(system)));
-    const faction = new Set(waypoints.flatMap((list) => (list ?? []).filter((w) => w.faction != null).map((w) => w.symbol)));
+    const faction = new Set([...waypoints.values()].flat().filter((w) => w.faction != null).map((w) => w.symbol));
     const now = clock.now().getTime();
     const rank = (s: ShipSnapshot): number =>
       ((this.refusedUntil.get(s.nav.waypointSymbol) ?? 0) > now ? 4 : 0) +
@@ -305,6 +329,61 @@ export class NextContractKeeper {
     // Stable: ties stay in symbol order.
     const best = free.filter((s) => faction.has(s.nav.waypointSymbol)).sort((a, b) => rank(a) - rank(b)).at(0);
     return best === undefined ? null : { shipSymbol: best.symbol, waypoint: best.nav.waypointSymbol };
+  }
+
+  /**
+   * Nobody is at a faction waypoint: which ship goes, as an ordinary scout task, so only waypoints with a market count.
+   * A scout on its way is awaited. Else the nearest scout, a busy one after its stop; else the nearest idle ship with no
+   * pin or pinned to scouting. In shadow only a scout in a running confirmed cycle moves, and `needs-detour` names the
+   * ship that would have to. Writes and remembers nothing, so the public read may ask.
+   */
+  private async detour(ships: ShipSnapshot[], rowOf: ReadonlyMap<string, ShipTask>, waypoints: Waypoints): Promise<Detour> {
+    const { clock, confirmed, planner, state } = this.deps;
+    const now = clock.now();
+    const factions = [...waypoints.values()].flat().filter((w) => w.faction != null);
+    if (factions.length === 0 && ships.length > 0) return { reason: "no-faction-waypoint" };
+    const targets = new Set(
+      factions.filter((w) => isMarketplace(w) && (this.refusedUntil.get(w.symbol) ?? 0) <= now.getTime()).map((w) => w.symbol)
+    );
+    const live = state.getMode() === "live";
+    const moves = (row: ShipTask): boolean => live || confirmed.runs(row.shipSymbol, row.cycleId);
+    const driven = ships.filter((s) => rowOf.get(s.symbol)?.manual !== true);
+    // Where the scout task of this ship ends, if it has one.
+    const scoutStop = (s: ShipSnapshot): string | null => {
+      const row = rowOf.get(s.symbol);
+      return row !== undefined && row.taskKind === "scout" && !isIdle(row) ? row.asteroidWaypoint : null;
+    };
+
+    for (const s of driven) {
+      const row = rowOf.get(s.symbol);
+      const stop = scoutStop(s);
+      if (row === undefined || stop === null || !targets.has(stop)) continue;
+      return { reason: moves(row) ? "on-the-way" : "needs-detour", shipSymbol: s.symbol, waypoint: stop };
+    }
+
+    const idle = (s: ShipSnapshot): boolean => {
+      const row = rowOf.get(s.symbol);
+      return row === undefined || isIdle(row);
+    };
+    const mayScout = driven.filter((s) => (rowOf.get(s.symbol)?.pinnedKind ?? "scout") === "scout");
+    // A busy scout is judged from where its stop ends.
+    const atStop = mayScout.flatMap((s) => {
+      const row = rowOf.get(s.symbol);
+      const stop = scoutStop(s);
+      return row === undefined || stop === null || !moves(row) ? [] : [{ ...s, nav: { ...s.nav, waypointSymbol: stop } }];
+    });
+    const scoutOnly = (s: ShipSnapshot): boolean =>
+      rowOf.get(s.symbol)?.pinnedKind === "scout" || (cannotDo(s, "mining") !== null && cannotDo(s, "contract") !== null);
+    const remembered = mayScout.filter((s) => s.symbol === this.chosen && (idle(s) || atStop.some((b) => b.symbol === s.symbol)));
+    const nearest = (of: ShipSnapshot[]): Promise<Target | null> => planner.nearestScout(of, waypoints, targets, ships, now);
+
+    const target =
+      (await nearest(remembered.map((s) => atStop.find((b) => b.symbol === s.symbol) ?? s))) ??
+      (await nearest([...atStop, ...mayScout.filter((s) => idle(s) && scoutOnly(s))])) ??
+      (await nearest(mayScout.filter(idle)));
+    if (target === null) return { reason: "no-free-ship" };
+    if (atStop.some((s) => s.symbol === target.shipSymbol)) return { reason: "after-its-stop", ...target };
+    return live ? { reason: "on-the-way", ...target, go: target } : { reason: "needs-detour", ...target };
   }
 
   private send(target: Target, turn: Turn, allowed: () => boolean, by: Record<string, unknown>): Promise<Outcome> {

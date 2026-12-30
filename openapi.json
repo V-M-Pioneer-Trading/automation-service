@@ -1339,8 +1339,7 @@
           "outcome-unknown",
           "offer-not-stored",
           "stores-unreadable"
-        ],
-        "description": "`on-the-way`, `after-its-stop`, `needs-detour` and `no-faction-waypoint` belong to the detour, which is not built yet."
+        ]
       },
       "NextContract": {
         "description": "What the autopilot is doing about the next contract. Every member is always sent; null means not applicable.",
