@@ -16,7 +16,7 @@ import { createExpressAuth, type M2MTokenSource } from "@v-m-pioneer-trading/cle
 import type { Pool } from "pg";
 import type { AnomalyConfig } from "../anomalyScheduler";
 import type { Clock } from "../clock";
-import { createApp, type MetricsConfig, type MiningConfig } from "../server";
+import { createApp, type MiningConfig } from "../server";
 import { inProcessIntrospector, MACHINE_TOKEN } from "./authTokens";
 
 // A stub for gameClients' own outbound Authorization header (decision 22): the
@@ -30,7 +30,6 @@ export const createTestApp = (
   pool: Pool,
   clock?: Clock,
   mining?: MiningConfig,
-  metrics?: MetricsConfig,
   anomaly?: AnomalyConfig,
   corsAllowedOrigin?: string
 ) =>
@@ -39,7 +38,6 @@ export const createTestApp = (
     auth: createExpressAuth(inProcessIntrospector),
     clock,
     mining,
-    metrics,
     anomaly,
     corsAllowedOrigin,
     authTokenSource: TEST_M2M_TOKEN_SOURCE,

@@ -126,7 +126,6 @@ describe("reads from the stored copy (meta#297)", () => {
         schedulerIntervalMs: 3_600_000, // every tick is forced
         replanIntervalMs: 3_600_000,
       },
-      undefined,
       { intervalMs: 3_600_000 }
     );
     apps.push(a);

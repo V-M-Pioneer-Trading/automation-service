@@ -42,7 +42,7 @@ interface ErrorBody {
   error: { message: string };
 }
 
-/** Every GET this service serves, with lifecycle-only wiring plus metrics and anomaly on. */
+/** Every GET this service serves, with lifecycle-only wiring plus anomaly on. */
 const PUBLIC_READS = [
   "/health",
   "/api/automation/health",
@@ -64,9 +64,8 @@ describe("introspection wiring", () => {
     const app = createApp({
       pool,
       auth: createExpressAuth({ url, secret: STUB_SECRET }),
-      // Metrics and anomaly on so their GETs are registered too. Intervals
+      // Anomaly on so its GET is registered too. Intervals
       // long enough never to fire; nothing here needs a tick.
-      metrics: { rollupIntervalMs: 3_600_000 },
       anomaly: { webhookUrl: null, intervalMs: 3_600_000 },
     });
     apps.push(app);

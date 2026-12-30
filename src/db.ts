@@ -17,7 +17,7 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
     )
   `);
   // Matches EventLog.list()'s ORDER BY exactly, and stands ready for meta#10/#11
-  // (metrics rollups, anomaly detection) querying this table by time window.
+  // (anomaly detection) querying this table by time window.
   await pool.query(`
     CREATE INDEX IF NOT EXISTS event_log_occurred_at_id_idx ON event_log (occurred_at DESC, id DESC)
   `);
@@ -123,23 +123,8 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE knob ADD COLUMN IF NOT EXISTS knob_class TEXT NOT NULL DEFAULT 'policy'`);
   const knobClamps = await syncKnobDefinitions(pool);
 
-  // Metrics rollups (meta#14): each row summarizes activity over one
-  // [window_start, window_end) slice of event_log, computed and persisted on
-  // a schedule rather than aggregated on every read.
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS metrics_rollup (
-      id BIGSERIAL PRIMARY KEY,
-      window_start TIMESTAMPTZ NOT NULL,
-      window_end TIMESTAMPTZ NOT NULL,
-      computed_at TIMESTAMPTZ NOT NULL,
-      credits_per_hour DOUBLE PRECISION NOT NULL,
-      extraction_units DOUBLE PRECISION NOT NULL,
-      error_rate DOUBLE PRECISION NOT NULL
-    )
-  `);
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS metrics_rollup_window_end_idx ON metrics_rollup (window_end DESC)
-  `);
+  // `metrics_rollup` (meta#14) is no longer made, read or written (meta#476). A database that has it keeps the table and
+  // its rows; dropping it destroys data and is a separate decision.
 
   // Anomaly detection (meta#15): one row per fired anomaly, persisted before
   // webhook delivery is attempted so a delivery failure never loses the record.

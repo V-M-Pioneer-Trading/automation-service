@@ -2,8 +2,18 @@ import { Controller, Extension, Get, Query, Request, Route, Tags } from "@tsoa/r
 import type { Request as ExpressRequest } from "express";
 import type { Anomaly } from "../anomaly";
 import type { EventLogEntry } from "../eventLog";
-import { MAX_ROLLUP_PAGE, type MetricsRollup } from "../metrics";
 import { clampLimit, observabilityOf } from "./support";
+
+/** Nothing computes one any more (meta#476); the shape stays in the spec until its readers stop asking for `rollups`. */
+export interface MetricsRollup {
+  windowStart: string;
+  windowEnd: string;
+  computedAt: string;
+  creditsPerHour: number;
+  extractionUnits: number;
+  /** Fraction (0..1) of ship-task events in the window — any task kind — that were tick errors or task failures. */
+  errorRate: number;
+}
 
 export interface MetricsContextAnswer {
   rollups: MetricsRollup[];
@@ -15,8 +25,6 @@ export interface AnomalyDigestAnswer {
   events: EventLogEntry[];
 }
 
-const MAX_ROLLUPS_LIMIT = MAX_ROLLUP_PAGE;
-const DEFAULT_CONTEXT_ROLLUP_LIMIT = 10;
 const DEFAULT_CONTEXT_EVENT_LIMIT = 20;
 const MAX_CONTEXT_EVENT_LIMIT = 100;
 const MAX_ANOMALIES_LIMIT = 200;
@@ -99,28 +107,24 @@ const NOTABLE_EVENT_TYPES = [
 ];
 
 /**
- * Metrics and anomaly reads, all public (routePolicy in auth.ts). Each is
- * registered only when its scheduler is configured; otherwise the request falls
- * through to notFound(). Query values are read as `unknown`: a typed binding
+ * Metrics and anomaly reads, all public (routePolicy in auth.ts). The digest is
+ * registered only when anomaly detection is configured; otherwise the request
+ * falls through to notFound(). Query values are read as `unknown`: a typed binding
  * would answer tsoa's own 400 where this service clamps or defaults.
  */
 @Route("api/automation/v1")
 @Tags("observability")
 export class ObservabilityController extends Controller {
-  /** Recent metric rollups and events, as context for the AI supervisor. `rollupLimit` (default 10, max 200) and `eventLimit` (default 20, max 100); anything unusable is the default. */
+  /** Recent events, as context for the AI supervisor. `eventLimit` (default 20, max 100); anything unusable is the default. `rollups` is always empty and `rollupLimit` is ignored (meta#476). */
   @Extension("x-auth", "public")
   @Get("metrics/context")
   public async metricsContext(
     @Request() req: ExpressRequest,
-    @Query() rollupLimit?: unknown,
+    @Query() rollupLimit?: unknown, // unused, still in the spec: ai-service and spacetraders-mcp-server send it
     @Query() eventLimit?: unknown
   ): Promise<MetricsContextAnswer> {
-    const { metrics, events } = observabilityOf(req);
-    const [rollups, recentEvents] = await Promise.all([
-      metrics.list(clampLimit(rollupLimit, DEFAULT_CONTEXT_ROLLUP_LIMIT, MAX_ROLLUPS_LIMIT)),
-      events.list(clampLimit(eventLimit, DEFAULT_CONTEXT_EVENT_LIMIT, MAX_CONTEXT_EVENT_LIMIT)),
-    ]);
-    return { rollups, events: recentEvents };
+    const { events } = observabilityOf(req);
+    return { rollups: [], events: await events.list(clampLimit(eventLimit, DEFAULT_CONTEXT_EVENT_LIMIT, MAX_CONTEXT_EVENT_LIMIT)) };
   }
 
   /** Anomalies and notable events inside a window. `windowMinutes` (default 60, max 10080), `anomalyLimit` (default 50, max 200), `eventLimit` (default 50, max 100); anything unusable is the default. */

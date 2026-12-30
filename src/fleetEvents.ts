@@ -2,16 +2,16 @@
  * The event vocabulary: which `event_log.type` values mean "the fleet did
  * something", "something failed", and "credits arrived".
  *
- * This exists because the answers were previously written out separately in
- * `anomaly.ts` and `metrics.ts`, and the two drifted into agreeing with each
- * other about the wrong thing. Both asked their questions in mining's terms
+ * This exists because the answers were previously written out separately in two
+ * places, and the two drifted into agreeing with each other about the wrong
+ * thing. Both asked their questions in mining's terms
  * while the events they counted as errors are logged for *every* task kind, so
  * a contract-only window produced errors with no denominator to divide by, and
  * a contract-earning fleet looked like it had earned nothing at all.
  *
  * The rule: a consumer asking one of these questions imports the predicate. It
  * does not write its own `type LIKE …`. A new task kind is then one edit here
- * rather than a silent skew in two alarms and an operator-facing rollup.
+ * rather than a silent skew in the alarms.
  */
 
 /**
@@ -73,22 +73,6 @@ export const CREDITS_SNAPSHOT_TYPE = "agent_credits_snapshot";
  * anything on stale numbers.
  */
 export const MARKET_SELECTION_TYPE = "mining_market_selected";
-
-/**
- * Credits earned by one event, for summing into revenue.
- *
- * `COALESCE` on the contract payments is load-bearing for history rather than
- * for correctness going forward: rows written before the payment was recorded
- * have no `payment` key, and `->>` on a missing key is NULL, which would make
- * `SUM` return NULL for an entire window that contained one old row. They
- * contribute 0 instead, so an old window under-reports rather than breaking.
- */
-export const EVENT_REVENUE_SQL = `CASE
-    WHEN type = 'mining_sell' THEN COALESCE((detail->>'totalPrice')::double precision, 0)
-    WHEN type IN ('contract_accepted', 'contract_fulfilled')
-      THEN COALESCE((detail->>'payment')::double precision, 0)
-    ELSE 0
-  END`;
 
 /**
  * What the fleet scheduler logs when a run of identical `denied` failures

@@ -44,7 +44,7 @@ describe("a visitor cannot write (meta#199)", () => {
   beforeEach(async () => {
     await resetDatabase(pool);
     upstream = await startStub(() => ({ status: 500, body: { error: { message: "no call expected" } } }));
-    // A fleet scheduler, metrics and anomaly detection, so every route is registered: an omitted route answers 404.
+    // A fleet scheduler and anomaly detection, so every route is registered: an omitted route answers 404.
     app = createTestApp(
       pool,
       undefined,
@@ -55,7 +55,6 @@ describe("a visitor cannot write (meta#199)", () => {
         schedulerIntervalMs: 100_000,
         replanIntervalMs: 300_000,
       },
-      { rollupIntervalMs: 100_000 },
       { intervalMs: 100_000 }
     );
   });

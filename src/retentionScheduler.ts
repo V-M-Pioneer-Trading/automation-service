@@ -1,13 +1,12 @@
 import type { Clock } from "./clock";
 import type { EventLog } from "./eventLog";
 import { IntervalLoop } from "./intervalLoop";
-import type { MetricsRepo } from "./metrics";
 import type { ObservationRepo } from "./observations";
 
 /**
- * Days of `event_log`, `metrics_rollup` (meta#42) and `flight_observation` (meta#392) kept. Fixed, not a knob:
+ * Days of `event_log` (meta#42) and `flight_observation` (meta#392) kept. Fixed, not a knob:
  * nothing should be able to shorten the audit trail at runtime. It must stay
- * behind the longest window any reader of `event_log` or `metrics_rollup` looks back over (the
+ * behind the longest window any reader of `event_log` looks back over (the
  * digest's 7 days today); `retention.test.ts` lists those windows and fails
  * if one outgrows it.
  */
@@ -25,7 +24,6 @@ export const DEFAULT_PRUNE_BATCH = 5000;
 
 export interface RetentionSchedulerDeps {
   events: EventLog;
-  metrics: MetricsRepo;
   observations: ObservationRepo;
   clock: Clock;
   intervalMs: number;
@@ -36,7 +34,7 @@ export interface RetentionSchedulerDeps {
 }
 
 /**
- * Retention (meta#42): `event_log` and `metrics_rollup` used to grow forever.
+ * Retention (meta#42): `event_log` used to grow forever.
  * Each tick deletes one bounded batch of rows older than `RETENTION_DAYS` from
  * each table. Housekeeping, not a game action: it runs whatever the
  * autopilot's status or mode (shadow included) and touches neither the game
@@ -82,10 +80,9 @@ export class RetentionScheduler {
 
   private async tick(): Promise<void> {
     const cutoff = new Date(this.deps.clock.now().getTime() - RETENTION_MS);
-    const { events, metrics, observations } = this.deps;
+    const { events, observations } = this.deps;
     const prunes: [string, () => Promise<number>][] = [
       ["event_log", () => events.pruneBefore(cutoff, this.batchSize)],
-      ["metrics_rollup", () => metrics.pruneBefore(cutoff, this.batchSize)],
       ["flight_observation", () => observations.pruneFlightsBefore(cutoff, this.batchSize)],
     ];
     for (const [table, prune] of prunes) {

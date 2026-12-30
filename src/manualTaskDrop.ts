@@ -55,7 +55,7 @@ export async function dropGoneShipTask(client: PoolClient, clock: Clock, shipSym
 async function endTask(client: PoolClient, clock: Clock, task: ShipTask, event: string, extra: Record<string, unknown> = {}): Promise<void> {
   await new ShipTaskRepo(client, clock).save(idleTask(task));
   // Not mining_/contract_/scout_: those prefixes are task progress to the
-  // metrics and anomaly checks (TASK_EVENT_PREDICATE, fleetEvents.ts).
+  // anomaly checks (TASK_EVENT_PREDICATE, fleetEvents.ts).
   await new EventLog(client, clock).append(event, {
     shipSymbol: task.shipSymbol,
     taskKind: task.taskKind,

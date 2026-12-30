@@ -7,8 +7,8 @@ import type { Clock } from "../clock";
  * missing `advance` — which is what a real seam with only one adapter looks
  * like from the inside: everybody rebuilds the second one locally.
  *
- * Time only moves when a test says so. That is the whole point: the checks and
- * rollups reason about windows, and a clock that advanced on its own would make
+ * Time only moves when a test says so. That is the whole point: the checks
+ * reason about windows, and a clock that advanced on its own would make
  * "did this fire?" depend on how long the assertions took.
  */
 export class FakeClock implements Clock {

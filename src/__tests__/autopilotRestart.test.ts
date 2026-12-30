@@ -270,7 +270,7 @@ describe("autopilot state across a restart (Q29)", () => {
       try {
         await post(await boot(), "arm", { mode: "live" });
         const url = `http://127.0.0.1:${String((hook.address() as AddressInfo).port)}/hook`;
-        const second = createTestApp(pool, clock, undefined, undefined, { webhookUrl: url, intervalMs: 3_600_000 });
+        const second = createTestApp(pool, clock, undefined, { webhookUrl: url, intervalMs: 3_600_000 });
         apps.push(second);
         await autopilotRestored(second);
         await forceAnomalyTick(second);

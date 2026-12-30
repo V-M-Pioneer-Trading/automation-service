@@ -36,8 +36,6 @@ import { createGameClients } from "./gameClients";
 import { LegacyErrorTextScrubber } from "./legacyScrub";
 import { KnobRepo } from "./knobs";
 import { MarketIntelRepo } from "./marketIntelRepo";
-import { MetricsRepo } from "./metrics";
-import { MetricsScheduler } from "./metricsScheduler";
 import { RetentionScheduler } from "./retentionScheduler";
 import { UniverseResetWatcher } from "./universeReset";
 import { ObservationRepo } from "./observations";
@@ -83,7 +81,7 @@ const handlesOf = (app: object): AppLifecycleHandles => {
 export const autopilotRestored = (app: object): Promise<void> => handlesOf(app).autopilotRestored;
 /** Refuses further arm/pause/abort and waits until every accepted one is persisted. */
 export const closeLifecycle = (app: object): Promise<void> => handlesOf(app).closeLifecycle();
-/** Stops the fleet, anomaly and metrics loops, each awaiting its in-flight tick. Not an abort: nothing is persisted. */
+/** Stops the fleet and anomaly loops, each awaiting its in-flight tick. Not an abort: nothing is persisted. */
 export const stopSchedulers = (app: object): Promise<void> => handlesOf(app).stopSchedulers();
 /** Starts the background scrub of pre-#45 error text (legacyScrub.ts). Returns at once; the scrub logs its own start and end. */
 export const startLegacyScrub = (app: object): void => {
@@ -123,10 +121,6 @@ export interface MiningConfig {
   replanIntervalMs: number;
 }
 
-export interface MetricsConfig {
-  rollupIntervalMs: number;
-}
-
 export interface RetentionConfig {
   intervalMs: number;
 }
@@ -143,8 +137,6 @@ export interface AppOptions {
   clock?: Clock;
   /** Optional so lifecycle-only deployments and tests get arm/pause/abort with no ship-driving scheduler at all. */
   mining?: MiningConfig;
-  /** Optional so tests that don't care about rollups don't get a background timer to account for. */
-  metrics?: MetricsConfig;
   /** Optional for the same reason; tests drive `RetentionScheduler` directly (retention.test.ts). */
   retention?: RetentionConfig;
   /** Optional: needs a webhook URL, so a deployment without one doesn't run checks that can't deliver anywhere. */
@@ -176,7 +168,6 @@ export function createApp(options: AppOptions) {
     auth,
     clock = systemClock,
     mining,
-    metrics,
     retention,
     anomaly,
     copyReconcile = false,
@@ -223,7 +214,6 @@ export function createApp(options: AppOptions) {
   const events = new EventLog(pool, clock);
   const tasks = new ShipTaskRepo(pool, clock);
   const knobs = new KnobRepo(pool);
-  const metricsRepo = new MetricsRepo(pool, clock);
   const anomalyRepo = new AnomalyRepo(pool, clock);
   const contracts = new ContractRepo(pool, clock);
   const observations = new ObservationRepo(pool, clock);
@@ -257,18 +247,15 @@ export function createApp(options: AppOptions) {
         })
       : null;
 
-  // Metrics and anomaly detection run independent of autopilot arm/pause/abort:
+  // Anomaly detection runs independent of autopilot arm/pause/abort:
   // an idle or erroring fleet is exactly what an operator needs to hear about
   // whether or not autopilot happens to be armed right now.
-  const metricsScheduler = metrics !== undefined ? new MetricsScheduler(metricsRepo, clock, metrics.rollupIntervalMs, pool) : null;
-  metricsScheduler?.start();
-
   // Retention (meta#42) is housekeeping on the same footing: independent of
   // arm/pause/abort and of shadow, and on its own loop so a failed prune never
   // reaches a fleet or anomaly tick.
   const retentionScheduler =
     retention !== undefined
-      ? new RetentionScheduler({ events, metrics: metricsRepo, observations, clock, intervalMs: retention.intervalMs })
+      ? new RetentionScheduler({ events, observations, clock, intervalMs: retention.intervalMs })
       : null;
   retentionScheduler?.start();
 
@@ -321,9 +308,9 @@ export function createApp(options: AppOptions) {
   // Every route is a tsoa controller (src/controllers). Each gets the
   // declaration its routePolicy entry names, and one with no entry refuses
   // startup. Mounted after the cors and body passthroughs, before notFound().
-  // The ship and replan routes exist only with a fleet scheduler, metrics
-  // context only with metrics, the digest only with anomaly detection; without
-  // its collaborator the request falls through to notFound().
+  // The ship and replan routes exist only with a fleet scheduler, the digest
+  // only with anomaly detection; without its collaborator the request falls
+  // through to notFound().
   const decisionDeps = gameClients !== null && mining !== undefined ? { pool, clock, clients: gameClients, knobs, state, tasks } : null;
   app.locals[AUTOPILOT_LOCAL] = {
     state,
@@ -367,7 +354,7 @@ export function createApp(options: AppOptions) {
     scheduler,
     evaluate: evaluationDeps === null ? null : (symbols: string[]) => evaluateShips(evaluationDeps, symbols),
   };
-  app.locals[OBSERVABILITY_LOCAL] = { metrics: metricsRepo, anomalies: anomalyRepo, events, clock };
+  app.locals[OBSERVABILITY_LOCAL] = { anomalies: anomalyRepo, events, clock };
   const omitted = new Set<string>();
   if (scheduler === null) {
     omitted.add("GET /api/automation/v1/autopilot/ships");
@@ -383,7 +370,6 @@ export function createApp(options: AppOptions) {
     omitted.add("POST /api/automation/v1/planner/replan");
     omitted.add("GET /api/automation/v1/planner/evaluation");
   }
-  if (metricsScheduler === null) omitted.add("GET /api/automation/v1/metrics/context");
   if (anomalyScheduler === null) omitted.add("GET /api/automation/v1/anomalies/digest");
   RegisterRoutes(declaring(app as unknown as Registrar, auth, routePolicy, omitted) as never);
 
@@ -445,7 +431,7 @@ export function createApp(options: AppOptions) {
   };
   app.use(onError);
 
-  // Metrics and anomaly detection run independent of autopilot arm/abort by
+  // Anomaly detection runs independent of autopilot arm/abort by
   // design, so /autopilot/abort can't stop them — tests that spin up many
   // short-lived apps in one process need an explicit way to stop these
   // background timers, or a leaked scheduler from an earlier test keeps
@@ -453,7 +439,7 @@ export function createApp(options: AppOptions) {
   // Deliberately does NOT stop the fleet scheduler — that IS tied to
   // arm/abort, so a test that configures mining should POST /autopilot/abort.
   app.locals.stopBackgroundSchedulers = async () => {
-    await Promise.all([metricsScheduler?.stop(), anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop(), universeResetWatcher?.stop()]);
+    await Promise.all([anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop(), universeResetWatcher?.stop()]);
   };
 
   // Test-only escape hatches from the real intervals — a test forces exactly
@@ -480,11 +466,6 @@ export function createApp(options: AppOptions) {
       await copyReconciler.forceTick();
     };
   }
-  if (metricsScheduler !== null) {
-    app.locals.forceMetricsTick = async () => {
-      await metricsScheduler.forceTick();
-    };
-  }
 
   const legacyScrub = new LegacyErrorTextScrubber(pool);
   appHandles.set(app, {
@@ -496,7 +477,7 @@ export function createApp(options: AppOptions) {
     // The scrub's stop() returns at once rather than waiting out a batch, so
     // it never spends the shutdown deadline.
     stopSchedulers: async () => {
-      await Promise.all([scheduler?.stop(), metricsScheduler?.stop(), anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop(), universeResetWatcher?.stop(), legacyScrub.stop()]);
+      await Promise.all([scheduler?.stop(), anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop(), universeResetWatcher?.stop(), legacyScrub.stop()]);
     },
   });
 
@@ -515,9 +496,8 @@ export const productionAppOptions = (
   pool: deps.pool,
   auth: createExpressAuth(config.introspection),
   mining: config,
-  metrics: { rollupIntervalMs: config.metricsRollupIntervalMs },
   retention: { intervalMs: config.retentionIntervalMs },
-  // Always on, like the metrics rollups above it. Detection used to be
+  // Always on, like retention above it. Detection used to be
   // gated on ANOMALY_WEBHOOK_URL being set, which meant a deployment
   // with no webhook consumer ran no checks and served no digest — the
   // state production was actually in. The URL now only decides whether
