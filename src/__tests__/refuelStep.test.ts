@@ -164,11 +164,11 @@ describe("the refuel step (meta#394)", () => {
       // 15 aboard for the 20 to the delivery point: what is left on the second visit.
       halfTank();
       rig.game.ship.fuel.current = 15;
-      await rig.pool.query("UPDATE knob SET value = 2 WHERE name = 'mine.failureRetryLimit'");
+      // meta#490: stored data says it cannot fly there, so the contract goes back at once, with no retries.
       await start(contractTask);
       await rig.tick(2);
       expect(rig.game.count("purchase")).toBe(0);
-      expect(await rig.events("mining_task_failed")).toHaveLength(1);
+      expect(await rig.events("delivery_out_of_range")).toHaveLength(1);
       expect((await new ContractRepo(rig.pool, rig.clock).get("C-1"))?.status).toBe("accepted");
     });
 

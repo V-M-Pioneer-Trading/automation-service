@@ -3,7 +3,7 @@ import type { HandWork } from "./contractHandWork";
 import type { GameClients, MarketData, NavRoute, ShipSnapshot } from "./gameClients";
 import { UpstreamCallError } from "./gameClients";
 import { sellsFuel, storedRefuelPoints } from "./refuelPoints";
-import { planTrip, planTripOut, toRouteWaypoints, type TripPlan } from "./routeCost";
+import { planTrip, planTripOut, straightTrip, toRouteWaypoints, type TripPlan } from "./routeCost";
 import type { ShipTask, TaskPhase } from "./shipTaskRepo";
 
 /**
@@ -66,6 +66,11 @@ export interface TickResult {
    * of saving the task.
    */
   handWork?: HandWork;
+  /**
+   * Set only by the contract FSM (meta#490): the ship cannot fly to the delivery point, so nothing was bought. The
+   * scheduler hands the contract back instead of saving the task.
+   */
+  giveBack?: boolean;
   /**
    * The ship cannot go on and nothing was done (meta#393). The scheduler does not save the task, so `ship_idle` still
    * sees it standing, and logs the event once per spell.
@@ -207,6 +212,12 @@ function flightRecord(
 export const fliesStops = ({ fuel, nav }: ShipSnapshot): boolean => fuel.capacity !== 0 && (nav.flightMode ?? "CRUISE") === "CRUISE";
 
 /**
+ * The trip function for how this ship flies (meta#490), which the planner and the check before a purchase both judge by:
+ * over refuel stops in CRUISE, else one straight flight a leg at that mode's fuel.
+ */
+export const tripOf = (ship: ShipSnapshot): typeof planTrip => (fliesStops(ship) ? planTrip : straightTrip(ship.nav.flightMode));
+
+/**
  * The trip from where the ship is through `targets`, with the refuel stops it takes (meta#457), and no exit asked for:
  * the check before a purchase. Stored reads only: the system's waypoints, and the marketplaces' rows when the fuel
  * aboard alone does not do. No route throws, before any game call; where a row could not be read it throws that read's
@@ -215,7 +226,7 @@ export const fliesStops = ({ fuel, nav }: ShipSnapshot): boolean => fuel.capacit
 export async function plannedTrip({ ship, clients }: TaskContext, targets: string[]): Promise<TripPlan> {
   const waypoints = await clients.getSystemWaypoints(ship.nav.systemSymbol);
   const plan = (refuelPoints: ReadonlySet<string>): TripPlan | null =>
-    planTrip(toRouteWaypoints(waypoints, refuelPoints), ship.nav.waypointSymbol, targets, ship.fuel.current, ship.fuel.capacity);
+    tripOf(ship)(toRouteWaypoints(waypoints, refuelPoints), ship.nav.waypointSymbol, targets, ship.fuel.current, ship.fuel.capacity);
   const direct = plan(new Set());
   if (direct !== null) return direct;
   const unread: UpstreamCallError[] = [];
@@ -227,8 +238,11 @@ export async function plannedTrip({ ship, clients }: TaskContext, targets: strin
   throw unread.at(0) ?? noRoute(ship, targets);
 }
 
-const noRoute = (ship: ShipSnapshot, targets: string[]): Error =>
-  new Error(`no route to ${targets.join(" then ")} with ${String(ship.fuel.current)} fuel aboard`);
+/** No route with what the ship can fly: stored data was read and says so. */
+export class NoRouteError extends Error {}
+
+const noRoute = (ship: ShipSnapshot, targets: string[]): NoRouteError =>
+  new NoRouteError(`no route to ${targets.join(" then ")} with ${String(ship.fuel.current)} fuel aboard`);
 
 /** A target that is reachable only without a way out, or not at all (meta#456). No game call was made. */
 export class NoWayOutError extends Error {}

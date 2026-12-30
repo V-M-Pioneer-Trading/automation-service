@@ -8,6 +8,13 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## A contract ship buys only what it can fly to (meta#490)
+
+- Before a purchase the delivery point must be in range in the ship's own flight mode, with a full tank too. If it is not, nothing is bought and the contract goes back at once (`delivery_out_of_range`; a confirmed cycle ends `out-of-range`). Goods already aboard are kept with the contract.
+- The planner offers a contract by the same rule, in every flight mode: CRUISE over refuel stops, every other mode one flight a leg (BURN twice the distance in fuel, DRIFT 1, STEALTH the distance). BURN mining and scouting reach is judged so too.
+- Discovery judges the route as in CRUISE, so no flight mode declines a contract.
+- BURN fuel is still priced at the CRUISE rate.
+
 ## A contract that is gone is not assigned (meta#473)
 
 - The planner no longer assigns an accepted contract that the stored copy does not list, shows fulfilled or shows past its deadline. If the copy cannot be read, no contract is assigned in that tick; mining and scouting go on.

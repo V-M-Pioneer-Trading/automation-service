@@ -122,3 +122,8 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-30 README.md:924: was "(the planner itself does not yet drop a dead contract, meta#473)" → removed, see src/planner.ts `stillDeliverable`; why: meta#473
 - 2026-12-30 CHANGELOG.md:11: was (no entry) → now the entry "A contract that is gone is not assigned (meta#473)"; why: CLAUDE.md Conventions ask for an entry
 - 2026-12-30 CLAUDE.md:41: was "`goneContract`, shared with the scheduler" in the contractDiscovery row → now a goneContract.ts row, see src/goneContract.ts; why: meta#473
+- 2026-12-30 README.md:71: was (no BURN clause) → now BURN legs are one flight at twice the distance, see src/routeCost.ts `burnRoute`; why: meta#490
+- 2026-12-30 README.md:1148: was "in another flight mode it flies straight." → now plus the BURN judgement and the purchase check, see src/contractTask.ts `dispatchPurchase`; why: meta#490
+- 2026-12-30 README.md:688: was (no `out-of-range`) → now listed, see src/confirmedCycles.ts `CycleOutcome`; why: meta#490
+- 2026-12-30 CLAUDE.md:1017: was "the guard before a purchase then takes a direct flight only." → now BURN rate, full tank and give-back, see src/scheduler.ts `giveContractBack`; why: meta#490
+- 2026-12-30 CHANGELOG.md:11: was (no entry) → now the entry "A contract ship buys only what it can fly to (meta#490)"; why: CLAUDE.md Conventions ask for an entry

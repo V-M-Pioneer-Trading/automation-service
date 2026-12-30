@@ -11,11 +11,11 @@ import type {
 import {
   backToTravel,
   dockIfNeeded,
+  NoRouteError,
   plannedTrip,
   refuelIfNeeded,
   requireTarget,
   resolveWaitIfElapsed,
-  tankIsFull,
   travelTo,
   withPhase,
 } from "./taskFsm";
@@ -140,9 +140,24 @@ async function dispatchPurchase(ctx: TaskContext & PurchaseGuard, contract: Cont
       detail: { shipSymbol: task.shipSymbol, reason: owed <= 0 ? "cargo already holds what's owed" : "cargo full" },
     };
   }
-  // Not full, so nothing was sold here: buy only what this ship can still fly to the delivery point (meta#394), or
-  // the goods are stuck aboard. The throw counts against the target, which releases the contract.
-  if (!tankIsFull(ship)) await plannedTrip(ctx, [contract.destinationWaypoint]);
+  // Buy only what this ship can fly to the delivery point in its own flight mode (meta#394), with a full tank too
+  // (meta#490), or the goods are stuck aboard. A failed read throws as it is and asks again.
+  try {
+    await plannedTrip(ctx, [contract.destinationWaypoint]);
+  } catch (err) {
+    if (!(err instanceof NoRouteError)) throw err;
+    const detail = { shipSymbol: task.shipSymbol, contractId: contract.contractId, destination: contract.destinationWaypoint };
+    // Goods already aboard are neither added to nor given up: the contract stays, and the delivery leg is flown as far
+    // as the game allows it (the operator can change the flight mode or take the ship).
+    if (heldUnits(ctx, tradeSymbol) > 0) {
+      return {
+        task: { ...withPhase(task, "CONTRACT_TRAVEL_TO_DESTINATION"), tradeSymbol },
+        event: "contract_purchase_skipped",
+        detail: { ...detail, reason: "delivery out of range; keeping the goods aboard" },
+      };
+    }
+    return { task, event: "delivery_out_of_range", detail, giveBack: true };
+  }
   // The operator may have settled the contract by hand while the ship travelled (meta#353): one read of the stored
   // copy (no game call) before the only call that spends credits. An unreadable copy or a contract missing from it
   // says nothing, so the ship buys as before; only the read is guarded, so a bug in the rule stays loud.

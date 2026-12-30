@@ -721,6 +721,12 @@ export class FleetScheduler {
       return;
     }
 
+    if (result.giveBack === true) {
+      this.dwell.drop(shipSymbol);
+      await this.giveContractBack(task, result);
+      return;
+    }
+
     // Nothing was done and nothing is saved: the row stays as old as it is, and no failure count is reset (meta#393).
     if (result.stalled === true) {
       if (!this.stalls.has(shipSymbol)) await events.append(result.event, result.detail);
@@ -762,6 +768,23 @@ export class FleetScheduler {
       await repo.save(idleTask(task));
       await endConfirmedCycle(client, clock, task.shipSymbol, "completed");
     });
+  }
+
+  /**
+   * The ship cannot fly to its contract's delivery point (meta#490): nothing was bought, so the contract goes back and
+   * the ship is free at once, with no retry to spend on an answer that stored data already gave. The planner holds it
+   * from this ship for a while, as after an abandon (meta#457), and a confirmed cycle ends as `out-of-range`.
+   */
+  private async giveContractBack(task: ShipTask, result: TickResult): Promise<void> {
+    const { pool, clock, events, planner } = this.deps;
+    const { shipSymbol, contractId } = task;
+    await withTransaction(pool, async (client) => {
+      if (contractId !== null) await new ContractRepo(client, clock).release(contractId, task.unitsDelivered);
+      await new ShipTaskRepo(client, clock).save(idleTask(task));
+      await endConfirmedCycle(client, clock, shipSymbol, "out-of-range");
+    });
+    if (contractId !== null) planner.holdRefused(shipSymbol, contractId, clock.now());
+    await events.append(result.event, result.detail);
   }
 
   /**
