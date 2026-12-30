@@ -72,6 +72,21 @@ export interface EvaluationOption {
   differencePercent: number;
 }
 
+/** An option of a kind switched off by a weight of 0 (meta#484): an operator may still confirm it. */
+export interface EvaluationOffOption {
+  kind: TaskKind;
+  /** The field or the contract id. */
+  target: string;
+  /** Scored as at weight 1. */
+  creditsPerHour: number;
+}
+
+/** What the planner would assign to the ship now (meta#484), in the words of an option. */
+export interface EvaluationProposal {
+  kind: TaskKind;
+  target: string;
+}
+
 /** What the ship is doing now, scored the way the planner scores that target from where the ship is. */
 export interface EvaluationCurrent {
   kind: TaskKind;
@@ -100,6 +115,44 @@ const beatsContract = (a: ScoredContract, b: ScoredContract): boolean => {
   }
   return a.score > b.score;
 };
+
+/** Every kind's best target for one ship, before a pin or a capability masks any. */
+interface ScoredKinds {
+  mining: MiningScoring;
+  contract: ScoredContract | null;
+  scout: { waypoint: string; score: number; elapsedHours: number } | null;
+}
+
+/**
+ * A pin (meta#192) masks the other kinds before anything is compared, so the tie rules are the ones every unpinned
+ * decision uses. Pinned with nothing viable of that kind is nothing, never another kind. A kind the stored ship cannot
+ * do (meta#198, `cannotDo`) is masked the same way, pinned or not: a probe pinned to mining gets "none".
+ */
+const mayDo = (ship: ShipSnapshot, pin: TaskKind | null, kind: TaskKind): boolean => (pin === null || pin === kind) && cannotDo(ship, kind) === null;
+
+/** The choice between the kinds, one rule for `assignTarget` and an evaluation's proposal (meta#484). Null: nothing. */
+function chooseTarget(scored: ScoredKinds, ship: ShipSnapshot, pin: TaskKind | null) {
+  const field = mayDo(ship, pin, "mining") ? scored.mining.chosen : null;
+  const contract = mayDo(ship, pin, "contract") ? scored.contract : null;
+  const scout = mayDo(ship, pin, "scout") ? scored.scout : null;
+
+  const scores = {
+    mine: field?.score ?? -Infinity,
+    contract: contract?.score ?? -Infinity,
+    scout: scout?.score ?? -Infinity,
+  };
+  // A contract an operator accepted by hand (meta#193) wins over mining and scouting whatever its score; the pin
+  // above and the reserve floor in `scoreContracts` already had their say.
+  if (contract !== null && (contract.operatorAccepted || (scores.contract > scores.mine && scores.contract > scores.scout))) {
+    return { kind: "contract" as const, target: contract.record.contractId, contract };
+  }
+  // Ties go to scouting over contracts: it spends no credits up front, so an
+  // equally-scoring scout is the strictly safer bet.
+  if (scout !== null && scores.scout > scores.mine && scores.scout >= scores.contract) {
+    return { kind: "scout" as const, target: scout.waypoint, scout };
+  }
+  return field === null ? null : { kind: "mine" as const, target: field.waypoint };
+}
 
 const round = (value: number, decimals: number): number => Math.round(value * 10 ** decimals) / 10 ** decimals;
 
@@ -343,21 +396,7 @@ export class Planner {
 
     const scored = this.scoreKinds(ship, now, context, acceptedContracts, marketIntel, claimedMarkets(tasks, ship.symbol, fleet));
     const { mining } = scored;
-    // A pin (meta#192) masks the other kinds before anything is compared, so
-    // the tie rules below are the ones every unpinned decision uses. Pinned
-    // with nothing viable of that kind is "none", never another kind. A kind
-    // the stored ship cannot do (meta#198, `cannotDo`) is masked the same way,
-    // pinned or not: a probe pinned to mining gets "none".
-    const allowed = (kind: TaskKind): boolean => (pin === null || pin === kind) && cannotDo(ship, kind) === null;
-    const chosenField = allowed("mining") ? mining.chosen : null;
-    const bestContract = allowed("contract") ? scored.contract : null;
-    const bestScout = allowed("scout") ? scored.scout : null;
-
-    const scores = {
-      mine: chosenField?.score ?? -Infinity,
-      contract: bestContract?.score ?? -Infinity,
-      scout: bestScout?.score ?? -Infinity,
-    };
+    const choice = chooseTarget(scored, ship, pin);
     // What each kind scored on its own, masked or not: the record says what the pin gave up.
     const comparison = {
       miningScore: mining.chosen?.score ?? null,
@@ -366,9 +405,8 @@ export class Planner {
       pinnedKind: pin,
     };
 
-    // A contract an operator accepted by hand (meta#193) wins over mining and scouting whatever its score; the pin
-    // above and the reserve floor in `scoreContracts` already had their say.
-    if (bestContract !== null && (bestContract.operatorAccepted || (scores.contract > scores.mine && scores.contract > scores.scout))) {
+    if (choice?.kind === "contract") {
+      const bestContract = choice.contract;
       return {
         kind: "contract",
         contract: bestContract.record,
@@ -382,9 +420,8 @@ export class Planner {
         }),
       };
     }
-    // Ties go to scouting over contracts: it spends no credits up front, so an
-    // equally-scoring scout is the strictly safer bet.
-    if (bestScout !== null && scores.scout > scores.mine && scores.scout >= scores.contract) {
+    if (choice?.kind === "scout") {
+      const bestScout = choice.scout;
       return {
         kind: "scout",
         scoutWaypoint: bestScout.waypoint,
@@ -395,17 +432,17 @@ export class Planner {
         }),
       };
     }
-    if (chosenField !== null) {
+    if (choice !== null) {
       return {
         kind: "mine",
-        asteroidWaypoint: chosenField.waypoint,
+        asteroidWaypoint: choice.target,
         detail: decisionDetail("mine", mining.detail, comparison),
       };
     }
     return {
       kind: "none",
       // Under a pin that masked mining, the best field is not what was chosen: the record must not claim one.
-      detail: decisionDetail("none", allowed("mining") ? mining.detail : { ...mining.detail, chosen: null }, {
+      detail: decisionDetail("none", mayDo(ship, pin, "mining") ? mining.detail : { ...mining.detail, chosen: null }, {
         ...comparison,
         contractsConsidered: acceptedContracts.length,
         marketsConsidered: context.marketplaces.length,
@@ -434,7 +471,7 @@ export class Planner {
     /** Markets other ships' scout tasks target (meta#458): no scout option, though the ship's own target keeps its score. */
     claimedMarkets: ReadonlySet<string>;
     now: Date;
-  }): { current: EvaluationCurrent | null; options: EvaluationOption[] } {
+  }): { current: EvaluationCurrent | null; options: EvaluationOption[]; offOptions: EvaluationOffOption[]; proposal: EvaluationProposal | null } {
     const { ship, task, taskContract, context, accepted, marketIntel, now } = params;
     const scored = this.scoreKinds(ship, now, context, accepted, marketIntel, params.claimedMarkets);
 
@@ -457,7 +494,13 @@ export class Planner {
       differencePercent: o.forced || best <= 0 ? 0 : round(((best - o.score) / best) * 100, 1),
     }));
 
-    if (task === null || isIdle(task)) return { current: null, options };
+    const offOptions = this.scoreSwitchedOff(ship, now, context, accepted);
+    if (task === null || isIdle(task)) {
+      // The planner assigns only to an idle ship, so only an idle ship has a proposal (meta#484).
+      const choice = chooseTarget(scored, ship, task?.pinnedKind ?? null);
+      const proposal = choice === null ? null : { kind: taskKindOf(choice.kind), target: choice.target };
+      return { current: null, options, offOptions, proposal };
+    }
     let score: number | null = null;
     let target: string;
     switch (task.taskKind) {
@@ -478,7 +521,24 @@ export class Planner {
     return {
       current: { kind: task.taskKind, target, creditsPerHour: score !== null && Number.isFinite(score) ? round(score, 2) : null },
       options,
+      offOptions,
+      proposal: null,
     };
+  }
+
+  /** The kinds a weight of 0 switches off, scored as at weight 1 (meta#484): every other rule applies unchanged. Best first. */
+  private scoreSwitchedOff(ship: ShipSnapshot, now: Date, context: DecisionContext, accepted: ContractRecord[]): EvaluationOffOption[] {
+    const atOne = (knob: "mine.taskWeight" | "contract.taskWeight"): DecisionContext => ({ ...context, knobs: { ...context.knobs, [knob]: 1 } });
+    const off: EvaluationOffOption[] = [];
+    if (context.knobs["mine.taskWeight"] === 0) {
+      const { chosen } = this.scoreMining(ship, now, atOne("mine.taskWeight"));
+      if (chosen !== null) off.push({ kind: "mining", target: chosen.waypoint, creditsPerHour: round(chosen.score, 2) });
+    }
+    if (context.knobs["contract.taskWeight"] === 0) {
+      const best = this.scoreContracts(accepted, ship, now, atOne("contract.taskWeight"));
+      if (best !== null) off.push({ kind: "contract", target: best.record.contractId, creditsPerHour: round(best.score, 2) });
+    }
+    return off.filter((o) => cannotDo(ship, o.kind) === null).sort((a, b) => b.creditsPerHour - a.creditsPerHour);
   }
 
   /** Every kind scored against the same context: the one step `assignTarget` decides from. */
@@ -489,7 +549,7 @@ export class Planner {
     accepted: ContractRecord[],
     marketIntel: MarketIntel[],
     claimed: ReadonlySet<string>
-  ): { mining: MiningScoring; contract: ScoredContract | null; scout: { waypoint: string; score: number; elapsedHours: number } | null } {
+  ): ScoredKinds {
     return {
       mining: this.scoreMining(ship, now, context),
       contract: this.scoreContracts(accepted, ship, now, context),
