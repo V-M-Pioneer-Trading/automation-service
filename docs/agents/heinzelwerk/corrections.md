@@ -146,3 +146,15 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-30 CLAUDE.md:464: was (no age limit on a turn) → now 60 s, see src/nextContract.ts `SEND_WITHIN_MS`; why: meta#511
 - 2026-12-30 CLAUDE.md:469: was "Not built: sending a ship" → now the detour, see src/nextContract.ts `detour`; why: meta#511
 - 2026-12-30 CHANGELOG.md:15: was (detour not part of this) → now Live sends a ship, see src/nextContract.ts `detour`; why: meta#511
+- 2026-12-30 CLAUDE.md:405: was "said the pg default pool is 10" → now "says 20", see src/db.ts:9
+- 2026-12-30 CLAUDE.md:83: was "had no workLabel.ts row" → now "has one", see src/workLabel.ts:38
+- 2026-12-30 CLAUDE.md:111: was "did not say which part of a contract request is a ship's action" → now "says the detour is", see src/scheduler.ts:501
+- 2026-12-30 CLAUDE.md:455: was "read list without the detour's reads" → now "lists them", see src/planner.ts:440
+- 2026-12-30 CLAUDE.md:480: was "named `Scheduler.sendOnDetour`" → now "names FleetScheduler", see src/scheduler.ts:501
+- 2026-12-30 CLAUDE.md:529: was "said an older image sends no labels" → now "tells the two older images apart", see src/workLabel.ts:38
+- 2026-12-30 CLAUDE.md:1189: was "new-task-kind list without labelOf" → now "names it", see src/workLabel.ts:38
+- 2026-12-30 README.md:260: was "said 0 disables scouting" → now "states the exception", see src/planner.ts:440
+- 2026-12-30 README.md:462: was "said a ship with a task is never used" → now "says never taken off it", see src/nextContract.ts:360
+- 2026-12-30 README.md:973: was "listed no-free-ship only, and waypoints as the only tokenless read" → now "lists all reasons and reads", see src/nextContract.ts:360
+- 2026-12-30 README.md:974: was "negotiate row without 400 and the store 502" → now "has both", see src/controllers/autopilot.controller.ts:397
+- 2026-12-30 README.md:1114: was "said an action without these headers counts as by hand" → now "names negotiate's cycle and the two headers", see src/workLabel.ts:38

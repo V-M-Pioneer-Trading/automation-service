@@ -151,7 +151,7 @@ export const KNOB_DEFINITIONS = [
     description:
       "What refreshing one market's prices is worth. Unlike mining revenue this can't be measured — it's " +
       "the cost of decisions made on stale prices, which we never see. Also doubles as scouting's on/off " +
-      "switch and its task weight: 0 disables scouting.",
+      "switch and its task weight: 0 disables scouting, except the flight to a faction waypoint for a contract.",
   },
   {
     name: "scout.stalenessThresholdHours",

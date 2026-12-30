@@ -30,7 +30,7 @@ Verified against bf87ce2 2026-10-29.
 - Auth decision: `CLAUDE.md` "## Inbound auth (decision 21)" (CLAUDE.md:589)
 
 ## Unauthenticated routes
-- `GET /health`, `GET /api/automation/health`. `src/controllers/health.controller.ts:19,26`
+- `GET /health`, `GET /api/automation/health`. `src/controllers/health.controller.ts:19,26`; `GET /api/automation/heartbeat` (meta#48; not forwarded by CloudFront). `src/controllers/health.controller.ts:43`
 - Under `/api/automation/v1`: `GET /planner/evaluation` and `GET /autopilot/contracts` (store reads only, no game call; public since meta#199), `GET /autopilot/status` :61, `/autopilot/events` :99, `/autopilot/ships` :106 (all tasks, `{tasks}` ordered by ship symbol), `/autopilot/ships/:shipSymbol` :113, `/autopilot/ships/:shipSymbol/hand-control` :152 (meta#191; all `src/controllers/autopilot.controller.ts`; the ships reads, the hand-control read and take/back only with a scheduler, omitted at `src/server.ts:294-298`); `/planner/knobs` :56, `/planner/model` :108 (both `src/controllers/planner.controller.ts`); `/metrics/context` :103 (only with metrics), `/anomalies/digest` :119 (only with anomaly detection) (both `src/controllers/observability.controller.ts`, omitted at `src/server.ts:280-281`)
 - Prod boot wires mining, metrics, anomaly: all live. `src/server.ts:425-443`
 - Unknown paths: JSON 404 via `notFound()`. `src/server.ts:288-292`

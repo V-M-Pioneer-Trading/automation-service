@@ -92,6 +92,14 @@ export const startLegacyScrub = (app: object): void => {
 };
 
 /** The entrypoint's shutdown, step by step (see `ShutdownSteps` for why this order). Exported so a test runs the same wiring. */
+/** Listens as the process does. */
+export const serve = (app: express.Express, port: number, onListening?: () => void): Server => {
+  const server = app.listen(port, onListening);
+  // Every header of a request is read, whatever their number (the size cap stays): one of them decides where a read waits.
+  server.maxHeadersCount = 0;
+  return server;
+};
+
 export const shutdownStepsFor = (app: object, server: Server, pool: Pool): ShutdownSteps => ({
   closeLifecycle: () => closeLifecycle(app),
   stopSchedulers: () => stopSchedulers(app),
@@ -562,15 +570,13 @@ if (require.main === module) {
         // state; a restore that fails exits 1 below and the orchestrator
         // retries, rather than serving a disarmed autopilot that should not be.
         await autopilotRestored(app);
-        const server = app.listen(config.port, () => {
+        const server = serve(app, config.port, () => {
           console.log(`automation-service listening on http://localhost:${String(config.port)}`);
           // After listening, never before: on production this walks ~460k
           // rows, which must not stand between docker run and a healthy
           // /health (#45). It never throws; failures are logged and retried.
           startLegacyScrub(app);
         });
-        // Every header of a request is read, whatever their number (the size cap stays): one of them decides where a read waits.
-        server.maxHeadersCount = 0;
         installShutdownHandlers(
           process,
           () => shutdownGracefully(shutdownStepsFor(app, server, pool), SHUTDOWN_TIMEOUT_MS),
