@@ -28,7 +28,7 @@ import { systemClock } from "./clock";
 import type { ServiceConfig } from "./config";
 import { configFromEnv, fetchStartupToken, resolveM2MTokenSource } from "./config";
 import { ContractRepo } from "./contractRepo";
-import { AUTOPILOT_LOCAL, type AutopilotDeps, EVENTS_LOCAL, HttpError, OBSERVABILITY_LOCAL, PLANNER_LOCAL } from "./controllers/support";
+import { AUTOPILOT_LOCAL, type AutopilotDeps, EVENTS_LOCAL, HttpError, OBSERVABILITY_LOCAL, PLANNER_LOCAL, READ_QUEUES_LOCAL } from "./controllers/support";
 import { createPool, migrate } from "./db";
 import { EventLog } from "./eventLog";
 import { acceptByHand, listContractDecisions } from "./contractDecisions";
@@ -42,6 +42,7 @@ import { UniverseResetWatcher } from "./universeReset";
 import { ObservationRepo } from "./observations";
 import { Planner } from "./planner";
 import { RegisterRoutes } from "./generated/routes";
+import { BUSY_RETRY_AFTER_SECONDS, CallerGone, ReadQueueFull, readQueues } from "./readQueue";
 import { FleetScheduler } from "./scheduler";
 import type { ShipTask } from "./shipTaskRepo";
 import { ShipTaskRepo } from "./shipTaskRepo";
@@ -331,6 +332,7 @@ export function createApp(options: AppOptions) {
         : null,
   };
   app.locals[EVENTS_LOCAL] = { events };
+  app.locals[READ_QUEUES_LOCAL] = readQueues();
   const evaluationDeps =
     gameClients !== null && planner !== null
       ? {
@@ -407,6 +409,12 @@ export function createApp(options: AppOptions) {
     "entity.too.large": [413, "request body too large"],
   };
   const onError: express.ErrorRequestHandler = (err: Error & { type?: unknown }, _req, res, _next) => {
+    // A public read's queue (meta#533): full, or the caller left before their turn.
+    if (err instanceof CallerGone) return;
+    if (err instanceof ReadQueueFull) {
+      res.set("Retry-After", String(BUSY_RETRY_AFTER_SECONDS)).status(503).json({ error: { message: err.message } });
+      return;
+    }
     const bodyError = typeof err.type === "string" ? BODY_ERRORS[err.type] : undefined;
     if (bodyError !== undefined) {
       res.status(bodyError[0]).json({ error: { message: bodyError[1] } });
@@ -552,6 +560,8 @@ if (require.main === module) {
           // /health (#45). It never throws; failures are logged and retried.
           startLegacyScrub(app);
         });
+        // Every header of a request is read, whatever their number (the size cap stays): one of them decides where a read waits.
+        server.maxHeadersCount = 0;
         installShutdownHandlers(
           process,
           () => shutdownGracefully(shutdownStepsFor(app, server, pool), SHUTDOWN_TIMEOUT_MS),

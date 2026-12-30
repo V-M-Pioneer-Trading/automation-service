@@ -7,7 +7,7 @@ import { logFailure } from "../failureDetail";
 import { CopyNotFilledError, UpstreamCallError } from "../gameClients";
 import { isKnobClass, KnobClassForbiddenError, KnobNotFoundError, KnobOutOfRangeError, type Knob, type KnobClass } from "../knobs";
 import { priorsFromKnobs, type CalibratedModel } from "../observations";
-import { HttpError, plannerOf, type ErrorBody } from "./support";
+import { goneOf, HttpError, plannerOf, readQueuesOf, type ErrorBody } from "./support";
 
 export interface KnobsAnswer {
   knobs: Knob[];
@@ -66,13 +66,15 @@ export class PlannerController extends Controller {
   @Extension("x-auth", "public")
   @Get("knobs")
   @Response<ErrorBody>(400, 'class must be "model", "policy" or "alert"')
+  @Response<ErrorBody>(503, "too many reads are waiting: Retry-After says when to ask again")
   public async listKnobs(@Request() req: ExpressRequest, @Query("class") requested?: unknown): Promise<KnobsAnswer> {
     const { knobs } = plannerOf(req);
-    if (requested === undefined) return { knobs: await knobs.getAll() };
-    if (!isKnobClass(requested)) {
+    if (requested !== undefined && !isKnobClass(requested)) {
       throw new HttpError(400, 'class must be "model", "policy" or "alert"');
     }
-    return { knobs: await knobs.getByClass(requested) };
+    return await readQueuesOf(req).stored.run(goneOf(req), async () => ({
+      knobs: requested === undefined ? await knobs.getAll() : await knobs.getByClass(requested),
+    }));
   }
 
   /** Sets one knob to a finite number. The body is `{ "value": number }`. A machine caller may write `policy` knobs only. */
@@ -114,10 +116,13 @@ export class PlannerController extends Controller {
    * when a ship goes somewhere surprising.
    */
   @Extension("x-auth", "public")
+  @Response<ErrorBody>(503, "too many reads are waiting: Retry-After says when to ask again")
   @Get("model")
   public async plannerModel(@Request() req: ExpressRequest): Promise<ModelAnswer> {
     const { observations, knobs } = plannerOf(req);
-    return { model: await observations.calibrate(priorsFromKnobs(await knobs.getValues())) };
+    return await readQueuesOf(req).stored.run(goneOf(req), async () => ({
+      model: await observations.calibrate(priorsFromKnobs(await knobs.getValues())),
+    }));
   }
 
   /**
@@ -134,7 +139,7 @@ export class PlannerController extends Controller {
   @Get("evaluation")
   @Response<ErrorBody>(400, "ships must be a comma-separated list of 1 to 100 distinct ship symbols")
   @Response<ErrorBody>(502, "a store the evaluation reads did not answer")
-  @Response<ErrorBody>(503, "the stored copy does not exist yet")
+  @Response<ErrorBody>(503, "the stored copy does not exist yet, or too many reads are waiting: then Retry-After says when to ask again")
   public async plannerEvaluation(@Request() req: ExpressRequest, @Query("ships") ships?: unknown): Promise<EvaluationAnswer> {
     this.setHeader("Cache-Control", "no-store");
     const symbols = typeof ships === "string" ? [...new Set(ships.split(","))] : [];
@@ -146,7 +151,7 @@ export class PlannerController extends Controller {
     // The route is not registered without a scheduler (server.ts): reaching this is a wiring error.
     if (evaluate === null) throw new Error("evaluation served without a fleet scheduler");
     try {
-      return { evaluations: await evaluate(symbols) };
+      return { evaluations: await readQueuesOf(req).evaluation.run(goneOf(req), () => evaluate(symbols)) };
     } catch (err) {
       if (!(err instanceof UpstreamCallError)) throw err;
       logFailure("planner_evaluation_error", err);

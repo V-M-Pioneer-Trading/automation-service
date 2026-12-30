@@ -2,8 +2,14 @@ import { Pool } from "pg";
 import type { KnobClamp } from "./knobs";
 import { syncKnobDefinitions } from "./knobs";
 
+/**
+ * Every public read queue (readQueue.ts) runs one read at a time; the pool holds all of them at once and still has room for
+ * the scheduler, the dispatch lock, the hand-control verdict and the operator's writes (meta#533).
+ */
+export const MAX_POOL_CONNECTIONS = 20;
+
 export function createPool(databaseUrl: string): Pool {
-  return new Pool({ connectionString: databaseUrl });
+  return new Pool({ connectionString: databaseUrl, max: MAX_POOL_CONNECTIONS });
 }
 
 /** Idempotent so it can run on every boot; no separate migration runner yet. */

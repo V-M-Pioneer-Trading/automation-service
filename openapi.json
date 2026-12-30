@@ -1446,6 +1446,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "too many reads are waiting: Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "description": "The tunable knobs. `?class=policy` is how the AI supervisor asks for exactly\nthe knobs it is allowed to write. Serving the filter here rather than\ntrusting the caller to filter means the restriction holds even if a client\nforgets it.",
@@ -1476,6 +1486,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ModelAnswer"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "too many reads are waiting: Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -1525,7 +1545,7 @@
             }
           },
           "503": {
-            "description": "the stored copy does not exist yet",
+            "description": "the stored copy does not exist yet, or too many reads are waiting: then Retry-After says when to ask again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1596,6 +1616,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "too many reads are waiting: Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "description": "Recent events, as context for the AI supervisor. `eventLimit` (default 20, max 100); anything unusable is the default. `rollups` is always empty and `rollupLimit` is ignored (meta#476).",
@@ -1634,6 +1664,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AnomalyDigestAnswer"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "too many reads are waiting: Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -1872,6 +1912,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "too many reads are waiting: Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "description": "The newest events, newest first. `limit` defaults to 100 and is capped at 1000; anything unusable is the default.",
@@ -1905,6 +1955,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "too many reads are waiting: Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "description": "The task of every ship that has one, ordered by ship symbol: what the single read answers, for all ships at once. An empty list is a fleet with no tasks, not an error. Served only when the service has a fleet scheduler (mining configured).",
@@ -1932,6 +1992,16 @@
           },
           "404": {
             "description": "no task for this ship yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "too many reads are waiting: Retry-After says when to ask again",
             "content": {
               "application/json": {
                 "schema": {
@@ -2191,7 +2261,7 @@
             }
           },
           "503": {
-            "description": "the stored copy does not exist yet",
+            "description": "the stored copy does not exist yet, or too many reads are waiting: then Retry-After says when to ask again",
             "content": {
               "application/json": {
                 "schema": {
@@ -2312,9 +2382,19 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "too many reads are waiting: Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
-        "description": "May an operator act on this ship by hand right now? fleet-service and agent-service ask before every gated hand\naction, so the rule lives only here (`handControlVerdict`). Waits for the restore like `status`; never creates a\nrow (no row reads as not manual) and calls no upstream service.",
+        "description": "May an operator act on this ship by hand right now? fleet-service and agent-service ask before every gated hand\naction, so the rule lives only here (`handControlVerdict`). Waits for the restore like `status`; never creates a\nrow (no row reads as not manual) and calls no upstream service. A public read of it waits its turn; a service's does not.",
         "tags": [
           "autopilot"
         ],

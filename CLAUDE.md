@@ -70,6 +70,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `shipTaskRepo.ts`, `contractRepo.ts`, `marketIntelRepo.ts` | Row ↔ object repos. Repos taking `Pool \| PoolClient` can join a transaction | clock; gameClients (types); contractRepo also scoring (`committedContractSpend`, meta#198) |
 | `autopilotState.ts` | In-memory status/mode, read synchronously by every tick. Changed only through `AutopilotLifecycle` | nothing |
 | `autopilotLifecycle.ts` | `AutopilotLifecycle`: every arm/pause/abort and the boot restore, serialized and persisted; `AutopilotStateRepo` (owns `autopilot_state`); the pure restart rule `restoredAfterRestart` | autopilotState, eventLog, anomaly (repo), transaction |
+| `readQueue.ts` | `ReadQueue` and `readQueues()`: the limit of the public reads of our database (meta#533), one at a time, `MAX_WAITING_READS` waiting, else 503; `shared` for the list reads | nothing |
 | `handControl.ts` | `handControlVerdict`: the one copy of the hand-control rule (meta#191). `GET .../autopilot/ships/:s/hand-control` answers it; fleet-service and agent-service refuse an operator's hand action by that answer instead of restating the rule. Pure | autopilotState (types only) |
 | `confirmedCycles.ts` | Confirmed cycles (meta#484): the in-memory register of running ones, every write of the row's three columns, `cycle_confirmed`, `cycle_ended`, the evaluation's stamp. See "Confirmed cycles" | eventLog, clock |
 | `press.ts` | The press (meta#484): `createPress`, the route's only logic. Judges by `evaluateShips`, writes task and confirmation in one bounded transaction on the lifecycle queue, sends nothing | evaluation, confirmedCycles, autopilotLifecycle, repos, the `start*Task`s |
@@ -92,6 +93,14 @@ for callers who look there first.
 
 ## Invariants the scheduler depends on
 
+- **The public reads are limited** (meta#533). Each queue of `readQueue.ts` runs one read at a time and only so many wait:
+  `stored` (events, knobs, model, metrics context, digest), `ships`, `ship`, `contracts`, `evaluation`, `handControl`. The
+  list queues are shared: a caller joins the read that waits, never the one under way. The queue sits around the read in the
+  controller, not in middleware. The scheduler, the anomaly checks and the operator's writes call the domain functions
+  directly. A request the edge proxy passed on carries `X-Forwarded-For`; the services' own calls do not, so their
+  hand-control read takes no turn. **The edge must keep setting the header.** It decides about waiting, never about access.
+  A new public read of the database goes into a queue. The pool (`MAX_POOL_CONNECTIONS`, `db.ts`) holds all queues at once
+  and keeps room for the rest. In a read that also asks another service, ask it before Postgres, or in turn.
 - **One atomic action per tick per ship.** Assign a target, *or* dispatch one
   command, *or* resolve one elapsed wait. `FleetScheduler.tick` returns after
   whichever happens first, per ship. A replan that considered a ship counts

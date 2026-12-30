@@ -116,14 +116,13 @@ const offerIsOpen = (offer: Contract | undefined, now: number): offer is Contrac
 export async function listContractDecisions(deps: ContractDecisionDeps): Promise<ContractDecision[]> {
   const { pool, clock, clients, knobs, state, tasks } = deps;
   const repo = new ContractRepo(pool, clock);
-  const [rows, copy, agent, knobValues, ships, taskRows] = await Promise.all([
-    repo.listDecisions(),
+  // The copy first, then Postgres: a failed copy read leaves no query running behind the answer (meta#533).
+  const [copy, agent, ships] = await Promise.all([
     storeRead(() => clients.getContracts()),
     storeRead(() => clients.getAgent()),
-    knobs.getValues(),
     storeRead(() => clients.getShips()),
-    tasks.listAll(),
   ]);
+  const [rows, knobValues, taskRows] = await Promise.all([repo.listDecisions(), knobs.getValues(), tasks.listAll()]);
   // The fleet is the copy's ships (meta#198 W11), with their rows (a ship with no row yet is neither manual nor pinned).
   // `manual`: the fleet has ships and none is out of manual control. `pinned-away`: every ship out of it is pinned away
   // from contracts. A copy with no ships is neither (meta#198 T4): no rule speaks for a fleet that is not there. One
