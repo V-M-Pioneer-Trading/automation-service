@@ -76,6 +76,8 @@ export const routePolicy: Policy = {
   "GET /api/automation/v1/planner/evaluation": "ignore",
   "GET /api/automation/v1/metrics/context": "ignore",
   "GET /api/automation/v1/anomalies/digest": "ignore",
+  "POST /api/automation/v1/anomalies/acknowledge": SCOPE_FLEET_CONTROL,
+  "POST /api/automation/v1/anomalies/unacknowledge": SCOPE_FLEET_CONTROL,
 };
 
 /** `res.locals` key of a body error express.json() raised; `declaring` raises it after the guard, never before. */

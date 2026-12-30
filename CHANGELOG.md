@@ -8,6 +8,12 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## The operator acknowledges a problem (meta#513)
+
+- New `POST /anomalies/acknowledge` and `/anomalies/unacknowledge` (`fleet:control`), body `{ dedupeKey }`. Digest anomalies carry `acknowledgement`.
+- It holds while firings are at most 60 minutes apart. Detection, dedupe and webhook delivery are unchanged.
+- New table `anomaly_acknowledgement`, pruned by retention. New events `anomaly_acknowledged` and `anomaly_acknowledgement_withdrawn`.
+
 ## The label names the route, and finished cycles are reported (meta#492)
 
 - Every labelled call also says where the cycle takes its cargo from, where it goes and what it is.

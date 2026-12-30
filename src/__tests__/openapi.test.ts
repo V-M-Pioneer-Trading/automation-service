@@ -152,6 +152,9 @@ describe("openapi.json error answers", () => {
         "PUT /api/automation/v1/planner/knobs/:name 403",
         "PUT /api/automation/v1/planner/knobs/:name 404",
         "POST /api/automation/v1/events 400",
+        "POST /api/automation/v1/anomalies/acknowledge 400",
+        "POST /api/automation/v1/anomalies/acknowledge 404",
+        "POST /api/automation/v1/anomalies/unacknowledge 400",
       ].sort()
     );
     for (const { schema } of declared) expect(schema).toEqual({ $ref: ERROR_REF });

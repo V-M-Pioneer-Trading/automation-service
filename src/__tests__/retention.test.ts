@@ -1,3 +1,4 @@
+import { AnomalyAcknowledgements } from "../anomalyAcknowledgement";
 import type { Pool } from "pg";
 import { MARKET_ACTIVE_USE_LOOKBACK_MS } from "../anomaly";
 import { MAX_DIGEST_WINDOW_MINUTES } from "../controllers/observability.controller";
@@ -55,6 +56,7 @@ describe("retention pruning (meta#42)", () => {
     return new RetentionScheduler({
       events: new EventLog(p, clock),
       observations: new ObservationRepo(p, clock),
+      acknowledgements: new AnomalyAcknowledgements(p, clock),
       clock,
       intervalMs: HOUR,
       batchSize: opts.batchSize,

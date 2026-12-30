@@ -10,6 +10,7 @@ import type { AutopilotLifecycle } from "../autopilotLifecycle";
 import type { ConfirmedCycles } from "../confirmedCycles";
 import type { AutopilotState } from "../autopilotState";
 import type { AnomalyRepo } from "../anomaly";
+import type { AnomalyAcknowledgements } from "../anomalyAcknowledgement";
 import type { Clock } from "../clock";
 import type { ContractDecision, HandAcceptAnswer } from "../contractDecisions";
 import type { ShipEvaluation } from "../evaluation";
@@ -94,6 +95,7 @@ export const plannerOf = (req: Request): PlannerDeps => req.app.locals[PLANNER_L
 /** What the observability controller needs. */
 export interface ObservabilityDeps {
   anomalies: AnomalyRepo;
+  acknowledgements: AnomalyAcknowledgements;
   events: EventLog;
   clock: Clock;
 }

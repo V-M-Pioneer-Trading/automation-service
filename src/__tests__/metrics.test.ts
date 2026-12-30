@@ -1,3 +1,4 @@
+import { AnomalyAcknowledgements } from "../anomalyAcknowledgement";
 import { stopBackgroundSchedulers } from "../testSupport/appHooks";
 import request from "supertest";
 import type { Pool } from "pg";
@@ -65,6 +66,7 @@ describe("automation-service metrics context without rollups (meta#476)", () => 
     await new RetentionScheduler({
       events: new EventLog(pool, clock),
       observations: new ObservationRepo(pool, clock),
+      acknowledgements: new AnomalyAcknowledgements(pool, clock),
       clock,
       intervalMs: 3_600_000,
       log: (line) => log.push(line),

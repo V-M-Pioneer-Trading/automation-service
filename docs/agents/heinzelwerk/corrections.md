@@ -127,3 +127,6 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-30 README.md:688: was (no `out-of-range`) → now listed, see src/confirmedCycles.ts `CycleOutcome`; why: meta#490
 - 2026-12-30 CLAUDE.md:1017: was "the guard before a purchase then takes a direct flight only." → now BURN rate, full tank and give-back, see src/scheduler.ts `giveContractBack`; why: meta#490
 - 2026-12-30 CHANGELOG.md:11: was (no entry) → now the entry "A contract ship buys only what it can fly to (meta#490)"; why: CLAUDE.md Conventions ask for an entry
+- 2026-12-30 README.md: was (no entry) → now acknowledging a problem, its retention and its two routes, see src/anomalyAcknowledgement.ts; why: meta#513
+- 2026-12-30 CLAUDE.md: was (no entry) → now module map row for `anomalyAcknowledgement.ts`, see src/anomalyAcknowledgement.ts; why: meta#513
+- 2026-12-30 CHANGELOG.md: was (no entry) → now entry for acknowledgements, see src/anomalyAcknowledgement.ts; why: meta#513
