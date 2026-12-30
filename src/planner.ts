@@ -367,7 +367,10 @@ export class Planner {
 
   /** One system's waypoints, then one stored market read per marketplace (meta#394). */
   async loadSystem(systemSymbol: string): Promise<SystemMap> {
-    const waypoints = await this.clients.getSystemWaypoints(systemSymbol);
+    return await this.mapOf(await this.clients.getSystemWaypoints(systemSymbol));
+  }
+
+  private async mapOf(waypoints: WaypointSummary[]): Promise<SystemMap> {
     const { refuelPoints, unread, rows } = await storedRefuelPoints(this.clients, waypoints);
     return { waypoints, refuelPoints, unreadMarkets: unread, sites: miningSites(waypoints, rows, unread) };
   }
@@ -435,6 +438,45 @@ export class Planner {
   private async walkContext(walk: PlannerWalk, systemSymbol: string, fleet: readonly ShipSnapshot[]): Promise<DecisionContext> {
     const [read, committedCredits] = await Promise.all([this.systemOf(walk.systems, systemSymbol), this.contracts.committedSpend(fleet)]);
     return contextOf(systemSymbol, read, { ...walk.shared, committedCredits });
+  }
+
+  /**
+   * The ship of `ships` nearest to one of `targets` in its own system, and that waypoint (meta#511); null when none can
+   * go. The way is judged as `scoutCandidate` judges it: reachable with a way out, the reserve floor, not held after a
+   * refusal; what a market is worth to re-price is not asked. Each ship is judged from where it stands, and a tie goes
+   * to the first. The waypoints are the caller's stored ones, so no game call comes of it.
+   */
+  async nearestScout(
+    ships: readonly ShipSnapshot[],
+    waypointsOf: ReadonlyMap<string, WaypointSummary[]>,
+    targets: ReadonlySet<string>,
+    fleet: readonly ShipSnapshot[],
+    now: Date
+  ): Promise<{ shipSymbol: string; waypoint: string } | null> {
+    const inReach = ships.flatMap((ship) => {
+      const here = (waypointsOf.get(ship.nav.systemSymbol) ?? []).filter((w) => targets.has(w.symbol));
+      return here.length === 0 ? [] : [{ ship, here }];
+    });
+    if (inReach.length === 0) return null;
+
+    const shared = await this.loadShared(fleet);
+    const maps = new Map<string, SystemMap>();
+    let best: { shipSymbol: string; waypoint: string; distance: number } | null = null;
+    for (const { ship, here } of inReach) {
+      const { systemSymbol } = ship.nav;
+      const map = maps.get(systemSymbol) ?? (await this.mapOf(waypointsOf.get(systemSymbol) ?? []));
+      maps.set(systemSymbol, map);
+      const context = contextOf(systemSymbol, map, shared);
+      for (const { symbol } of here) {
+        const route = flightTo(ship, context, symbol);
+        if (this.isHeld(ship, symbol, now) || typeof route === "string") continue;
+        const estimatedCost = route.fuelUsed * context.model.fuelCreditsPerUnitDistance;
+        const reserveFloor = context.knobs["credit.reserveFloor"];
+        if (breachesReserveFloor({ currentCredits: floorCredits(context), estimatedCost, reserveFloor })) continue;
+        if (best === null || route.distance < best.distance) best = { shipSymbol: ship.symbol, waypoint: symbol, distance: route.distance };
+      }
+    }
+    return best === null ? null : { shipSymbol: best.shipSymbol, waypoint: best.waypoint };
   }
 
   /**

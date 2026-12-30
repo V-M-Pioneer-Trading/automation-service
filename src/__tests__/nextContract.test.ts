@@ -13,6 +13,9 @@ import { startConfirmedCycle } from "../confirmedCycles";
 import { createPool, migrate } from "../db";
 import { forceFleetTick, stopBackgroundSchedulers } from "../testSupport/appHooks";
 import { bearer, machineBearer } from "../testSupport/authTokens";
+import { startMiningTask } from "../miningTask";
+import { startScoutTask } from "../scoutTask";
+import { ShipTaskRepo } from "../shipTaskRepo";
 import { createTestApp } from "../testSupport/createTestApp";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { FakeClock } from "../testSupport/fakeClock";
@@ -62,6 +65,12 @@ interface Game {
   holds: Map<string, Promise<void>>;
   /** navigation-service's stored waypoints answer this status. */
   waypointsStatus: number;
+  /** The faction waypoints sell something, so a ship can be sent there to scout. */
+  markets: boolean;
+  /** Markets answer with prices. */
+  priced: boolean;
+  /** Systems without a faction waypoint. */
+  bare: string[];
 }
 
 describe("ask for a contract when the game holds none (meta#511)", () => {
@@ -88,14 +97,19 @@ describe("ask for a contract when the game holds none (meta#511)", () => {
     const system = /^\/systems\/([^/]+)\/waypoints$/.exec(url)?.[1];
     if (system !== undefined) {
       if (game.waypointsStatus !== 200) return { status: game.waypointsStatus, body: {}, until };
+      const traits = game.markets ? [{ symbol: "MARKETPLACE" }] : [];
+      const faction = game.bare.includes(system) ? undefined : { symbol: "COSMIC" };
       return ok({
         data: [
-          { symbol: `${system}-HQ`, type: "PLANET", x: 0, y: 0, traits: [], faction: { symbol: "COSMIC" } },
-          { symbol: `${system}-GATE`, type: "PLANET", x: 5, y: 0, traits: [], faction: { symbol: "COSMIC" } },
+          { symbol: `${system}-HQ`, type: "PLANET", x: 0, y: 0, traits, faction },
+          { symbol: `${system}-GATE`, type: "PLANET", x: 5, y: 0, traits, faction },
           { symbol: `${system}-ROCK`, type: "PLANET", x: 9, y: 0, traits: [] },
+          { symbol: `${system}-FAR`, type: "PLANET", x: 30, y: 0, traits: [] },
         ],
       });
     }
+    const market = /^\/waypoints\/([^/]+)\/market$/.exec(url)?.[1];
+    if (market !== undefined && game.priced) return ok({ symbol: market, tradeGoods: [{ symbol: "FOOD", sellPrice: 1, purchasePrice: 2 }] });
     if (/^\/ships\/[^/]+\/orbit$/.test(url)) return ok({ data: { nav: { status: "IN_ORBIT" } } });
     if (NEGOTIATE.test(url)) {
       if (typeof game.negotiate === "number") return { status: game.negotiate, body: { error: { message: "refused" } }, until };
@@ -180,6 +194,9 @@ describe("ask for a contract when the game holds none (meta#511)", () => {
       lastReconciledAt: null,
       holds: new Map(),
       waypointsStatus: 200,
+      markets: false,
+      priced: false,
+      bare: [],
     };
     stub = await startStub(answer);
     app = build();
@@ -480,7 +497,7 @@ describe("ask for a contract when the game holds none (meta#511)", () => {
     it("reads an uncharted system (401) as holding no faction waypoint", async () => {
       game.waypointsStatus = 401;
       await arm("shadow");
-      expect(await read()).toMatchObject({ state: "waiting-for-ship", reason: "no-free-ship" });
+      expect(await read()).toMatchObject({ state: "waiting-for-ship", reason: "no-faction-waypoint" });
     });
   });
 
@@ -657,6 +674,315 @@ describe("ask for a contract when the game holds none (meta#511)", () => {
       expect(second.status).toBe(409);
       await finish(release, first);
       expect(await read()).toMatchObject({ state: "waiting-after-request", reason: "outcome-unknown" });
+    });
+  });
+
+  describe("the detour: nobody is at a faction waypoint", () => {
+    /** At ROCK (x 9): GATE (x 5) is 4 away, HQ (x 0) 9. */
+    const at = (symbol: string, waypoint = "X1-A-ROCK", over: Partial<ReturnType<typeof shipAt>> = {}) => ({ ...shipAt(symbol, waypoint), ...over });
+    const noFuelNeeded = { fuel: { current: 0, capacity: 0 } };
+    const miner = (symbol: string, waypoint = "X1-A-ROCK") => at(symbol, waypoint, { ...noFuelNeeded, mounts: [{ symbol: "MOUNT_MINING_LASER_I" }, { symbol: "MOUNT_SURVEYOR_I" }] } as never);
+    /** A probe: no mount, no hold, so it can do nothing but scout. */
+    const probe = (symbol: string, waypoint = "X1-A-ROCK") =>
+      at(symbol, waypoint, { ...noFuelNeeded, cargo: { units: 0, capacity: 0, inventory: [] }, mounts: [] } as never);
+
+    const tasks = () => new ShipTaskRepo(pool, clock);
+    const busy = async (shipSymbol: string, kind: "scout" | "mining", waypoint: string) => {
+      const row = await tasks().getOrCreate(shipSymbol);
+      await tasks().save(kind === "scout" ? startScoutTask(row, waypoint) : startMiningTask(row, waypoint));
+    };
+    const done = async (shipSymbol: string) => {
+      await pool.query("UPDATE ship_task SET asteroid_waypoint = NULL, phase = 'IDLE' WHERE ship_symbol = $1", [shipSymbol]);
+    };
+    const sends = async () => (await events()).filter((e) => e.type === "negotiation_ship_sent").map((e) => e.detail);
+    const rowOf = async (shipSymbol: string) => await tasks().get(shipSymbol);
+    const waiting = (reason: string, shipSymbol: string | null = null, waypoint: string | null = null) => ({ state: "waiting-for-ship", reason, shipSymbol, waypoint });
+
+    beforeEach(() => {
+      game.markets = true;
+      game.ships = [at("SHIP-1", "X1-A-ROCK", noFuelNeeded)];
+    });
+
+    it("sends an idle ship to the nearest faction waypoint as an ordinary scout task, once", async () => {
+      await arm();
+      await tick();
+      expect(await rowOf("SHIP-1")).toMatchObject({ taskKind: "scout", asteroidWaypoint: "X1-A-GATE" });
+      expect(await read()).toMatchObject(waiting("on-the-way", "SHIP-1", "X1-A-GATE"));
+      await tick();
+      expect(await sends()).toEqual([{ shipSymbol: "SHIP-1", waypoint: "X1-A-GATE" }]);
+      expect(negotiations()).toHaveLength(0);
+    });
+
+    it("asks when the ship has arrived", async () => {
+      await arm();
+      await tick();
+      game.ships = [at("SHIP-1", "X1-A-GATE", noFuelNeeded)];
+      await tick(1000);
+      expect(askedBy()).toEqual(["SHIP-1"]);
+      expect(await sends()).toHaveLength(1);
+    });
+
+    it("sends nothing to the ship in the tick that gives it the task", async () => {
+      const actions = () => stub.calls.filter((c) => c.method === "POST" && c.url.startsWith("/ships/SHIP-1/"));
+      await arm();
+      await tick();
+      expect(await sends()).toHaveLength(1);
+      expect(actions()).toEqual([]);
+      await tick(1000);
+      expect(actions()).toHaveLength(1);
+    });
+
+    it("plans the ship as usual after it has asked and priced the market", async () => {
+      await pool.query("UPDATE knob SET value = 500 WHERE name = 'scout.creditsPerRefresh'");
+      game.priced = true;
+      await arm();
+      await tick();
+      game.ships = [at("SHIP-1", "X1-A-GATE", noFuelNeeded)];
+      await tick(1000);
+      await tick(1000);
+      await tick(1000);
+      expect(askedBy()).toEqual(["SHIP-1"]);
+      expect(await rowOf("SHIP-1")).toMatchObject({ taskKind: "scout", asteroidWaypoint: "X1-A-HQ" });
+      expect(await sends()).toHaveLength(1);
+    });
+
+    it("never sends a ship to another system", async () => {
+      game.bare = ["X1-B"];
+      game.ships = [at("SHIP-1", "X1-A-ROCK", noFuelNeeded), at("SHIP-2", "X1-B-ROCK", noFuelNeeded)];
+      await arm();
+      await post("/autopilot/ships/SHIP-1/manual").expect(200);
+      await tick();
+      expect(await sends()).toEqual([]);
+      expect(await read()).toMatchObject(waiting("no-free-ship"));
+    });
+
+    it("takes the next ship when the nearest one has no way", async () => {
+      game.ships = [at("SHIP-1", "X1-A-ROCK", { fuel: { current: 1, capacity: 100 } }), at("SHIP-2", "X1-A-FAR", noFuelNeeded)];
+      await arm();
+      await tick();
+      expect(await sends()).toEqual([{ shipSymbol: "SHIP-2", waypoint: "X1-A-GATE" }]);
+    });
+
+    it("takes the next ship when the nearest one would end below the reserve floor", async () => {
+      game.ships = [at("SHIP-1", "X1-A-ROCK"), at("SHIP-2", "X1-A-FAR", noFuelNeeded)];
+      await pool.query("UPDATE knob SET value = 999999 WHERE name = 'credit.reserveFloor'");
+      await arm();
+      await tick();
+      expect(await sends()).toEqual([{ shipSymbol: "SHIP-2", waypoint: "X1-A-GATE" }]);
+    });
+
+    it("waits for the same busy scout after a judgement that failed", async () => {
+      game.ships = [miner("SHIP-1"), miner("SHIP-2")];
+      await busy("SHIP-2", "scout", "X1-A-ROCK");
+      await arm();
+      await tick();
+      game.contractsStatus = 500;
+      await tick(1000);
+      game.contractsStatus = 200;
+      await done("SHIP-2");
+      await tick(1000);
+      expect((await sends()).map((s) => s.shipSymbol)).toEqual(["SHIP-2"]);
+    });
+
+    const confirm = async (shipSymbol: string, waypoint: string) => {
+      await busy(shipSymbol, "scout", waypoint);
+      const cycle = await withTransaction(pool, (client) => startConfirmedCycle(client, clock, shipSymbol, { actor: "user_op", continued: false }));
+      (app.locals.confirmedCycles as ConfirmedCycles).start(shipSymbol, cycle);
+    };
+
+    it("in Shadow a scout left by Live does not hide the confirmed one on its way", async () => {
+      game.ships = [at("SHIP-1", "X1-A-ROCK", noFuelNeeded), at("SHIP-2", "X1-A-ROCK", noFuelNeeded)];
+      await arm("shadow");
+      await busy("SHIP-1", "scout", "X1-A-HQ");
+      await confirm("SHIP-2", "X1-A-GATE");
+      expect(await read()).toMatchObject(waiting("on-the-way", "SHIP-2", "X1-A-GATE"));
+    });
+
+    it("in Shadow does not say a confirmed busy scout goes after its stop", async () => {
+      await arm("shadow");
+      await confirm("SHIP-1", "X1-A-ROCK");
+      expect(await read()).toMatchObject(waiting("needs-detour", "SHIP-1", "X1-A-GATE"));
+    });
+
+    it("never starts while a ship is at a faction waypoint already", async () => {
+      game.ships = [at("SHIP-1", "X1-A-HQ"), at("SHIP-2", "X1-A-ROCK", noFuelNeeded)];
+      await arm();
+      await tick();
+      expect(askedBy()).toEqual(["SHIP-1"]);
+      expect(await sends()).toEqual([]);
+    });
+
+    it("takes the scout before a nearer idle ship", async () => {
+      game.ships = [miner("SHIP-1"), probe("SHIP-2", "X1-A-FAR")];
+      await arm();
+      await tick();
+      expect((await sends()).map((s) => s.shipSymbol)).toEqual(["SHIP-2"]);
+    });
+
+    it("lets a busy scout end its stop, then sends it, though it could mine", async () => {
+      game.ships = [miner("SHIP-1"), miner("SHIP-2")];
+      await busy("SHIP-2", "scout", "X1-A-ROCK");
+      await arm();
+      await tick();
+      expect(await sends()).toEqual([]);
+      expect(await read()).toMatchObject(waiting("after-its-stop", "SHIP-2", "X1-A-GATE"));
+      await done("SHIP-2");
+      await tick(1000);
+      expect((await sends()).map((s) => s.shipSymbol)).toEqual(["SHIP-2"]);
+    });
+
+    it("takes an idle ship when there is no scout, and catches one that was idle for one tick", async () => {
+      game.ships = [miner("SHIP-1")];
+      await busy("SHIP-1", "mining", "X1-A-ROCK");
+      await arm();
+      await tick();
+      expect(await sends()).toEqual([]);
+      expect(await read()).toMatchObject(waiting("no-free-ship"));
+      await done("SHIP-1");
+      await tick(1000);
+      expect(await sends()).toHaveLength(1);
+    });
+
+    it.each(["mining", "contract"])("never takes a ship pinned to %s", async (kind) => {
+      await arm();
+      await tasks().getOrCreate("SHIP-1");
+      await post("/autopilot/ships/SHIP-1/pin", { kind }).expect(200);
+      await tick();
+      expect(await sends()).toEqual([]);
+      expect(await read()).toMatchObject(waiting("no-free-ship"));
+    });
+
+    it("never takes a manual ship, nor one whose system holds no faction market", async () => {
+      await arm();
+      await post("/autopilot/ships/SHIP-1/manual").expect(200);
+      await tick();
+      expect(await sends()).toEqual([]);
+      expect(await read()).toMatchObject(waiting("no-free-ship"));
+    });
+
+    it("says so when no system holds a faction waypoint", async () => {
+      game.ships = [at("SHIP-1", "X1-A-ROCK")];
+      game.waypointsStatus = 401;
+      await arm();
+      await tick();
+      expect(await read()).toMatchObject(waiting("no-faction-waypoint"));
+    });
+
+    it("takes no waypoint beyond the fuel, and says no-free-ship when none is left", async () => {
+      game.ships = [at("SHIP-1", "X1-A-ROCK", { fuel: { current: 1, capacity: 100 } })];
+      await arm();
+      await tick();
+      expect(await sends()).toEqual([]);
+      expect(await read()).toMatchObject(waiting("no-free-ship"));
+    });
+
+    it("does not send a ship below the reserve floor", async () => {
+      game.ships = [at("SHIP-1", "X1-A-ROCK", { fuel: { current: 100, capacity: 100 } })];
+      await pool.query("UPDATE knob SET value = 1000000 WHERE name = 'credit.reserveFloor'");
+      await arm();
+      await tick();
+      expect(await sends()).toEqual([]);
+    });
+
+    it("sends nobody to a waypoint that just refused", async () => {
+      game.ships = [at("SHIP-1", "X1-A-GATE", noFuelNeeded)];
+      game.negotiate = 400;
+      await arm();
+      await tick();
+      expect(negotiations()).toHaveLength(1);
+      game.ships = [at("SHIP-1", "X1-A-ROCK", noFuelNeeded)];
+      await tick(6 * MINUTE);
+      expect((await sends()).map((s) => s.waypoint)).toEqual(["X1-A-HQ"]);
+    });
+
+    it("sends nobody twice, also after a restart", async () => {
+      game.ships = [at("SHIP-1", "X1-A-ROCK", noFuelNeeded), at("SHIP-2", "X1-A-ROCK", noFuelNeeded)];
+      await arm();
+      await tick();
+      await stopBackgroundSchedulers(app);
+      await post("/autopilot/abort").expect(200);
+      app = build();
+      await arm();
+      await tick();
+      expect(await sends()).toHaveLength(1);
+      expect(await read()).toMatchObject({ reason: "on-the-way" });
+    });
+
+    it("moves nothing in Shadow and names the ship, also with a scout task left by Live", async () => {
+      await arm("shadow");
+      await tick();
+      expect(await read()).toMatchObject({ ...waiting("needs-detour", "SHIP-1", "X1-A-GATE"), pressable: false });
+      await tick();
+      expect((await events()).map((e) => e.type)).toEqual(["negotiation_shadow"]);
+      await busy("SHIP-1", "scout", "X1-A-HQ");
+      expect(await read()).toMatchObject(waiting("needs-detour", "SHIP-1", "X1-A-HQ"));
+      await tick();
+      expect(await sends()).toEqual([]);
+    });
+
+    it("in Shadow awaits a scout in a running confirmed cycle", async () => {
+      await arm("shadow");
+      const row = await tasks().getOrCreate("SHIP-1");
+      await tasks().save(startScoutTask(row, "X1-A-GATE"));
+      const cycle = await withTransaction(pool, (client) => startConfirmedCycle(client, clock, "SHIP-1", { actor: "user_op", continued: false }));
+      (app.locals.confirmedCycles as ConfirmedCycles).start("SHIP-1", cycle);
+      expect(await read()).toMatchObject(waiting("on-the-way", "SHIP-1", "X1-A-GATE"));
+    });
+
+    it.each([
+      ["a take", () => post("/autopilot/ships/SHIP-1/manual").expect(200)],
+      ["a pin", () => post("/autopilot/ships/SHIP-1/pin", { kind: "mining" }).expect(200)],
+      ["a pause", () => post("/autopilot/pause").expect(200)],
+    ])("writes nothing when %s lands during the decision", async (_what, change) => {
+      await arm();
+      await tasks().getOrCreate("SHIP-1");
+      const release = hold("/copy/agent");
+      clock.advance(31_000);
+      const ticking = forceFleetTick(app);
+      await reached("/copy/agent");
+      // Not awaited before the release: a pause and a take answer only after the unit in flight.
+      const changing = change().then((r) => r);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      release();
+      await Promise.all([changing, ticking]);
+      expect(await sends()).toEqual([]);
+      expect(await rowOf("SHIP-1")).toMatchObject({ asteroidWaypoint: null });
+    });
+  });
+
+  describe("a turn that grew old before the call (L1 of the re-review)", () => {
+    it("sends nothing when a database read after the turn hung for minutes", async () => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let taken = false;
+      let hung = false;
+      const slow = new Proxy(pool, {
+        get(of, name) {
+          if (name === "query") {
+            return async (text: string, values?: unknown[]) => {
+              if (text.includes("INSERT INTO contract_request")) taken = true;
+              else if (taken && !hung && text.includes("FROM ship_task WHERE ship_symbol")) {
+                hung = true;
+                await held;
+              }
+              return await of.query(text, values);
+            };
+          }
+          const value = Reflect.get(of, name) as unknown;
+          return typeof value === "function" ? (value.bind(of) as unknown) : value;
+        },
+      });
+      await stopBackgroundSchedulers(app);
+      app = build(slow);
+      releases.push(release);
+      await arm("shadow");
+      const pressed = press().then((r) => r);
+      await until(() => hung);
+      clock.advance(6 * MINUTE);
+      release();
+      const res = await pressed;
+      expect([res.status, res.body]).toEqual([409, { error: { message: "changed" } }]);
+      expect(negotiations()).toHaveLength(0);
     });
   });
 

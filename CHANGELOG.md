@@ -12,7 +12,7 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 
 - When the game holds no contract, Live asks for one with a ship already at a faction waypoint. Shadow says that it would, and `POST /autopilot/contracts/negotiate` sends it.
 - `GET /autopilot/contracts` carries `nextContract`. New events `negotiation_*`, new table `contract_request`.
-- Sending a ship to a faction waypoint is not part of this.
+- With no ship at a faction waypoint, Live sends one there as a scout task (`negotiation_ship_sent`): a scout first, else an idle ship. Shadow names it and moves nothing.
 
 ## A limit for the public reads (meta#533)
 

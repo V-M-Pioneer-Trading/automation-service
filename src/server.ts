@@ -233,7 +233,9 @@ export function createApp(options: AppOptions) {
   app.locals.confirmedCycles = confirmed;
   // meta#511: one for the tick, the decisions read and the press, so they judge by one rule and settle together.
   const nextContract =
-    gameClients !== null ? new NextContractKeeper({ pool, clock, clients: gameClients, knobs, state, tasks, events }) : null;
+    gameClients !== null && planner !== null
+      ? new NextContractKeeper({ pool, clock, clients: gameClients, knobs, state, tasks, events, planner, confirmed })
+      : null;
   const scheduler =
     mining !== undefined && gameClients !== null && planner !== null
       ? new FleetScheduler({

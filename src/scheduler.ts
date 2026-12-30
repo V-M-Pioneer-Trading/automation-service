@@ -498,7 +498,14 @@ export class FleetScheduler {
 
     // Before the replan and the walk, so the ships' places are this tick's and discovery sees a new offer at once
     // (meta#511). Its own unit, its failures its own: it never stops the walk.
-    if (status === "armed") await this.unit(async () => this.deps.nextContract?.tick(ships, walk.mode));
+    // Being given the detour is a ship's one action of this tick.
+    const detoured = new Set<string>();
+    if (status === "armed") {
+      const send = async (ship: ShipSnapshot, waypoint: string): Promise<void> => {
+        if (await this.sendOnDetour(ship, waypoint)) detoured.add(ship.symbol);
+      };
+      await this.unit(async () => this.deps.nextContract?.tick(ships, walk.mode, send));
+    }
 
     // A replan that considered a ship already spent its one action for this
     // tick (even a "no viable target" outcome); running its step as well would
@@ -519,7 +526,7 @@ export class FleetScheduler {
 
     for (const ship of ships) {
       if (!this.mayGoOn(walk)) return; // abort, stop or a mode switch: no later ship is touched
-      if (replanned.has(ship.symbol)) continue;
+      if (replanned.has(ship.symbol) || detoured.has(ship.symbol)) continue;
       await this.unit(() => this.stepShipIsolated(ship, walk));
     }
   }
@@ -1108,6 +1115,30 @@ export class FleetScheduler {
         failureKind: verdictOf(err),
       });
     }
+  }
+
+  /**
+   * The detour to a faction waypoint (meta#511), written with an assignment's checks under the row's lock: still Live,
+   * not manual, still idle, and a pin that allows scouting. An ordinary scout task from here on.
+   */
+  private async sendOnDetour(ship: ShipSnapshot, waypoint: string): Promise<boolean> {
+    const { clock, events, pool, tasks } = this.deps;
+    await tasks.getOrCreate(ship.symbol);
+    const written = await withTransaction(pool, async (client) => {
+      const repo = new ShipTaskRepo(client, clock);
+      const row = await repo.getForUpdate(ship.symbol);
+      // Status and mode after the lock wait.
+      if (!this.isArmedLive() || row === null || row.manual || !isIdle(row)) return false;
+      if (row.pinnedKind !== null && row.pinnedKind !== "scout") return false;
+      await repo.save(startScoutTask(row, waypoint));
+      return true;
+    });
+    if (!written) return false;
+    this.reportedNoTarget.delete(ship.symbol);
+    this.dwell.drop(ship.symbol);
+    if (ship.nav.status !== "IN_TRANSIT") this.dwell.open(ship.symbol, clock.now());
+    await events.append("negotiation_ship_sent", { shipSymbol: ship.symbol, waypoint });
+    return true;
   }
 
   /**
