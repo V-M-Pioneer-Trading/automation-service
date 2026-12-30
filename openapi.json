@@ -393,6 +393,10 @@
             "type": "array",
             "description": "The options of the kinds switched off by a task weight of 0 (meta#484), best first; not part of `options` or its percentages. Always sent."
           },
+          "stamp": {
+            "type": "string",
+            "description": "Opaque; changes whenever a confirmed cycle of the ship is started, continued, interrupted or ended (meta#484). Always sent."
+          },
           "proposal": {
             "allOf": [
               {
@@ -707,6 +711,15 @@
         ],
         "description": "What a paused ship is doing about its step (meta#197): `finishing` has a wait\nthe scheduler will still resolve, `waiting` starts and resolves nothing until\nResume. On the wire the field is optional in the OpenAPI schema (generated\nconsumer types must not break) but always sent; `null` means not applicable."
       },
+      "ConfirmedCycleState": {
+        "type": "string",
+        "enum": [
+          "running",
+          "interrupted",
+          "none"
+        ],
+        "description": "A task in shadow: `running` in a confirmed cycle, `interrupted` (kept, nothing is sent until a new press), or neither."
+      },
       "MiningPhase": {
         "type": "string",
         "enum": [
@@ -897,6 +910,9 @@
             ],
             "nullable": true
           },
+          "confirmedCycle": {
+            "$ref": "#/components/schemas/ConfirmedCycleState"
+          },
           "unable": {
             "items": {
               "$ref": "#/components/schemas/UnableKind"
@@ -1068,6 +1084,9 @@
               }
             ],
             "nullable": true
+          },
+          "confirmedCycle": {
+            "$ref": "#/components/schemas/ConfirmedCycleState"
           }
         },
         "required": [

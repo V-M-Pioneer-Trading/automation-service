@@ -1,3 +1,4 @@
+import { ConfirmedCycles } from "../confirmedCycles";
 import type { Pool, PoolClient } from "pg";
 import { AnomalyChecker } from "../anomaly";
 import { AutopilotState } from "../autopilotState";
@@ -97,7 +98,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
 
   const build = (planner: Planner = fakePlanner, clients: FakeClients = recordingClients(), replanIntervalMs = 300_000) => {
     const knobs = new KnobRepo(pool);
-    const s = new FleetScheduler({
+    const s = new FleetScheduler({ confirmed: new ConfirmedCycles(),
       state,
       tasks: new ShipTaskRepo(pool, clock),
       events: new EventLog(pool, clock),

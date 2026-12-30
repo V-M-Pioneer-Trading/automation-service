@@ -234,8 +234,8 @@ describe("planner evaluation (meta#192)", () => {
     await repo.takeManualControl("SHIP-1");
     const res = await evaluate(app(), "SHIP-1,NOPE-1");
     expect(evaluationsOf(res)).toEqual([
-      { shipSymbol: "SHIP-1", status: "manual", pinnedKind: null, current: null, options: [], offOptions: [], proposal: null, unable: [] },
-      { shipSymbol: "NOPE-1", status: "unknown-ship", pinnedKind: null, current: null, options: [], offOptions: [], proposal: null, unable: [] },
+      { shipSymbol: "SHIP-1", status: "manual", pinnedKind: null, current: null, options: [], offOptions: [], stamp: "0", proposal: null, unable: [] },
+      { shipSymbol: "NOPE-1", status: "unknown-ship", pinnedKind: null, current: null, options: [], offOptions: [], stamp: "0", proposal: null, unable: [] },
     ]);
     expect(calls().sort()).toEqual(["GET /copy/ships", "GET /systems"]);
   });
@@ -335,7 +335,7 @@ describe("planner evaluation (meta#192)", () => {
     const res = await evaluate(app(), "SHIP-1");
     const text = JSON.stringify(res.body);
     for (const leak of ["credits\"", "knobs", "candidates", "\"x\"", "\"y\"", "1000000", "model", "currentCredits"]) expect(text).not.toContain(leak);
-    expect(Object.keys(evaluationsOf(res)[0]).sort()).toEqual(["current", "offOptions", "options", "pinnedKind", "proposal", "shipSymbol", "status", "unable"]);
+    expect(Object.keys(evaluationsOf(res)[0]).sort()).toEqual(["current", "offOptions", "options", "pinnedKind", "proposal", "shipSymbol", "stamp", "status", "unable"]);
   });
 
   // meta#484: what a press can confirm. The proposal is the planner's own choice; offOptions is what a weight of 0 hides.

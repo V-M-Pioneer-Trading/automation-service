@@ -18,6 +18,7 @@ import { CopyDifferenceCursor, CopyDifferenceSource } from "./copyDifferences";
 import { CopyReconciler } from "./copyReconcile";
 import { declaring, HELD_BODY_ERROR, routePolicy, type Registrar } from "./auth";
 import { AutopilotLifecycle, LifecycleClosedError } from "./autopilotLifecycle";
+import { ConfirmedCycles, readStamps } from "./confirmedCycles";
 import { AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
 import { systemClock } from "./clock";
@@ -230,6 +231,9 @@ export function createApp(options: AppOptions) {
       ? createGameClients({ ...mining, authTokenSource: authTokenSource ?? fallbackAuthTokenSource() })
       : null;
   const planner = gameClients !== null ? new Planner(gameClients, knobs, observations, contracts, marketIntel, tasks) : null;
+  // meta#484: which confirmed cycles run is this process's memory only.
+  const confirmed = new ConfirmedCycles();
+  app.locals.confirmedCycles = confirmed;
   const scheduler =
     mining !== undefined && gameClients !== null && planner !== null
       ? new FleetScheduler({
@@ -244,6 +248,7 @@ export function createApp(options: AppOptions) {
           marketIntel,
           observations,
           pool,
+          confirmed,
           intervalMs: mining.schedulerIntervalMs,
           replanIntervalMs: mining.replanIntervalMs,
         })
@@ -303,6 +308,7 @@ export function createApp(options: AppOptions) {
     state,
     pool,
     clock,
+    confirmed,
     startFleet: () => scheduler?.start(),
     stopFleet: async () => {
       await scheduler?.stop();
@@ -324,6 +330,7 @@ export function createApp(options: AppOptions) {
     pool,
     clock,
     scheduler,
+    confirmed,
     readShip: gameClients !== null ? (shipSymbol: string, timeoutMs?: number) => gameClients.getShip(shipSymbol, timeoutMs) : null,
     readShips: gameClients !== null ? (timeoutMs?: number) => gameClients.getShips(timeoutMs) : null,
     contractDecisions:
@@ -339,7 +346,7 @@ export function createApp(options: AppOptions) {
     scheduler,
     evaluate:
       gameClients !== null && planner !== null
-        ? (symbols: string[]) => evaluateShips({ clients: gameClients, planner, tasks, contracts, marketIntel, clock }, symbols)
+        ? (symbols: string[]) => evaluateShips({ clients: gameClients, planner, tasks, contracts, marketIntel, clock, stamps: () => readStamps(pool, confirmed) }, symbols)
         : null,
   };
   app.locals[OBSERVABILITY_LOCAL] = { metrics: metricsRepo, anomalies: anomalyRepo, events, clock };

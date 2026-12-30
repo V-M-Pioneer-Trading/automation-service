@@ -45,6 +45,8 @@ export interface ShipEvaluation {
   options: EvaluationOption[];
   /** The options of the kinds switched off by a task weight of 0 (meta#484), best first; not part of `options` or its percentages. Always sent. */
   offOptions?: EvaluationOffOption[];
+  /** Opaque; changes whenever a confirmed cycle of the ship is started, continued, interrupted or ended (meta#484). Always sent. */
+  stamp?: string;
   /** What the planner would assign to the ship now (meta#484); null when nothing, and for a ship that has a task or was not evaluated. Always sent. */
   proposal?: EvaluationProposal | null;
   /** The kinds the stored ship cannot do, with the reason; their options are left out. Empty for a ship that can do all and for an unknown ship; set for every ship in the copy, whatever the status. */
@@ -58,6 +60,8 @@ export interface EvaluationDeps {
   contracts: ContractRepo;
   marketIntel: MarketIntelRepo;
   clock: Clock;
+  /** Every ship's `stamp` (confirmedCycles.ts). */
+  stamps: () => Promise<(shipSymbol: string) => string>;
 }
 
 /**
@@ -79,6 +83,8 @@ async function deliverable(clients: GameReads, accepted: ContractRecord[], now: 
 /** `symbols` are distinct and already validated; the answer is in their order. */
 export async function evaluateShips(deps: EvaluationDeps, symbols: string[]): Promise<ShipEvaluation[]> {
   const { clients, planner, tasks, contracts, marketIntel, clock } = deps;
+  // First, so a cycle that changes during the reads below leaves an old stamp on the answer, never a new one on old data.
+  const stampOf = await deps.stamps();
   const [copy, systems, rows] = await Promise.all([clients.getShips(), clients.getKnownSystems(), tasks.listAll()]);
   const ships = new Map(copy.map((s) => [s.symbol, s]));
   const taskOf = new Map<string, ShipTask>(rows.map((t) => [t.shipSymbol, t]));
@@ -93,6 +99,7 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[]): Pr
       current: null,
       options: [],
       offOptions: [],
+      stamp: stampOf(shipSymbol),
       proposal: null,
       unable: ship === undefined ? [] : unableOf(ship),
     };
@@ -137,7 +144,7 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[]): Pr
     const taskContract = task?.taskKind === "contract" && task.contractId !== null ? await contracts.get(task.contractId) : null;
     // `evaluateShip` drops the kinds `cannotDo` refuses itself, by the rule `assignTarget` masks them with (meta#198).
     const { current, options, offOptions, proposal } = planner.evaluateShip({ ship, task, taskContract, context, accepted: offered, marketIntel: intel, claimedMarkets: claimedMarkets(rows, symbol, copy), now });
-    out.push({ shipSymbol: symbol, status: "evaluated", pinnedKind: task?.pinnedKind ?? null, current, options, offOptions, proposal, unable: unableOf(ship) });
+    out.push({ shipSymbol: symbol, status: "evaluated", pinnedKind: task?.pinnedKind ?? null, current, options, offOptions, stamp: stampOf(symbol), proposal, unable: unableOf(ship) });
   }
   return out;
 }

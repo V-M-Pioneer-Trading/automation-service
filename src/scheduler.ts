@@ -2,6 +2,14 @@ import type { Pool } from "pg";
 import { AUTOPILOT_ACTOR } from "./autopilotLifecycle";
 import type { AutopilotMode, AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
+import {
+  clearPurchaseMark,
+  confirmedShips,
+  endConfirmedCycle,
+  markPurchaseSent,
+  purchaseWasSent,
+  type ConfirmedCycles,
+} from "./confirmedCycles";
 import { discoverAndEvaluateContracts, goneContract } from "./contractDiscovery";
 import { decideHandWork } from "./contractHandWork";
 import type { HandWork } from "./contractHandWork";
@@ -9,7 +17,7 @@ import { ContractRepo } from "./contractRepo";
 import { DispatchLock } from "./dispatchLock";
 import { DwellTracker } from "./dwellTracker";
 import { describeFailure, logFailure } from "./failureDetail";
-import { advanceContractTask, contractCargoAtStake, startContractTask } from "./contractTask";
+import { advanceContractTask, contractCargoAtStake, startContractTask, type PurchaseGuard } from "./contractTask";
 import { EventLog } from "./eventLog";
 import type { Contract, ShipSnapshot, UnlabelledClients, UpstreamFailureKind } from "./gameClients";
 import { UNRELATED_FAILURE_KINDS, UpstreamCallError } from "./gameClients";
@@ -83,6 +91,12 @@ export const UNRELATED_FAILURE_RETRY_MULTIPLIER = 100;
  */
 export const REPEATED_DENIED_THRESHOLD = 5;
 
+/** The step's purchase was not sent after all: nothing is saved or counted. */
+class StoodDown extends Error {}
+
+/** The answers to a purchase that prove nothing was bought (meta#484); `unavailable` and our own errors do not. */
+const NOTHING_BOUGHT: ReadonlySet<FailureVerdict> = new Set(["rejected", "denied", "malformed", "credentials"]);
+
 /** Where a failure came from: the fleet replan, or everything else a tick does. */
 type FailureSource = "tick" | "replan";
 
@@ -98,6 +112,8 @@ export interface FleetSchedulerDeps {
   marketIntel: MarketIntelRepo;
   observations: ObservationRepo;
   pool: Pool;
+  /** The running confirmed cycles (meta#484): the one thing that lets shadow send. */
+  confirmed: ConfirmedCycles;
   intervalMs: number;
   replanIntervalMs: number;
 }
@@ -415,15 +431,21 @@ export class FleetScheduler {
   }
 
   /**
-   * True unless the operator has since aborted, or switched to shadow mode —
+   * True unless the operator has since aborted, or switched to shadow mode outside a confirmed cycle (meta#484) —
    * the two ways an already-in-flight live dispatch's result must be discarded
    * instead of persisted. Deliberately NOT status === "armed": pausing mid-flight
    * still lets that one in-flight result land (that's the whole point of pause
    * letting the current wait finish), so "paused" must stay a pass here too.
    */
-  private isStillLive(): boolean {
-    const { state } = this.deps;
-    return state.getStatus() !== "aborted" && state.getMode() === "live";
+  private keepsResult(task: ShipTask): boolean {
+    const { state, confirmed } = this.deps;
+    return state.getStatus() !== "aborted" && (state.getMode() === "live" || confirmed.runs(task.shipSymbol, task.cycleId));
+  }
+
+  private async stoodDown(task: ShipTask): Promise<boolean> {
+    // A locking read: a take queued behind the mark write is then seen. Status last, it can change while this waits.
+    const row = await this.deps.tasks.getForUpdate(task.shipSymbol);
+    return row?.manual === true || this.deps.state.getStatus() === "paused" || !this.keepsResult(task);
   }
 
   private isArmedLive(): boolean {
@@ -433,7 +455,7 @@ export class FleetScheduler {
 
   /**
    * Whether the walk may touch the next ship (meta#198 W2): the loop still runs, the fleet is still armed or paused, and
-   * still in the mode the walk began in (a live walk ends on a switch to shadow, as `isStillLive` would discard it).
+   * still in the mode the walk began in (a live walk ends on a switch to shadow, as `keepsResult` would discard it).
    */
   private mayGoOn(walk: Walk): boolean {
     const status = this.deps.state.getStatus();
@@ -466,7 +488,8 @@ export class FleetScheduler {
 
     // Before the replan, so it and the walk already see a released contract. Paused too: it writes our own rows only.
     // An empty list releases nothing: nobody could take a contract, and a bad copy would release the whole fleet.
-    if (walk.mode === "live" && ships.length > 0) await this.releaseGoneShips(walk);
+    // In shadow only a confirmed cycle's ship is released (meta#484).
+    if (ships.length > 0) await this.releaseGoneShips(walk);
 
     // A replan that considered a ship already spent its one action for this
     // tick (even a "no viable target" outcome); running its step as well would
@@ -500,7 +523,11 @@ export class FleetScheduler {
   private async releaseGoneShips(walk: Walk): Promise<void> {
     const { tasks, clients, clock, pool } = this.deps;
     const fleet = new Set(walk.ships.map((s) => s.symbol));
-    const gone = (await tasks.listAll()).filter((task) => !fleet.has(task.shipSymbol) && !isIdle(task));
+    let gone = (await tasks.listAll()).filter((task) => !fleet.has(task.shipSymbol) && !isIdle(task));
+    if (walk.mode !== "live" && gone.length > 0) {
+      const confirmed = new Set(await confirmedShips(pool));
+      gone = gone.filter((task) => confirmed.has(task.shipSymbol));
+    }
     let offered: Promise<Contract[]> | undefined;
     for (const task of gone) {
       if (!this.mayGoOn(walk)) return;
@@ -559,10 +586,10 @@ export class FleetScheduler {
     // getOrCreate), then no planner, no shadow log, no dispatch.
     // Take already dropped the task (meta#289); in live mode a task still held, say after a take whose
     // drop failed, is dropped here as the backstop and its contract released;
-    // shadow leaves the row alone (it never writes ship_task).
+    // shadow leaves the row alone, unless it holds a confirmed cycle (meta#484).
     const current = await tasks.get(shipSymbol);
     if (current?.manual === true) {
-      if (mode === "live" && !isIdle(current)) {
+      if (!isIdle(current) && (mode === "live" || (await confirmedShips(this.deps.pool)).includes(shipSymbol))) {
         await withTransaction(this.deps.pool, (client) => dropManualTask(client, this.deps.clock, shipSymbol));
       }
       return;
@@ -573,7 +600,10 @@ export class FleetScheduler {
     // ever "assigned", so the same cycle replays every tick — a continuous
     // preview of what live mode would do. Paused shadow does nothing, same as
     // paused live starts nothing new.
-    if (mode === "shadow") {
+    //
+    // The one exception (meta#484): a ship in a confirmed cycle goes on to its task step. This is the gate every send,
+    // assignment and accept lies below; the register holds nothing a press of this process did not put there.
+    if (mode === "shadow" && !(current !== null && this.deps.confirmed.runs(shipSymbol, current.cycleId))) {
       if (status === "armed") await this.runShadowCycle(ship, current?.pinnedKind ?? null, walk);
       return;
     }
@@ -612,6 +642,12 @@ export class FleetScheduler {
       if (!this.mayGoOn(walk)) return;
     }
 
+    // meta#484: a confirmed cycle buys at most once, also when the answer was lost.
+    const alreadySent =
+      task.phase === "CONTRACT_PURCHASE" &&
+      this.deps.confirmed.runs(shipSymbol, task.cycleId) &&
+      (await purchaseWasSent(this.deps.pool, shipSymbol, task.cycleId));
+
     // A Pause landing during the awaits above must not start a new step (meta#197): the status read at the top of the
     // step is stale by now. Only a recorded wait may still be resolved. An abort is not handled here: its dispatch
     // happens and the result is discarded below. The FSM's own awaits before its game call (a market read before a
@@ -628,11 +664,28 @@ export class FleetScheduler {
       if (stall.key === key && now - stall.triedAt < STALLED_REPICK_WAIT_MS) return;
       this.stalls.set(shipSymbol, { key, triedAt: now }); // before the step, so a pick that throws waits too
     }
+    // The mark is written in Live too: a task left by Live can be continued by a press. Live never reads it.
+    const { cycleId } = task;
+    let mark: "none" | "failed" | "new" | "earlier" = "none";
+    const confirmedStep = this.deps.confirmed.runs(shipSymbol, cycleId);
+    const beforePurchase = async (): Promise<void> => {
+      mark = "failed";
+      mark = (await markPurchaseSent(this.deps.pool, shipSymbol, cycleId)) ? "new" : "earlier";
+      // The write can wait on the row (meta#484): a confirmed cycle sends nothing once stopped or taken meanwhile.
+      if (confirmedStep && (await this.stoodDown(task))) throw new StoodDown();
+    };
     let result: TickResult | null;
     try {
-      result = await this.advance(task, ship);
+      result = await this.advance(task, ship, { alreadySent, beforePurchase });
     } catch (err) {
       this.dwell.drop(shipSymbol);
+      // Like a failed `ensureCycle`: nothing was sent, so nothing counts against the target.
+      // (The casts undo the compiler's narrowing: the callback assigns `mark`.)
+      if ((mark as string) === "failed") throw err;
+      // Only this send is known not to have bought: an earlier one's mark stays (meta#484).
+      const unsent = err instanceof StoodDown;
+      if ((mark as string) === "new" && (unsent || NOTHING_BOUGHT.has(verdictOf(err)))) await clearPurchaseMark(this.deps.pool, shipSymbol);
+      if (unsent) return;
       // A refusal the stored copy explains (meta#304) is applied, not counted.
       if (await this.reconcileHandWork(task)) return;
       await this.handleTickFailure(task, err);
@@ -647,7 +700,7 @@ export class FleetScheduler {
     // re-arm into shadow mode, during those awaits must still stop it from
     // taking further effect: no persisted phase transition, no event claiming
     // the (now shadow, or now stopped) autopilot did this.
-    if (!this.isStillLive()) {
+    if (!this.keepsResult(task)) {
       await events.append("mining_discarded_after_abort", { shipSymbol, event: result.event });
       return;
     }
@@ -673,17 +726,39 @@ export class FleetScheduler {
     }
     this.stalls.delete(shipSymbol);
 
-    if (result.event === "contract_fulfilled" && task.contractId !== null) {
-      await this.deps.contracts.setStatus(task.contractId, "fulfilled");
-    }
     // Any successful action clears both consecutive-failure counts.
-    await tasks.save({ ...result.task, failureCount: 0, unrelatedFailureCount: 0 });
+    const saved = { ...result.task, failureCount: 0, unrelatedFailureCount: 0 };
+    // No identity any more: the cycle is over (a finished cycle, a delivered or skipped trip).
+    if (saved.cycleId === null) await this.saveCycleEnd(saved, result.event === "contract_fulfilled" ? task.contractId : null);
+    else await tasks.save(saved);
     noteDelivered(walk, task, result.task);
     // Observations and the event land after the task write, so anything
     // reading them can trust the state they describe is already visible.
     await this.recordObservations(result.observations, shipSymbol);
     if (!isIdle(task) && isIdle(result.task)) await this.recordDwell(task);
     await events.append(result.event, result.detail);
+  }
+
+  /**
+   * The step's save when the work it did is over. A cycle that is still confirmed ends here (meta#484): the contract
+   * goes back owing what was not delivered (a fulfilled one is no longer `assigned`) and the ship is free. Not
+   * confirmed any more (Live took the task over meanwhile), it is the plain save.
+   */
+  private async saveCycleEnd(task: ShipTask, fulfilled: string | null): Promise<void> {
+    const { pool, clock } = this.deps;
+    await withTransaction(pool, async (client) => {
+      const repo = new ShipTaskRepo(client, clock);
+      await repo.getForUpdate(task.shipSymbol);
+      // With the end of the task or not at all (meta#484): a fulfilled row under a task that still fulfils never ends.
+      if (fulfilled !== null) await new ContractRepo(client, clock).setStatus(fulfilled, "fulfilled");
+      if (!(await confirmedShips(client)).includes(task.shipSymbol)) return repo.save(task);
+      // A partly delivered contract is still on the row; a finished cycle's row is idle already.
+      if (task.taskKind === "contract" && task.contractId !== null) {
+        await new ContractRepo(client, clock).release(task.contractId, task.unitsDelivered);
+      }
+      await repo.save(idleTask(task));
+      await endConfirmedCycle(client, clock, task.shipSymbol, "completed");
+    });
   }
 
   /**
@@ -710,7 +785,7 @@ export class FleetScheduler {
   }
 
   /** One FSM step for whatever kind of task the ship is running. */
-  private async advance(task: ShipTask, ship: ShipSnapshot): Promise<TickResult | null> {
+  private async advance(task: ShipTask, ship: ShipSnapshot, purchase: PurchaseGuard): Promise<TickResult | null> {
     const { clients, clock, contracts } = this.deps;
     if (task.cycleId === null) throw new Error(`task of ${task.shipSymbol} has no cycle identity`);
     const labelled = clients.forWork({ kind: task.taskKind, cycle: task.cycleId, contract: task.contractId });
@@ -723,7 +798,7 @@ export class FleetScheduler {
       case "contract": {
         const contract = task.contractId === null ? null : await contracts.get(task.contractId);
         if (contract === null) throw new Error(`contract ${String(task.contractId)} not found for ship ${task.shipSymbol}`);
-        return advanceContractTask({ ...ctx, contract });
+        return advanceContractTask({ ...ctx, ...purchase, contract });
       }
     }
   }
@@ -1120,7 +1195,7 @@ export class FleetScheduler {
   private async applyHandWork(task: ShipTask, outcome: HandWork): Promise<boolean> {
     const { events, clock, pool } = this.deps;
     const contractId = task.contractId;
-    if (contractId === null || !this.isStillLive()) return false;
+    if (contractId === null || !this.keepsResult(task)) return false;
 
     const applied = await withTransaction(pool, async (client) => {
       const repo = new ContractRepo(client, clock);
@@ -1129,6 +1204,7 @@ export class FleetScheduler {
         case "fulfilled":
           if (!(await repo.settleAssigned(contractId))) return false;
           await tasks.save(idleTask(task));
+          await endConfirmedCycle(client, clock, task.shipSymbol, "completed");
           return true;
         case "delivered":
           await tasks.save({ ...task, phase: "CONTRACT_FULFILL", failureCount: 0, unrelatedFailureCount: 0 });
@@ -1158,7 +1234,7 @@ export class FleetScheduler {
   private async handleTickFailure(task: ShipTask, err: unknown): Promise<void> {
     const denied = await this.failTask(task, err);
     // After the write above, never inside it: an abandon followed by a take would release a contract twice (meta#137).
-    if (denied >= REPEATED_DENIED_THRESHOLD && this.isStillLive()) await this.takeAfterDenied(task.shipSymbol);
+    if (denied >= REPEATED_DENIED_THRESHOLD && this.keepsResult(task)) await this.takeAfterDenied(task.shipSymbol);
   }
 
   /**
@@ -1213,7 +1289,7 @@ export class FleetScheduler {
 
     // Same discard invariant as the success path: an abort or a switch to
     // shadow mode mid-flight must stop this failure from mutating ship_task.
-    if (!this.isStillLive()) return deniedCount;
+    if (!this.keepsResult(task)) return deniedCount;
 
     // Cargo already in the hold but not yet disposed of (extracted but not
     // sold, or purchased but not delivered) — abandoning the target now would
@@ -1239,6 +1315,7 @@ export class FleetScheduler {
         await new ContractRepo(client, clock).release(task.contractId, task.unitsDelivered);
       }
       await new ShipTaskRepo(client, clock).save(idleTask(task));
+      await endConfirmedCycle(client, clock, shipSymbol, "failed");
     });
     // Refused, not an outage: the same ship gets other work for a while (meta#457). Not on `malformed`: a rolling
     // deploy answers 404 and would hold half the fleet's targets.

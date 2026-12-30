@@ -1,3 +1,4 @@
+import { ConfirmedCycles } from "../confirmedCycles";
 import type { Pool } from "pg";
 import { AutopilotState } from "../autopilotState";
 import { configFromEnv } from "../config";
@@ -195,7 +196,7 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
     const knobs = new KnobRepo(pool);
     const marketIntel = new MarketIntelRepo(pool, clock);
     const observations = new ObservationRepo(pool, clock);
-    const s = new FleetScheduler({
+    const s = new FleetScheduler({ confirmed: new ConfirmedCycles(),
       state,
       tasks,
       events: new EventLog(pool, clock),

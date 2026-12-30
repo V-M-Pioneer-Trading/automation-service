@@ -1,3 +1,4 @@
+import { ConfirmedCycles } from "../confirmedCycles";
 import type { Pool } from "pg";
 import { AnomalyChecker } from "../anomaly";
 import { AutopilotState } from "../autopilotState";
@@ -97,7 +98,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
 
   const build = (clients: FakeClients = recordingClients(), replanIntervalMs = 300_000) => {
     const knobs = new KnobRepo(pool);
-    const s = new FleetScheduler({
+    const s = new FleetScheduler({ confirmed: new ConfirmedCycles(),
       state,
       tasks: new ShipTaskRepo(pool, clock),
       events: new EventLog(pool, clock),
@@ -405,7 +406,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
           return nextAssignment;
         },
       } as unknown as Planner;
-      const s = new FleetScheduler({
+      const s = new FleetScheduler({ confirmed: new ConfirmedCycles(),
         state,
         tasks: tasks(),
         events: new EventLog(pool, clock),

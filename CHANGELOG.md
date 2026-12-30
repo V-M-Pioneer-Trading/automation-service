@@ -8,6 +8,13 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## The scheduler can run one confirmed cycle in Shadow (meta#484, part 2 of 3)
+
+- In Shadow the one ship of a confirmed cycle is driven to the end of that cycle; every other ship is only previewed. No route confirms a cycle yet.
+- At most one purchase per confirmed cycle, also when its answer is lost. Nothing runs after a restart without a new confirmation. Arming Live takes a confirmed task over.
+- Task reads carry `confirmedCycle`, the evaluation a `stamp`; hand-control and `pauseState` treat a running cycle as Live. New events `cycle_confirmed` and `cycle_ended`.
+- Live sends what it sent before, with one database write before a purchase.
+
 ## The evaluation says what a press could confirm (meta#484, part 1 of 3)
 
 - `GET /planner/evaluation` carries `proposal` (what the planner would assign to an idle ship now) and `offOptions` (the options of a kind switched off by a weight of 0) per ship.

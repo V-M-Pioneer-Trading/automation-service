@@ -1,3 +1,4 @@
+import { ConfirmedCycles } from "../confirmedCycles";
 import type { Pool } from "pg";
 import { AutopilotState } from "../autopilotState";
 import { ContractRepo } from "../contractRepo";
@@ -107,7 +108,7 @@ describe("flight observations (meta#392)", () => {
     });
   };
   const tick = async (opts: { observations?: ObservationRepo; events?: EventLog } = {}) => {
-    const s = new FleetScheduler({
+    const s = new FleetScheduler({ confirmed: new ConfirmedCycles(),
       state,
       tasks: tasks(),
       events: opts.events ?? new EventLog(pool, clock),
