@@ -6,12 +6,14 @@
 import type { Express } from "express";
 import type { Pool } from "pg";
 import request from "supertest";
+import { startConfirmedCycle } from "../confirmedCycles";
 import { ContractRepo, type ContractRecord } from "../contractRepo";
 import { startContractTask } from "../contractTask";
 import { createPool, migrate } from "../db";
 import { autopilotRestored, stopSchedulers } from "../server";
 import { isIdle, ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
 import { forceFleetTick, stopBackgroundSchedulers } from "../testSupport/appHooks";
+import { withTransaction } from "../transaction";
 import { bearer, bearerWithoutScope, fleetControlOnlyBearer, inactiveBearer, machineBearer } from "../testSupport/authTokens";
 import { createTestApp } from "../testSupport/createTestApp";
 import { databaseUrl } from "../testSupport/databaseUrl";
@@ -527,6 +529,28 @@ describe("the press (meta#484)", () => {
       expect(posts().map((c) => c.url)).toEqual([`/contracts/${CONTRACT}/fulfill`]);
     });
 
+    it.each(["CONTRACT_TRAVEL_TO_MARKET", "CONTRACT_PURCHASE"] as const)("buys nothing with part of the load aboard, left at %s", async (phase) => {
+      const app = await startApp();
+      await seedTask({ phase });
+      world.load(world.ship, 10);
+
+      await press(app, await other(app, "contract", CONTRACT)).expect(200);
+      await until(app, async () => isIdle(await row()));
+
+      expect(sent("purchase")).toEqual([]);
+    });
+
+    it("is only the fulfil when all was delivered by hand before the fulfil phase", async () => {
+      const app = await startApp();
+      await seedTask({ phase: "CONTRACT_TRAVEL_TO_MARKET" });
+      world.contract.terms.deliver[0].unitsFulfilled = 100;
+
+      await press(app, await other(app, "contract", CONTRACT)).expect(200);
+      await until(app, async () => isIdle(await row()));
+
+      expect(posts().map((c) => c.url)).toEqual([`/contracts/${CONTRACT}/fulfill`]);
+    });
+
     it("owes what the task delivered plus what the game still wants", async () => {
       const app = await startApp();
       await seedTask({ unitsDelivered: 40 });
@@ -639,6 +663,20 @@ describe("the press (meta#484)", () => {
       expect((await evaluate(app)).offOptions.map((o) => o.kind)).toEqual(["mining"]);
     });
 
+    it("still holds back what other ships have yet to buy", async () => {
+      world.addShip(OTHER);
+      const app = await stuck();
+      const contracts = new ContractRepo(pool, clock);
+      const own = await contracts.get(CONTRACT);
+      if (own === null) throw new Error("no contract");
+      await contracts.record({ ...own, contractId: "cmother0000000000000000001", status: "accepted" });
+      const theirs = await contracts.claim("cmother0000000000000000001");
+      if (theirs === null) throw new Error("not claimed");
+      await tasks().save(startContractTask(await tasks().getOrCreate(OTHER), theirs));
+
+      expect(await evaluate(app)).toMatchObject({ proposal: null, options: [] });
+    });
+
     it("still holds the spend back from another ship", async () => {
       world.addShip(OTHER);
       const app = await stuck();
@@ -685,12 +723,13 @@ describe("the press (meta#484)", () => {
       done?: Promise<unknown>;
     }
     /** A second ship's confirmed step, held at the game, keeps the press waiting after its judgement. */
-    const judgedThen = async (move: (app: Express) => Promise<Moved>) => {
+    const judgedThen = async (move: (app: Express) => Promise<Moved>, seeded: () => Promise<unknown> = () => Promise.resolve()) => {
       world.addShip(OTHER);
       world.fieldType = "ASTEROID_FIELD";
       const app = await startApp();
       await press(app, await other(app, "mining", BELT), OTHER).expect(200);
       await seedTask();
+      await seeded();
       const body = await other(app, "contract", CONTRACT);
       world.ship.nav.status = "DOCKED";
       const release = world.hold("orbit");
@@ -765,6 +804,27 @@ describe("the press (meta#484)", () => {
     ])("%s", async (code, move) => {
       expect(await judgedThen(move)).toEqual(conflict(code));
       expect((await confirmations()).filter((c) => c.shipSymbol === SHIP)).toEqual([]);
+    });
+
+    it("outdated: an interrupted cycle ended meanwhile, by arming Live and Shadow again", async () => {
+      // Confirmed and never registered: interrupted. Arming Live ends it, which raises the stamp and moves nothing else.
+      const interrupted = () => withTransaction(pool, (client) => startConfirmedCycle(client, clock, SHIP, { actor: null, continued: false }));
+      const result = await judgedThen(async (app) => {
+        await arm(app, "live");
+        await arm(app);
+        return {};
+      }, interrupted);
+
+      expect(result).toEqual(conflict("outdated"));
+    });
+
+    it("outdated: a purchase was marked meanwhile", async () => {
+      const result = await judgedThen(async () => {
+        await pool.query("UPDATE ship_task SET cycle_id = 'c-1', bought_cycle = 'c-1' WHERE ship_symbol = $1", [SHIP]);
+        return {};
+      });
+
+      expect(result).toEqual(conflict("outdated"));
     });
   });
 
