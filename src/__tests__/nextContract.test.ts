@@ -8,6 +8,7 @@
 import type { Express } from "express";
 import type { Pool } from "pg";
 import request from "supertest";
+import { autopilotRestored } from "../server";
 import type { ConfirmedCycles } from "../confirmedCycles";
 import { startConfirmedCycle } from "../confirmedCycles";
 import { createPool, migrate } from "../db";
@@ -612,9 +613,10 @@ describe("ask for a contract when the game holds none (meta#511)", () => {
       }
     });
     /** A second process on the same database, which holds nothing in memory; `post` and `tick` go to it. */
-    const restart = () => {
+    const restart = async () => {
       apps.push(app);
       app = build();
+      await autopilotRestored(app);
     };
     /** A press with what a read shows now, which is the running request's own stamp. */
     const pressMidFlight = async () => {
@@ -632,7 +634,7 @@ describe("ask for a contract when the game holds none (meta#511)", () => {
       const release = hold(BODY);
       const first = press().then((r) => r);
       await sent();
-      if (restarted) restart();
+      if (restarted) await restart();
       const second = await pressMidFlight();
       expect([second.status, second.body]).toEqual([409, { error: { message: "already-sent" } }]);
       await finish(release, first);
@@ -644,7 +646,7 @@ describe("ask for a contract when the game holds none (meta#511)", () => {
       const release = hold(BODY);
       const first = press().then((r) => r);
       await sent();
-      if (restarted) restart();
+      if (restarted) await restart();
       await arm("live");
       clock.advance(31_000);
       await forceFleetTick(app);
@@ -657,7 +659,7 @@ describe("ask for a contract when the game holds none (meta#511)", () => {
       const release = hold(BODY);
       const first = forceFleetTick(app);
       await sent();
-      if (restarted) restart();
+      if (restarted) await restart();
       await arm("shadow");
       const second = await pressMidFlight();
       expect([second.status, second.body]).toEqual([409, { error: { message: "already-sent" } }]);
