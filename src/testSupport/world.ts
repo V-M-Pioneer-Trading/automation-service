@@ -15,7 +15,7 @@ export const T0 = new Date("2026-01-01T00:00:00Z");
 
 const shipAtMarket = (symbol: string) => ({
   symbol,
-  nav: { systemSymbol: "X1-TEST", waypointSymbol: MARKET, status: "DOCKED", route: { arrival: T0.toISOString() } },
+  nav: { systemSymbol: "X1-TEST", waypointSymbol: MARKET, status: "DOCKED", flightMode: "CRUISE", route: { arrival: T0.toISOString() } },
   cooldown: { expiration: null },
   fuel: { current: 100, capacity: 100 },
   cargo: { units: 0, capacity: 40, inventory: [] as { symbol: string; units: number }[] },

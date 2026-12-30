@@ -261,6 +261,58 @@ describe("a confirmed cycle (meta#484)", () => {
       expect((await taskRead(app)).confirmedCycle).toBe("none");
     });
 
+    it("buys nothing for a delivery its flight mode cannot reach, and ends out of range (meta#490)", async () => {
+      // 20 to the delivery point: 40 in BURN, on a tank of 30.
+      world.ship.nav.flightMode = "BURN";
+      world.ship.fuel = { current: 30, capacity: 30 };
+      const app = await startApp();
+      await seedContract(30);
+      await confirm(app);
+
+      await until(app, async () => isIdle(await row()));
+      await tick(app, 10);
+
+      expect(sent("purchase")).toHaveLength(0);
+      expect(sent("navigate")).toHaveLength(0);
+      expect((await contractRow()).status).toBe("accepted");
+      expect(await endings()).toEqual(["out-of-range"]);
+      expect(await events("delivery_out_of_range")).toEqual([expect.objectContaining({ shipSymbol: SHIP, contractId: CONTRACT })]);
+    });
+
+    it("in Live, gives such a contract back once and does not take it for the same ship again (meta#490)", async () => {
+      world.ship.nav.flightMode = "BURN";
+      world.ship.fuel = { current: 30, capacity: 30 };
+      const app = await startApp("live");
+      await seedContract(30);
+
+      await tick(app, 30);
+
+      expect(sent("purchase")).toHaveLength(0);
+      expect(await events("delivery_out_of_range")).toHaveLength(1);
+      expect((await contractRow()).status).toBe("accepted");
+      expect((await row()).contractId).toBeNull();
+    });
+
+    it("holds a given-back contract from that ship for an hour, even once it could fly there (meta#490)", async () => {
+      await pool.query("UPDATE knob SET value = 0 WHERE name IN ('mine.taskWeight', 'scout.creditsPerRefresh')");
+      world.ship.nav.flightMode = "BURN";
+      world.ship.fuel = { current: 30, capacity: 30 };
+      const app = await startApp("live");
+      await seedContract(30);
+      await tick(app, 3);
+      expect(await events("delivery_out_of_range")).toHaveLength(1);
+
+      // A CRUISE ship with a full tank of 100 could fly there: now only the hold is in the way.
+      world.ship.nav.flightMode = "CRUISE";
+      world.ship.fuel = { current: 100, capacity: 100 };
+      await tick(app, 5);
+      expect((await row()).contractId).toBeNull();
+
+      clock.advance(3_600_000);
+      await tick(app, 2);
+      expect((await row()).contractId).toBe(CONTRACT);
+    });
+
     it("includes the fulfil on the last delivery", async () => {
       const app = await startApp();
       await seedContract(30);

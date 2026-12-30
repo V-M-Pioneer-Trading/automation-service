@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { ContractRepo, type ContractRecord } from "../contractRepo";
+import { advanceContractTask, startContractTask } from "../contractTask";
 import { createPool, migrate } from "../db";
 import type { Contract, GameClients, ShipSnapshot, WaypointSummary } from "../gameClients";
 import { KnobRepo } from "../knobs";
@@ -269,5 +270,124 @@ describe("an accepted contract that is gone is not assigned (meta#473)", () => {
   it("no contract when the stored contracts cannot be read, and the other work goes on", async () => {
     offered = () => Promise.reject(new Error("copy down"));
     expect((await assign()).kind).toBe("mine");
+  });
+});
+
+// meta#490: the planner offers a contract exactly where the check before the purchase lets the ship buy, in every mode.
+describe("planner and purchase check agree for every flight mode (meta#490)", () => {
+  let pool: Pool;
+  let contracts: ContractRepo;
+  let planner: Planner;
+  let clients: GameClients;
+  let destination: number;
+  let bought: number;
+
+  const record: ContractRecord = {
+    contractId: "C-1",
+    tradeSymbol: "IRON_ORE",
+    destinationWaypoint: "X1-DEST",
+    unitsRequired: 10,
+    totalPayment: 100_000,
+    status: "accepted",
+    expectedProfit: 90_000,
+    cycleHours: 1,
+    travelDistance: 60,
+    procurementMarket: "X1-MARKET",
+    operatorAccepted: false,
+  };
+
+  beforeAll(async () => {
+    pool = createPool(databaseUrl());
+    await migrate(pool);
+  });
+  afterAll(async () => {
+    await pool.end();
+  });
+  beforeEach(async () => {
+    await resetDatabase(pool);
+    const clock = new FakeClock(NOW);
+    contracts = new ContractRepo(pool, clock);
+    destination = 60;
+    bought = 0;
+    clients = fakeGameClients({
+      getContracts: () => Promise.resolve(liveContracts("C-1")),
+      // Every waypoint sells FUEL, so a ship that flies stops also has its way out.
+      getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
+      getSystemWaypoints: () =>
+        Promise.resolve([
+          waypoint("X1-MARKET", "PLANET", 0, ["MARKETPLACE"]),
+          waypoint("X1-HALF", "PLANET", destination / 2, ["MARKETPLACE"]),
+          waypoint("X1-DEST", "PLANET", destination, ["MARKETPLACE"]),
+        ]),
+      getAgent: () => Promise.resolve({ credits: 1_000_000 }),
+      purchase: () => {
+        bought++;
+        return Promise.resolve({ data: { transaction: { totalPrice: 100 } } });
+      },
+    });
+    planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, clock), contracts, new MarketIntelRepo(pool, clock), new ShipTaskRepo(pool, clock));
+    await contracts.record(record);
+  });
+
+  const flying = (flightMode: string): ShipSnapshot => {
+    const ship = shipAt("NEAR", "X1-MARKET");
+    return { ...ship, nav: { ...ship.nav, flightMode } };
+  };
+  const offers = async (ship: ShipSnapshot) => (await planner.assignTarget({ ship, now: NOW, fleet: [ship] })).kind === "contract";
+  const buys = async (ship: ShipSnapshot) => {
+    const clock = new FakeClock(NOW);
+    const idle = await new ShipTaskRepo(pool, clock).getOrCreate(ship.symbol);
+    const task = { ...startContractTask(idle, record), phase: "CONTRACT_PURCHASE" as const };
+    const result = await advanceContractTask({ task, ship, clients, clock, contract: record });
+    expect(result?.giveBack === true).toBe(bought === 0);
+    return bought === 1;
+  };
+
+  // A tank of 100, a refuel point half way. Only CRUISE flies stops; BURN burns twice the distance, DRIFT 1 a flight.
+  it.each([
+    ["CRUISE", 150, true],
+    ["CRUISE", 90, true],
+    ["BURN", 50, true],
+    ["BURN", 60, false],
+    ["DRIFT", 150, true],
+    ["STEALTH", 90, true],
+    ["STEALTH", 150, false],
+  ])("%s, %i to the delivery point: offered and bought alike (%s)", async (mode, distance, can) => {
+    destination = distance;
+    expect(await offers(flying(mode))).toBe(can);
+    expect(await buys(flying(mode))).toBe(can);
+  });
+
+  it.each(["BURN", "STEALTH", "DRIFT"])("discovery judges the route as in CRUISE: %s declines nothing for good", async (mode) => {
+    destination = 150;
+    const context = await planner.loadContext("X1", []);
+    const offered: Contract = {
+      ...liveContracts("C-2")[0],
+      terms: {
+        deadline: "2099-01-01T00:00:00Z",
+        payment: { onAccepted: 0, onFulfilled: 100_000 },
+        deliver: [{ tradeSymbol: "IRON_ORE", destinationSymbol: "X1-DEST", unitsRequired: 10, unitsFulfilled: 0 }],
+      },
+    };
+    const markets = [{ symbol: "X1-MARKET", tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 8, purchasePrice: 10 }] }];
+    const evaluate = (flightMode: string) => planner.evaluateContract({ contract: offered, ship: flying(flightMode), context, markets });
+    expect(evaluate(mode)).toMatchObject({ procurementMarket: "X1-MARKET", expectedProfit: evaluate("CRUISE").expectedProfit });
+  });
+
+  it("a BURN ship does not mine a field more than half a tank away", async () => {
+    destination = 60;
+    const context = await planner.loadContext("X1", []);
+    const field = waypoint("X1-BELT", "ASTEROID_FIELD", -60);
+    const { options } = planner.evaluateShip({
+      ship: flying("BURN"),
+      task: null,
+      taskContract: null,
+      context: { ...context, waypoints: [...context.waypoints, field], routeWaypoints: [...context.routeWaypoints, { symbol: "X1-BELT", x: -60, y: 0, hasFuelStation: false }] },
+      accepted: [],
+      marketIntel: [],
+      claimedMarkets: new Set(),
+      now: NOW,
+    });
+    expect(options.map((o) => o.kind)).not.toContain("mining");
   });
 });
