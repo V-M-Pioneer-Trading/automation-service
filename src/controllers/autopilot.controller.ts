@@ -15,7 +15,7 @@ import { cannotDo, unableOf, type UnableKind } from "../shipCapability";
 import type { ShipSnapshot } from "../gameClients";
 import { ShipTaskRepo, type ShipTask as ShipTaskRow, type TaskKind } from "../shipTaskRepo";
 import { withTransaction } from "../transaction";
-import { autopilotOf, clampLimit, HttpError, type AutopilotDeps, type ErrorBody } from "./support";
+import { autopilotOf, clampLimit, goneOf, HttpError, isPublicRead, readQueuesOf, type AutopilotDeps, type ErrorBody } from "./support";
 
 export interface AutopilotSnapshot {
   status: AutopilotStatus;
@@ -142,6 +142,8 @@ const isPinnableKind = (kind: unknown): kind is TaskKind => PINNABLE_KINDS.some(
  * need `fleet:control`. Every change goes through the lifecycle, which
  * persists it and queues it behind the restore and behind any other change.
  *
+ * The reads that query the database wait their turn in a queue (meta#533, readQueue.ts); `status` answers from memory.
+ *
  * Query and body are read here, not bound by tsoa: a typed binding would
  * answer its own 400 for input this service has always accepted (a repeated
  * `limit`, a non-object body).
@@ -189,36 +191,43 @@ export class AutopilotController extends Controller {
 
   /** The newest events, newest first. `limit` defaults to 100 and is capped at 1000; anything unusable is the default. */
   @Extension("x-auth", "public")
+  @Response<ErrorBody>(503, "too many reads are waiting: Retry-After says when to ask again")
   @Get("events")
   public async events(@Request() req: ExpressRequest, @Query() limit?: unknown): Promise<EventsAnswer> {
-    return { events: await autopilotOf(req).events.list(clampLimit(limit, 100, MAX_EVENTS_LIMIT)) };
+    return { events: await readQueuesOf(req).stored.run(goneOf(req), () => autopilotOf(req).events.list(clampLimit(limit, 100, MAX_EVENTS_LIMIT))) };
   }
 
   /** The task of every ship that has one, ordered by ship symbol: what the single read answers, for all ships at once. An empty list is a fleet with no tasks, not an error. Served only when the service has a fleet scheduler (mining configured). */
   @Extension("x-auth", "public")
+  @Response<ErrorBody>(503, "too many reads are waiting: Retry-After says when to ask again")
   @Get("ships")
   public async ships(@Request() req: ExpressRequest): Promise<ShipTasksAnswer> {
     const deps = autopilotOf(req);
     await deps.lifecycle.restored.catch(() => undefined);
-    const rows = await deps.tasks.listAll();
-    // One state read for the whole list, after the rows: a status change landing meanwhile is shown as what it is now.
-    return { tasks: await withUnable(deps, rows) };
+    return await readQueuesOf(req).ships.shared(goneOf(req), async () => {
+      const rows = await deps.tasks.listAll();
+      // One state read for the whole list, after the rows: a status change landing meanwhile is shown as what it is now.
+      return { tasks: await withUnable(deps, rows) };
+    });
   }
 
   /** The task a ship is on. Served only when the service has a fleet scheduler (mining configured). */
   @Extension("x-auth", "public")
   @Get("ships/{shipSymbol}")
   @Response<ErrorBody>(404, "no task for this ship yet")
+  @Response<ErrorBody>(503, "too many reads are waiting: Retry-After says when to ask again")
   public async ship(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<ShipTaskAnswer> {
     const deps = autopilotOf(req);
     await deps.lifecycle.restored.catch(() => undefined);
-    const row = await deps.tasks.get(shipSymbol);
-    if (row === null) {
-      throw new HttpError(404, "no task for this ship yet");
-    }
-    // One ship: one stored-copy read of it, after the row (a 404 costs no call); failing open like the list.
-    const copyShip = await deps.readShip?.(shipSymbol, UNABLE_READ_TIMEOUT_MS).catch(() => undefined);
-    return { task: { ...withPauseState(deps, [row])[0], unable: unableOfCopy(copyShip) } };
+    return await readQueuesOf(req).ship.run(goneOf(req), async () => {
+      const row = await deps.tasks.get(shipSymbol);
+      if (row === null) {
+        throw new HttpError(404, "no task for this ship yet");
+      }
+      // One ship: one stored-copy read of it, after the row (a 404 costs no call); failing open like the list.
+      const copyShip = await deps.readShip?.(shipSymbol, UNABLE_READ_TIMEOUT_MS).catch(() => undefined);
+      return { task: { ...withPauseState(deps, [row])[0], unable: unableOfCopy(copyShip) } };
+    });
   }
 
   /**
@@ -353,13 +362,13 @@ export class AutopilotController extends Controller {
   @Get("contracts")
   @Response<ErrorBody>(404, "the service has no fleet scheduler")
   @Response<ErrorBody>(502, "a store the read needs did not answer")
-  @Response<ErrorBody>(503, "the stored copy does not exist yet")
+  @Response<ErrorBody>(503, "the stored copy does not exist yet, or too many reads are waiting: then Retry-After says when to ask again")
   public async contractDecisions(@Request() req: ExpressRequest): Promise<ContractDecisionsAnswer> {
     this.setHeader("Cache-Control", "no-store");
     // Never null here: the route is not registered without a scheduler (server.ts).
     const decisions = autopilotOf(req).contractDecisions;
     if (decisions === null) throw new HttpError(404, "not found");
-    return { contracts: await answering(() => decisions.list()) };
+    return await readQueuesOf(req).contracts.shared(goneOf(req), async () => ({ contracts: await answering(() => decisions.list()) }));
   }
 
   /**
@@ -395,14 +404,16 @@ export class AutopilotController extends Controller {
   /**
    * May an operator act on this ship by hand right now? fleet-service and agent-service ask before every gated hand
    * action, so the rule lives only here (`handControlVerdict`). Waits for the restore like `status`; never creates a
-   * row (no row reads as not manual) and calls no upstream service.
+   * row (no row reads as not manual) and calls no upstream service. A public read of it waits its turn; a service's does not.
    */
   @Extension("x-auth", "public")
+  @Response<ErrorBody>(503, "too many reads are waiting: Retry-After says when to ask again")
   @Get("ships/{shipSymbol}/hand-control")
   public async handControl(@Request() req: ExpressRequest, @Path() shipSymbol: string): Promise<HandControlAnswer> {
     const { lifecycle, state, tasks, confirmed } = autopilotOf(req);
     await lifecycle.restored.catch(() => undefined);
-    const row = await tasks.get(shipSymbol);
+    const readRow = () => tasks.get(shipSymbol);
+    const row = isPublicRead(req) ? await readQueuesOf(req).handControl.run(goneOf(req), readRow) : await readRow();
     const manual = row?.manual ?? false;
     // Read after the row, so a take that lands in between is seen as manual and a status change as what it is now.
     const status = state.getStatus();

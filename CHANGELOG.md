@@ -8,6 +8,12 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## A limit for the public reads (meta#533)
+
+- The public reads of the database wait in bounded queues, one read at a time each; one too many is a `503` with `Retry-After`. The ship list and the contracts list share the read that waits.
+- The services' own hand-control reads do not wait there, and neither do the scheduler and the operator's actions.
+- The database pool is larger, and a read that also asks another service asks it before Postgres.
+
 ## The operator acknowledges a problem (meta#513)
 
 - New `POST /anomalies/acknowledge` and `/anomalies/unacknowledge` (`fleet:control`), body `{ dedupeKey }`. Digest anomalies carry `acknowledgement`.

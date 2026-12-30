@@ -5,7 +5,7 @@ import type { Anomaly as DetectedAnomaly } from "../anomaly";
 import { PROBLEM_GAP_MINUTES, type Acknowledgement } from "../anomalyAcknowledgement";
 import { SCOPE_FLEET_CONTROL } from "../auth";
 import type { EventLogEntry } from "../eventLog";
-import { clampLimit, HttpError, observabilityOf, type ErrorBody } from "./support";
+import { clampLimit, goneOf, HttpError, observabilityOf, readQueuesOf, type ErrorBody } from "./support";
 
 /** Nothing computes one any more (meta#476); the shape stays in the spec until its readers stop asking for `rollups`. */
 export interface MetricsRollup {
@@ -143,6 +143,7 @@ const NOTABLE_EVENT_TYPES = [
 export class ObservabilityController extends Controller {
   /** Recent events, as context for the AI supervisor. `eventLimit` (default 20, max 100); anything unusable is the default. `rollups` is always empty and `rollupLimit` is ignored (meta#476). */
   @Extension("x-auth", "public")
+  @Response<ErrorBody>(503, "too many reads are waiting: Retry-After says when to ask again")
   @Get("metrics/context")
   public async metricsContext(
     @Request() req: ExpressRequest,
@@ -150,11 +151,15 @@ export class ObservabilityController extends Controller {
     @Query() eventLimit?: unknown
   ): Promise<MetricsContextAnswer> {
     const { events } = observabilityOf(req);
-    return { rollups: [], events: await events.list(clampLimit(eventLimit, DEFAULT_CONTEXT_EVENT_LIMIT, MAX_CONTEXT_EVENT_LIMIT)) };
+    return await readQueuesOf(req).stored.run(goneOf(req), async () => ({
+      rollups: [],
+      events: await events.list(clampLimit(eventLimit, DEFAULT_CONTEXT_EVENT_LIMIT, MAX_CONTEXT_EVENT_LIMIT)),
+    }));
   }
 
   /** Anomalies and notable events inside a window. `windowMinutes` (default 60, max 10080), `anomalyLimit` (default 50, max 200), `eventLimit` (default 50, max 100); anything unusable is the default. */
   @Extension("x-auth", "public")
+  @Response<ErrorBody>(503, "too many reads are waiting: Retry-After says when to ask again")
   @Get("anomalies/digest")
   public async anomaliesDigest(
     @Request() req: ExpressRequest,
@@ -165,11 +170,13 @@ export class ObservabilityController extends Controller {
     const { anomalies, acknowledgements, events, clock } = observabilityOf(req);
     const window = clampLimit(windowMinutes, PROBLEM_GAP_MINUTES, MAX_DIGEST_WINDOW_MINUTES);
     const since = new Date(clock.now().getTime() - window * 60_000);
-    const [found, notableEvents] = await Promise.all([
-      anomalies.listSince(since, clampLimit(anomalyLimit, DEFAULT_DIGEST_ANOMALY_LIMIT, MAX_ANOMALIES_LIMIT)),
-      events.listSince(since, clampLimit(eventLimit, DEFAULT_DIGEST_EVENT_LIMIT, MAX_CONTEXT_EVENT_LIMIT), NOTABLE_EVENT_TYPES),
-    ]);
-    return { anomalies: await acknowledgements.mark(found), events: notableEvents };
+    return await readQueuesOf(req).stored.run(goneOf(req), async () => {
+      const [found, notableEvents] = await Promise.all([
+        anomalies.listSince(since, clampLimit(anomalyLimit, DEFAULT_DIGEST_ANOMALY_LIMIT, MAX_ANOMALIES_LIMIT)),
+        events.listSince(since, clampLimit(eventLimit, DEFAULT_DIGEST_EVENT_LIMIT, MAX_CONTEXT_EVENT_LIMIT), NOTABLE_EVENT_TYPES),
+      ]);
+      return { anomalies: await acknowledgements.mark(found), events: notableEvents };
+    });
   }
 
   /** Acknowledges the problem with this `dedupeKey` while the digest lists it. It stays acknowledged as long as it goes on firing. */

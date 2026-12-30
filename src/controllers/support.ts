@@ -18,6 +18,7 @@ import type { EventLog } from "../eventLog";
 import type { ShipSnapshot } from "../gameClients";
 import type { KnobRepo } from "../knobs";
 import type { Press } from "../press";
+import type { Gone, ReadQueues } from "../readQueue";
 import type { ObservationRepo } from "../observations";
 import type { FleetScheduler } from "../scheduler";
 import type { ShipTaskRepo } from "../shipTaskRepo";
@@ -41,6 +42,21 @@ export class HttpError extends Error {
     super(message);
   }
 }
+
+export const READ_QUEUES_LOCAL = "readQueues";
+
+/** The queues of the public reads (meta#533). */
+export const readQueuesOf = (req: Request): ReadQueues => req.app.locals[READ_QUEUES_LOCAL] as ReadQueues;
+
+/** Whether the caller has hung up. */
+export const goneOf = (req: Request): Gone => () => req.socket.destroyed;
+
+/**
+ * Whether the request came in through the edge proxy (meta#533): the edge proxy marks what it passes on with
+ * `X-Forwarded-For` (an empty value counts), and the services' own calls carry none. The edge must keep setting it.
+ * It decides only whether the hand-control verdict waits, never who may read.
+ */
+export const isPublicRead = (req: Request): boolean => req.headers["x-forwarded-for"] !== undefined;
 
 /** What the autopilot controller needs from the app (server.ts puts it in app.locals). */
 export interface AutopilotDeps {

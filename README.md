@@ -918,6 +918,13 @@ instance, does not count; one ship's failed step does. Armed with no completed t
 `503`, so right after a restart it is `503` until the first tick. CloudFront does not forward this path: a timer on the
 host asks the container directly.
 
+**Limits on the public reads** (meta#533). Every public read of the database waits its turn: one read at a time per queue,
+at most 40 waiting, and one more is a `503` with `Retry-After`. The queues are: events, knobs, model, metrics context and
+digest together; the ship list; one ship; the contracts list; the evaluation; the hand-control verdict. Callers of the ship
+list or the contracts list who arrive while a read of it is waiting get that read's answer. The other services' own
+hand-control reads, the scheduler and the operator's actions do not wait in these queues. `status` and the health reads are
+not limited.
+
 [`openapi.json`](openapi.json) describes every route of the service, with the requirement of each in `x-auth` and, as an OpenAPI
 `security` requirement, the scope on the `clerk` bearer scheme (none for a public read). On every push to `main` that passes the tests, CI proposes it to the `openapi/` folder of the
 [meta](https://github.com/V-M-Pioneer-Trading/meta) repository as `openapi/automation-service.json`.

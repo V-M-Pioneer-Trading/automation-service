@@ -136,7 +136,9 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[], rea
   const { clients, planner, tasks, contracts, marketIntel, clock } = deps;
   // First, so a cycle that changes during the reads below leaves an old stamp on the answer, never a new one on old data.
   const stampOf = await deps.stamps();
-  const [copy, systems, rows] = await Promise.all([reads?.ships ?? clients.getShips(), clients.getKnownSystems(), tasks.listAll()]);
+  // The other services first, then Postgres: a failed read of theirs leaves no query running behind the answer (meta#533).
+  const [copy, systems] = await Promise.all([reads?.ships ?? clients.getShips(), clients.getKnownSystems()]);
+  const rows = await tasks.listAll();
   const ships = new Map(copy.map((s) => [s.symbol, s]));
   const taskOf = new Map<string, ShipTask>(rows.map((t) => [t.shipSymbol, t]));
   const charted = new Set(systems.filter((s) => s.charted).map((s) => s.symbol));

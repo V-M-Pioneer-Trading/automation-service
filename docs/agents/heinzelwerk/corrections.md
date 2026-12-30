@@ -130,3 +130,7 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-30 README.md: was (no entry) → now acknowledging a problem, its retention and its two routes, see src/anomalyAcknowledgement.ts; why: meta#513
 - 2026-12-30 CLAUDE.md: was (no entry) → now module map row for `anomalyAcknowledgement.ts`, see src/anomalyAcknowledgement.ts; why: meta#513
 - 2026-12-30 CHANGELOG.md: was (no entry) → now entry for acknowledgements, see src/anomalyAcknowledgement.ts; why: meta#513
+- 2026-12-30 CLAUDE.md:72: was "(no row)" → now "(row readQueue.ts)", see src/readQueue.ts:1; why: new module (meta#533)
+- 2026-12-30 CLAUDE.md:95: was "(no invariant)" → now "**The public reads are limited** (meta#533)", see src/readQueue.ts:1; why: new invariant (meta#533)
+- 2026-12-30 README.md:905: was "(no paragraph)" → now "**Limits on the public reads** (meta#533)", see src/readQueue.ts:1; why: the public reads are limited (meta#533)
+- 2026-12-30 CHANGELOG.md:11: was "(no entry)" → now "## A limit for the public reads (meta#533)", see src/readQueue.ts:1; why: CLAUDE.md Conventions ask for an entry
