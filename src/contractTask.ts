@@ -20,14 +20,6 @@ import {
   withPhase,
 } from "./taskFsm";
 
-/**
- * CONTRACT_TRAVEL_TO_MARKET → CONTRACT_PURCHASE → CONTRACT_TRAVEL_TO_DESTINATION
- *   → CONTRACT_DELIVER → CONTRACT_FULFILL → idle
- *
- * Buys and delivers up to cargo capacity per round trip, looping back through
- * CONTRACT_TRAVEL_TO_MARKET while units are still owed. Only the contract's
- * first deliverable is worked — see README.
- */
 /** What the scheduler knows about this step's purchase (meta#484). */
 export interface PurchaseGuard {
   /** A confirmed cycle already sent its purchase and the row has not moved on: its outcome is unknown, nothing is bought again. */
@@ -36,6 +28,14 @@ export interface PurchaseGuard {
   beforePurchase?: () => Promise<void>;
 }
 
+/**
+ * CONTRACT_TRAVEL_TO_MARKET → CONTRACT_PURCHASE → CONTRACT_TRAVEL_TO_DESTINATION
+ *   → CONTRACT_DELIVER → CONTRACT_FULFILL → idle
+ *
+ * Buys and delivers up to cargo capacity per round trip, looping back through
+ * CONTRACT_TRAVEL_TO_MARKET while units are still owed. Only the contract's
+ * first deliverable is worked — see README.
+ */
 export async function advanceContractTask(ctx: TaskContext & { contract: ContractRecord } & PurchaseGuard): Promise<TickResult | null> {
   const waiting = resolveWaitIfElapsed(ctx, "contract");
   if (waiting !== undefined) return waiting;

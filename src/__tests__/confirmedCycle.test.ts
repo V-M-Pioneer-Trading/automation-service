@@ -337,6 +337,31 @@ describe("a confirmed cycle (meta#484)", () => {
     });
   });
 
+  describe("a failed cycle-end save", () => {
+    it("after a fulfil does not leave the ship fulfilling for good", async () => {
+      let broken = false;
+      const app = await newApp(makeFlakyPool(pool, (sql) => broken && sql.includes("confirmed_cycle = NULL")));
+      await arm(app);
+      world.ship.nav.status = "DOCKED";
+      world.ship.nav.waypointSymbol = DEST;
+      await seedContract(100, { phase: "CONTRACT_FULFILL", unitsDelivered: 100 });
+      await confirm(app);
+      broken = true;
+      await tick(app);
+      expect(sent("fulfill")).toHaveLength(1);
+      expect((await contractRow()).status).toBe("assigned");
+      world.refused.set("fulfill", 400); // the game has fulfilled it already
+
+      await tick(app, 30);
+
+      // The one retry the game refuses, which the stored copy explains.
+      expect(sent("fulfill")).toHaveLength(2);
+      expect(isIdle(await row())).toBe(true);
+      expect((await contractRow()).status).toBe("fulfilled");
+      expect(await endings()).toEqual(["completed"]);
+    });
+  });
+
   describe("at most one purchase", () => {
     it("is not sent again when its answer is lost and the copy stays old", async () => {
       const app = await startApp();
@@ -407,6 +432,87 @@ describe("a confirmed cycle (meta#484)", () => {
 
       expect(sent("purchase")).toHaveLength(1);
     });
+
+    it("keeps the mark of a lost purchase when a retry is refused", async () => {
+      const app = await startApp("live");
+      await seedContract();
+      world.lost.add("purchase");
+      await until(app, () => sent("purchase").length === 1);
+      world.lost.delete("purchase");
+      world.refused.set("purchase", 400);
+      await until(app, () => sent("purchase").length === 2);
+      world.refused.delete("purchase");
+      await arm(app);
+      await confirm(app);
+
+      await tick(app, 10);
+
+      expect(sent("purchase")).toHaveLength(2);
+    });
+
+    /** The mark write hangs on the ship's row until `meanwhile` is done. */
+    const markHangs = async (app: Express, meanwhile: () => Promise<void>) => {
+      const locker = await pool.connect();
+      try {
+        await locker.query("BEGIN");
+        await locker.query("SELECT 1 FROM ship_task WHERE ship_symbol = $1 FOR UPDATE", [SHIP]);
+        const ticking = tick(app);
+        const waiting = "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+        while ((await pool.query(waiting)).rowCount === 0) await new Promise((r) => setImmediate(r));
+        await meanwhile();
+        await locker.query("COMMIT");
+        await ticking;
+      } finally {
+        locker.release();
+      }
+    };
+    const status = async (app: Express) => ((await request(app).get(`${BASE}/status`)).body as { status: string }).status;
+    /** A confirmed cycle whose next step is the purchase, the ship already docked. */
+    const atPurchase = async () => {
+      const app = await startApp();
+      world.ship.nav.status = "DOCKED";
+      await seedContract(100, { phase: "CONTRACT_PURCHASE", cycleId: "c-1" });
+      await confirm(app);
+      return app;
+    };
+
+    it.each(["abort", "pause"])("sends nothing when %s lands while the mark is being written, and buys once confirmed or armed again", async (stop) => {
+      const app = await atPurchase();
+      let stopping: Promise<unknown> = Promise.resolve();
+
+      await markHangs(app, async () => {
+        stopping = post(app, stop).then((r) => r);
+        while ((await status(app)) === "armed") await new Promise((r) => setImmediate(r));
+      });
+      await stopping;
+
+      expect(sent("purchase")).toEqual([]);
+      expect((await pool.query("SELECT bought_cycle FROM ship_task")).rows).toEqual([{ bought_cycle: null }]);
+      expect(await row()).toMatchObject({ phase: "CONTRACT_PURCHASE", failureCount: 0, unrelatedFailureCount: 0 });
+      await arm(app);
+      if (stop === "abort") await confirm(app);
+      await tick(app);
+      expect(sent("purchase")).toHaveLength(1);
+    });
+
+    it("sends nothing when the ship is taken while the mark is being written", async () => {
+      const app = await atPurchase();
+      let taking: Promise<unknown> = Promise.resolve();
+
+      await markHangs(app, () => {
+        // The take's own write queues on the same row, behind the mark's.
+        taking = post(app, `ships/${SHIP}/manual`).then((r) => r);
+        return waitForLocks(2);
+      });
+      await taking;
+
+      expect(sent("purchase")).toEqual([]);
+      expect(isIdle(await row())).toBe(true);
+    });
+    const waitForLocks = async (n: number) => {
+      const waiting = "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+      while (((await pool.query(waiting)).rowCount ?? 0) < n) await new Promise((r) => setImmediate(r));
+    };
 
     it("sends no purchase and counts nothing against the target when the mark cannot be written", async () => {
       const app = await newApp(makeFlakyPool(pool, (sql) => sql.includes("SET bought_cycle = $2")));
@@ -506,6 +612,18 @@ describe("a confirmed cycle (meta#484)", () => {
 
       expect(posts()).toEqual([]);
       expect(await endings()).toEqual(["taken-over-by-live"]);
+    });
+
+    it("leaves nothing running for shadow after arming Live, without a restart", async () => {
+      const app = await startApp();
+      await seedContract();
+      await confirm(app);
+      await arm(app, "live");
+      await arm(app);
+
+      await tick(app, 10);
+
+      expect(posts()).toEqual([]);
     });
 
     it("is over when the operator takes the ship, the contract released", async () => {

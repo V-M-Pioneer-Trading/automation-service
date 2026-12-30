@@ -91,6 +91,9 @@ export const UNRELATED_FAILURE_RETRY_MULTIPLIER = 100;
  */
 export const REPEATED_DENIED_THRESHOLD = 5;
 
+/** The step's purchase was not sent after all: nothing is saved or counted. */
+class StoodDown extends Error {}
+
 /** The answers to a purchase that prove nothing was bought (meta#484); `unavailable` and our own errors do not. */
 const NOTHING_BOUGHT: ReadonlySet<FailureVerdict> = new Set(["rejected", "denied", "malformed", "credentials"]);
 
@@ -439,6 +442,12 @@ export class FleetScheduler {
     return state.getStatus() !== "aborted" && (state.getMode() === "live" || confirmed.runs(task.shipSymbol, task.cycleId));
   }
 
+  private async stoodDown(task: ShipTask): Promise<boolean> {
+    // A locking read: a take queued behind the mark write is then seen. Status last, it can change while this waits.
+    const row = await this.deps.tasks.getForUpdate(task.shipSymbol);
+    return row?.manual === true || this.deps.state.getStatus() === "paused" || !this.keepsResult(task);
+  }
+
   private isArmedLive(): boolean {
     const { state } = this.deps;
     return state.getStatus() === "armed" && state.getMode() === "live";
@@ -657,11 +666,13 @@ export class FleetScheduler {
     }
     // The mark is written in Live too: a task left by Live can be continued by a press. Live never reads it.
     const { cycleId } = task;
-    let mark: "none" | "written" | "failed" = "none";
+    let mark: "none" | "failed" | "new" | "earlier" = "none";
+    const confirmedStep = this.deps.confirmed.runs(shipSymbol, cycleId);
     const beforePurchase = async (): Promise<void> => {
       mark = "failed";
-      await markPurchaseSent(this.deps.pool, shipSymbol, cycleId);
-      mark = "written";
+      mark = (await markPurchaseSent(this.deps.pool, shipSymbol, cycleId)) ? "new" : "earlier";
+      // The write can wait on the row (meta#484): a confirmed cycle sends nothing once stopped or taken meanwhile.
+      if (confirmedStep && (await this.stoodDown(task))) throw new StoodDown();
     };
     let result: TickResult | null;
     try {
@@ -671,7 +682,10 @@ export class FleetScheduler {
       // Like a failed `ensureCycle`: nothing was sent, so nothing counts against the target.
       // (The casts undo the compiler's narrowing: the callback assigns `mark`.)
       if ((mark as string) === "failed") throw err;
-      if ((mark as string) === "written" && NOTHING_BOUGHT.has(verdictOf(err))) await clearPurchaseMark(this.deps.pool, shipSymbol);
+      // Only this send is known not to have bought: an earlier one's mark stays (meta#484).
+      const unsent = err instanceof StoodDown;
+      if ((mark as string) === "new" && (unsent || NOTHING_BOUGHT.has(verdictOf(err)))) await clearPurchaseMark(this.deps.pool, shipSymbol);
+      if (unsent) return;
       // A refusal the stored copy explains (meta#304) is applied, not counted.
       if (await this.reconcileHandWork(task)) return;
       await this.handleTickFailure(task, err);
@@ -712,13 +726,10 @@ export class FleetScheduler {
     }
     this.stalls.delete(shipSymbol);
 
-    if (result.event === "contract_fulfilled" && task.contractId !== null) {
-      await this.deps.contracts.setStatus(task.contractId, "fulfilled");
-    }
     // Any successful action clears both consecutive-failure counts.
     const saved = { ...result.task, failureCount: 0, unrelatedFailureCount: 0 };
     // No identity any more: the cycle is over (a finished cycle, a delivered or skipped trip).
-    if (saved.cycleId === null) await this.saveCycleEnd(saved);
+    if (saved.cycleId === null) await this.saveCycleEnd(saved, result.event === "contract_fulfilled" ? task.contractId : null);
     else await tasks.save(saved);
     noteDelivered(walk, task, result.task);
     // Observations and the event land after the task write, so anything
@@ -733,11 +744,13 @@ export class FleetScheduler {
    * goes back owing what was not delivered (a fulfilled one is no longer `assigned`) and the ship is free. Not
    * confirmed any more (Live took the task over meanwhile), it is the plain save.
    */
-  private async saveCycleEnd(task: ShipTask): Promise<void> {
+  private async saveCycleEnd(task: ShipTask, fulfilled: string | null): Promise<void> {
     const { pool, clock } = this.deps;
     await withTransaction(pool, async (client) => {
       const repo = new ShipTaskRepo(client, clock);
       await repo.getForUpdate(task.shipSymbol);
+      // With the end of the task or not at all (meta#484): a fulfilled row under a task that still fulfils never ends.
+      if (fulfilled !== null) await new ContractRepo(client, clock).setStatus(fulfilled, "fulfilled");
       if (!(await confirmedShips(client)).includes(task.shipSymbol)) return repo.save(task);
       // A partly delivered contract is still on the row; a finished cycle's row is idle already.
       if (task.taskKind === "contract" && task.contractId !== null) {

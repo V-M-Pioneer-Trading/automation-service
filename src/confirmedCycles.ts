@@ -10,11 +10,10 @@
  * - `confirm_stamp`: raised at every start, continuation and end; with `r` while running, the evaluation's `stamp`.
  * - `bought_cycle`: the identity a purchase was sent for, written before the send.
  */
-import { randomUUID } from "crypto";
 import type { Pool, PoolClient } from "pg";
 import type { Clock } from "./clock";
 import { EventLog } from "./eventLog";
-import type { TaskKind } from "./shipTaskRepo";
+import { ShipTaskRepo, type TaskKind } from "./shipTaskRepo";
 
 export type CycleOutcome = "completed" | "failed" | "taken" | "replaced" | "taken-over-by-live" | "ship-gone";
 
@@ -46,10 +45,11 @@ export async function startConfirmedCycle(
   shipSymbol: string,
   by: { actor: string | null; continued: boolean }
 ): Promise<string> {
+  await new ShipTaskRepo(client, clock).ensureCycle(shipSymbol);
   const { rows } = await client.query<{ cycle_id: string; task_kind: TaskKind; contract_id: string | null; asteroid_waypoint: string | null }>(
-    `UPDATE ship_task SET cycle_id = COALESCE(cycle_id, $2), confirmed_cycle = COALESCE(cycle_id, $2), confirm_stamp = confirm_stamp + 1
+    `UPDATE ship_task SET confirmed_cycle = cycle_id, confirm_stamp = confirm_stamp + 1
      WHERE ship_symbol = $1 RETURNING cycle_id, task_kind, contract_id, asteroid_waypoint`,
-    [shipSymbol, randomUUID()]
+    [shipSymbol]
   );
   const [row] = rows;
   await new EventLog(client, clock).append("cycle_confirmed", {
@@ -83,8 +83,15 @@ export async function confirmedShips(pool: Pool | PoolClient): Promise<string[]>
   return rows.map((r) => r.ship_symbol);
 }
 
-export async function markPurchaseSent(pool: Pool, shipSymbol: string, cycle: string | null): Promise<void> {
-  await pool.query(`UPDATE ship_task SET bought_cycle = $2 WHERE ship_symbol = $1`, [shipSymbol, cycle]);
+/** True when this call set the mark; false when an earlier send of this cycle had, whose outcome may be unknown. */
+export async function markPurchaseSent(pool: Pool, shipSymbol: string, cycle: string | null): Promise<boolean> {
+  const { rows } = await pool.query<{ fresh: boolean }>(
+    `UPDATE ship_task t SET bought_cycle = $2
+       FROM (SELECT bought_cycle AS old FROM ship_task WHERE ship_symbol = $1 FOR UPDATE) before
+      WHERE t.ship_symbol = $1 RETURNING before.old IS DISTINCT FROM $2 AS fresh`,
+    [shipSymbol, cycle]
+  );
+  return rows.at(0)?.fresh === true;
 }
 
 /** For an answer that proves nothing was bought. */

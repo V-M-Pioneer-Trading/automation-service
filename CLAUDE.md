@@ -120,7 +120,7 @@ for callers who look there first.
   paused, each row its own unit and transaction (`dropGoneShipTask`, `manualTaskDrop.ts`), event
   `gone_ship_task_dropped`. The contract follows the stored copy (`goneContract`): there and inside its deadline ->
   released to `accepted`; fulfilled -> `fulfilled`; missing or expired -> stays `assigned`, never offered again. The
-  row's manual flag and pin stay. An empty ship list releases nothing, shadow writes nothing, and an unreadable copy
+  row's manual flag and pin stay. An empty ship list releases nothing, shadow writes only rows with a confirmed cycle, and an unreadable copy
   fails that row like a step. The stored contracts are read once and only for a contract task (no game call).
   **Known limit:** abandon and the operator's take still release a dead contract.
 - **One process drives the fleet.** `IntervalLoop`'s guard only covers this
@@ -365,7 +365,7 @@ for callers who look there first.
 - **Errors from the fleet read, the replan and other pre-FSM calls are infra errors**: the tick's own (fleet read,
   replan) are caught by the loop's `onError`, a ship step's by `stepShipIsolated`, each → `mining_tick_error` without
   a failure count. Only throws inside `advance()` count against the target.
-- **The autopilot is a second setter of the manual flag** (meta#137): in live mode, `handleTickFailure` takes the ship (`takeAfterDenied`) once its denied run, from its own `advance` only, reaches `REPEATED_DENIED_THRESHOLD` (`>=`, so a failed take retries on the next denial; no knob). It runs after the failure's own write (never inside `noteFailure`, or an abandon's stale write would follow the drop and release a contract twice), in one transaction: `takeManualControl`, `ship_manual_control_taken` `{ actor: AUTOPILOT_ACTOR ("system:autopilot"), reason: "repeated_denied" }` only when the flag changed, then `dropManualTask` always. It never calls `settled()` (it runs inside the unit in flight) and a throw is logged, never ends the walk. Shadow never takes; a denial from the fleet read, planner, discovery or a replan only alerts. Only the operator clears the flag (back route). A fleet-wide denial takes every ship.
+- **The autopilot is a second setter of the manual flag** (meta#137): in live mode or a running confirmed cycle, `handleTickFailure` takes the ship (`takeAfterDenied`) once its denied run, from its own `advance` only, reaches `REPEATED_DENIED_THRESHOLD` (`>=`, so a failed take retries on the next denial; no knob). It runs after the failure's own write (never inside `noteFailure`, or an abandon's stale write would follow the drop and release a contract twice), in one transaction: `takeManualControl`, `ship_manual_control_taken` `{ actor: AUTOPILOT_ACTOR ("system:autopilot"), reason: "repeated_denied" }` only when the flag changed, then `dropManualTask` always. It never calls `settled()` (it runs inside the unit in flight) and a throw is logged, never ends the walk. Shadow takes only a ship in a running confirmed cycle (meta#484); a denial from the fleet read, planner, discovery or a replan only alerts. Only the operator clears the flag (back route). A fleet-wide denial takes every ship.
 - **A manual ship is never driven** (meta#191). Its step looks the flag up
   first and returns, so no planner, shadow log, discovery
   or dispatch happens for it; `listIdle` and `listOtherShipSymbols` leave
