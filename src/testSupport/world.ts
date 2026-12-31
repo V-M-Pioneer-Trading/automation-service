@@ -77,6 +77,8 @@ export class World {
   /** The market's trade volume for IRON_ORE; unset, the stored row shows none. */
   volume: number | undefined;
   credits = 1_000_000;
+  /** Set: a purchase the game carries out leaves the balance at once. */
+  chargesPurchases = false;
   /** Runs after a read was answered, with its path: what happens between two reads. */
   afterRead: ((url: string) => void) | undefined;
   /** What the game did, whatever was answered. */
@@ -254,6 +256,7 @@ export class World {
       case "purchase":
         this.load(ship, ship.cargo.units + (sent.units ?? 0));
         this.unitsBought += sent.units ?? 0;
+        if (this.chargesPurchases) this.credits -= (sent.units ?? 0) * 10;
         return ok({ data: { transaction: { totalPrice: (sent.units ?? 0) * 10 } } });
       default:
         return { status: 404, body: { error: "not found" } };

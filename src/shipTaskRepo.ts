@@ -2,7 +2,7 @@ import { randomUUID } from "crypto";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { Clock } from "./clock";
 import type { SurveyData } from "./gameClients";
-import { markTakenByHand } from "./tradeNote";
+import { markAlerted, markTakenByHand } from "./tradeNote";
 
 export type MiningPhase = "TRAVEL_TO_ASTEROID" | "SURVEY" | "EXTRACT" | "TRAVEL_TO_MARKET" | "SELL";
 export type ContractPhase =
@@ -353,7 +353,11 @@ export class ShipTaskRepo {
        RETURNING ${TASK_COLUMNS}`,
       [shipSymbol, this.clock.now()]
     );
-    if (rows.length > 0) return { task: rowToTask(rows[0]), changed: true };
+    if (rows.length > 0) {
+      // meta#606: an open trade note's wait starts again here, not at the alert that took the ship.
+      await markAlerted(this.pool, shipSymbol, this.clock.now());
+      return { task: rowToTask(rows[0]), changed: true };
+    }
     const task = await this.get(shipSymbol);
     return task === null ? null : { task, changed: false };
   }

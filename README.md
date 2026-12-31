@@ -518,11 +518,13 @@ sends nothing at all** until agent-service's stored copy says what happened: the
 or a reconcile finished more than 135 s after the call. What happened is booked once, and the work goes on. A success is
 checked the same way, so a lagging copy never leads to a second purchase. None of this asks the game anything.
 
-While a note is open, its money counts against `credit.reserveFloor` for the other ships, its contract is not given to
+While a trade is unclear, its money counts against `credit.reserveFloor` for the other ships (once answered, the stored
+balance has paid it). While a note is open, its contract is not given to
 another ship, and the ship is not planned or sent on a detour. Taking the ship and handing it back does not remove the
 note. After 30 minutes of an armed autopilot waiting (in live, or in a confirmed cycle) the ship is taken out of
 autopilot (`ship_manual_control_taken`, `reason: "trade_unclear"`) and the anomaly `trade_unclear` is raised. Handed
-back, it goes on waiting until the copy settles the note.
+back, it goes on waiting until the copy settles the note: the 30 minutes start again at the hand-back, and if it is
+still unclear then, the ship is taken and alerted once more. Nothing is sent meanwhile.
 
 Known limits: a hand dock or flight while a reconcile runs can leave the copy with an older hold than its time says; in
 shadow, a hand trade of exactly the same units without taking the ship reads as the autopilot's own.
