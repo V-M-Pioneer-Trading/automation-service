@@ -87,6 +87,21 @@ export class World {
   lastReconciledAt: string = T0.toISOString();
   /** The stored contracts cannot be read (meta#601). */
   contractsUnread = false;
+  /** The construction site at `DEST` (meta#589), as the game has it; null: none. */
+  site: { isComplete: boolean; materials: { tradeSymbol: string; required: number; fulfilled: number }[] } | null = null;
+  /** What navigation-service's store has of it; a supply hands its answer over unless `handOverLost`. */
+  storedSite: { isComplete: boolean; readAt: string; materials: { tradeSymbol: string; required: number; fulfilled: number }[] } | null = null;
+  handOverLost = false;
+  /** Units the site took, whatever was answered. */
+  unitsSupplied = 0;
+  /** Reads the site into the store, as navigation-service's refresh does. */
+  readSite(): void {
+    if (this.site !== null) this.storedSite = { ...structuredClone(this.site), readAt: this.clock.now().toISOString() };
+  }
+  setSite(required: number, fulfilled = 0): void {
+    this.site = { isComplete: false, materials: [{ tradeSymbol: "IRON_ORE", required, fulfilled }] };
+    this.readSite();
+  }
   /** `MARKET` first; a test adds more, or changes its prices. */
   readonly markets: WorldMarket[] = [{ symbol: MARKET, x: 0, price: 10, rise: 0, stored: 10, readAt: T0.toISOString() }];
   /** The markets show no price for the good, on the spot or stored. */
@@ -181,7 +196,7 @@ export class World {
 
   private play(req: Recorded, url: string): Answer {
     const ok = (body: unknown) => ({ status: 200, body });
-    const sent = (req.body.length > 0 ? JSON.parse(req.body) : {}) as { units?: number; waypointSymbol?: string; shipSymbol?: string };
+    const sent = (req.body.length > 0 ? JSON.parse(req.body) : {}) as { units?: number; waypointSymbol?: string; shipSymbol?: string; tradeSymbol?: string };
     for (const { nav } of this.ships.values()) {
       if (nav.status === "IN_TRANSIT" && this.clock.now() >= new Date(nav.route.arrival)) nav.status = "IN_ORBIT";
     }
@@ -209,6 +224,10 @@ export class World {
       exchange: [{ symbol: "FUEL" }],
       tradeGoods: this.unpriced ? [] : [{ symbol: "IRON_ORE", sellPrice: 50, purchasePrice: m.stored, ...(this.volume === undefined ? {} : { tradeVolume: this.volume }) }],
     });
+    if (url === `/waypoints/${DEST}/construction/refresh`) this.readSite();
+    if (url === `/waypoints/${DEST}/construction` || url === `/waypoints/${DEST}/construction/refresh`) {
+      return ok({ symbol: DEST, site: this.storedSite });
+    }
     if (url.startsWith("/waypoints/")) {
       const symbol = url.split("/")[2];
       const market = this.markets.find((m) => m.symbol === symbol) ?? this.markets[0];
@@ -254,11 +273,29 @@ export class World {
     return ok({ agent: { credits: 1_000_000 }, contract });
   }
 
-  private playShip(ship: WorldShip, action: string, sent: { units?: number; waypointSymbol?: string }): Answer {
+  private playSupply(ship: WorldShip, sent: { units?: number; waypointSymbol?: string; tradeSymbol?: string }): Answer {
+    const units = sent.units ?? 0;
+    const material = this.site?.materials.find((m) => m.tradeSymbol === sent.tradeSymbol);
+    const aboard = ship.cargo.inventory.find((i) => i.symbol === sent.tradeSymbol)?.units ?? 0;
+    const there = ship.nav.waypointSymbol === sent.waypointSymbol && ship.nav.status === "DOCKED";
+    if (this.site === null || material === undefined || !there || units <= 0 || units > aboard || material.fulfilled + units > material.required) {
+      return { status: 400, body: { error: { message: "refused" } } };
+    }
+    material.fulfilled += units;
+    this.unitsSupplied += units;
+    this.site.isComplete = this.site.materials.every((m) => m.fulfilled >= m.required);
+    this.load(ship, ship.cargo.units - units);
+    if (!this.handOverLost) this.readSite();
+    return { status: 201, body: { data: { cargo: ship.cargo, construction: structuredClone(this.site) } } };
+  }
+
+  private playShip(ship: WorldShip, action: string, sent: { units?: number; waypointSymbol?: string; tradeSymbol?: string }): Answer {
     const ok = (body: unknown) => ({ status: 200, body });
     const { nav } = ship;
     const soon = () => new Date(this.clock.now().getTime() + 1000).toISOString();
     switch (action) {
+      case "construction/supply":
+        return this.playSupply(ship, sent);
       case "orbit":
         nav.status = "IN_ORBIT";
         return ok({ data: { nav } });

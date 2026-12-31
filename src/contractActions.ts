@@ -11,7 +11,7 @@ import { toRouteWaypoints } from "./routeCost";
 import { storedRefuelPoints } from "./refuelPoints";
 import type { ShipTask } from "./shipTaskRepo";
 import { breachesReserveFloor, contractHold, roundTrips, tripsFor } from "./scoring";
-import type { PurchaseGuard, TickResult } from "./taskFsm";
+import type { PurchaseGuard, TaskContext, TickResult } from "./taskFsm";
 import { backToTravel, dockIfNeeded, NoRouteError, plannedTrip, refuelIfNeeded, requireTarget, travelTo, withPhase } from "./taskFsm";
 
 /**
@@ -184,14 +184,14 @@ interface Quote {
  * market live: one game call. A later batch takes the stored row of that read and judges at the highest of its price,
  * the last price paid and the last one with its rise once more. A read that fails throws: nothing is bought unjudged.
  */
-async function quoteAt(ctx: ContractContext, waypoint: string): Promise<Quote> {
-  const { task, clients, contract, clock } = ctx;
-  const goodIn = (market: MarketData | null) => market?.tradeGoods?.find((g) => g.symbol === contract.tradeSymbol);
+export async function quoteAt(ctx: TaskContext, waypoint: string, tradeSymbol: string): Promise<Quote> {
+  const { task, clients, clock } = ctx;
+  const goodIn = (market: MarketData | null) => market?.tradeGoods?.find((g) => g.symbol === tradeSymbol);
   const quote = (at: ShipTask, market: MarketData | null, price: number | null): Quote => ({
     task: at,
     price,
     listed: goodIn(market)?.purchasePrice ?? null,
-    volume: tradeVolumeOf(market, contract.tradeSymbol),
+    volume: tradeVolumeOf(market, tradeSymbol),
     ...(market?.readAt === undefined ? {} : { readAt: market.readAt }),
   });
 
@@ -343,7 +343,7 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   }
   // Never at a loss (meta#607): judged on the price on the spot, before the first batch and between batches.
   const waypoint = requireTarget(contract.procurementMarket, "procurementMarket");
-  const quote = await quoteAt(ctx, waypoint);
+  const quote = await quoteAt(ctx, waypoint, tradeSymbol);
   const loss = quote.price === null ? null : await lossAt(ctx, waypoint, quote.price);
   if (quote.price === null || loss !== null) {
     return stay({

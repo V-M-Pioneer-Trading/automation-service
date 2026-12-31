@@ -14,10 +14,24 @@ export type ContractPhase =
   | "CONTRACT_DELIVER"
   | "CONTRACT_FULFILL";
 export type ScoutPhase = "SCOUT_TRAVEL" | "SCOUT_REFRESH";
-export type TaskPhase = MiningPhase | ContractPhase | ScoutPhase;
-export type TaskKind = "mining" | "contract" | "scout";
+export type ConstructionPhase =
+  | "CONSTRUCTION_TRAVEL_TO_MARKET"
+  | "CONSTRUCTION_BUY"
+  | "CONSTRUCTION_TRAVEL_TO_SITE"
+  | "CONSTRUCTION_SUPPLY";
+export type TaskPhase = MiningPhase | ContractPhase | ScoutPhase | ConstructionPhase;
+export type TaskKind = "mining" | "contract" | "scout" | "construction";
 
 export interface ShipTask {
+  /**
+   * The construction site the ship is a member of (meta#589): set with its task, kept by the end of a cycle and by
+   * nothing else (`idleTask` clears it). Absent: none.
+   */
+  constructionSite?: string | null;
+  /** Units of the material this cycle still means to bring, those aboard included: what other ships may not buy. */
+  constructionUnits?: number | null;
+  /** The last price a unit was judged at, for the money those units still cost. */
+  constructionPrice?: number | null;
   shipSymbol: string;
   taskKind: TaskKind;
   phase: TaskPhase;
@@ -111,7 +125,15 @@ export const hasPendingWait = (task: ShipTask): boolean => task.waitingUntil !==
  * assignment starts a new cycle, and carrying the previous one's revenue
  * forward would corrupt the observation written when this one completes.
  */
-export const idleTask = ({ paidUnitPrice: _paid, prevUnitPrice: _prev, stopReadAt: _readAt, ...task }: ShipTask): ShipTask => ({
+export const idleTask = ({
+  paidUnitPrice: _paid,
+  prevUnitPrice: _prev,
+  stopReadAt: _readAt,
+  constructionSite: _site,
+  constructionUnits: _units,
+  constructionPrice: _price,
+  ...task
+}: ShipTask): ShipTask => ({
   ...task,
   taskKind: "mining",
   phase: "TRAVEL_TO_ASTEROID",
@@ -135,7 +157,8 @@ export const idleTask = ({ paidUnitPrice: _paid, prevUnitPrice: _prev, stopReadA
 
 const TASK_COLUMNS = `ship_symbol, task_kind, phase, waiting_until, survey, trade_symbol, market_waypoint,
        asteroid_waypoint, failure_count, unrelated_failure_count, contract_id, destination_waypoint, units_delivered,
-       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind, cycle_id, cycle_began_at, paid_unit_price, prev_unit_price, stop_read_at`;
+       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind, cycle_id, cycle_began_at, paid_unit_price, prev_unit_price, stop_read_at,
+       construction_site, construction_units, construction_price`;
 
 interface TaskRow extends QueryResultRow {
   ship_symbol: string;
@@ -163,6 +186,9 @@ interface TaskRow extends QueryResultRow {
   paid_unit_price: number | null;
   prev_unit_price: number | null;
   stop_read_at: Date | null;
+  construction_site: string | null;
+  construction_units: number | null;
+  construction_price: number | null;
 }
 
 function rowToTask(row: TaskRow): ShipTask {
@@ -184,6 +210,9 @@ function rowToTask(row: TaskRow): ShipTask {
     ...(row.paid_unit_price === null ? {} : { paidUnitPrice: row.paid_unit_price }),
     ...(row.prev_unit_price === null ? {} : { prevUnitPrice: row.prev_unit_price }),
     ...(row.stop_read_at === null ? {} : { stopReadAt: row.stop_read_at }),
+    ...(row.construction_site === null ? {} : { constructionSite: row.construction_site }),
+    ...(row.construction_units === null ? {} : { constructionUnits: row.construction_units }),
+    ...(row.construction_price === null ? {} : { constructionPrice: row.construction_price }),
     cycleStartedAt: row.cycle_started_at,
     cycleRevenue: Number(row.cycle_revenue),
     cycleTravelDistance: Number(row.cycle_travel_distance),
@@ -287,7 +316,7 @@ export class ShipTaskRepo {
            asteroid_waypoint = $8, failure_count = $9, contract_id = $10, destination_waypoint = $11,
            units_delivered = $12, cycle_started_at = $13, cycle_revenue = $14, cycle_travel_distance = $15,
            cycle_units_extracted = $16, unrelated_failure_count = $17, updated_at = $18, cycle_id = $19, cycle_began_at = $20, paid_unit_price = $21,
-           prev_unit_price = $22, stop_read_at = $23
+           prev_unit_price = $22, stop_read_at = $23, construction_site = $24, construction_units = $25, construction_price = $26
        WHERE ship_symbol = $1`,
       [
         task.shipSymbol,
@@ -313,6 +342,9 @@ export class ShipTaskRepo {
         task.paidUnitPrice ?? null,
         task.prevUnitPrice ?? null,
         task.stopReadAt ?? null,
+        task.constructionSite ?? null,
+        task.constructionUnits ?? null,
+        task.constructionPrice ?? null,
       ]
     );
   }

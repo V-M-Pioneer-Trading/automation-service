@@ -195,6 +195,8 @@ export function createPress(deps: PressDeps): Press {
 
   async function begin(client: PoolClient, task: ShipTask, request: PressRequest, decision: Decision): Promise<ShipTask> {
     const idle = idleTask(task);
+    // Not offered yet (meta#589): no evaluation proposes it, so no press gets here with it.
+    if (request.kind === "construction") throw new PressRefusal("not-offered");
     if (request.kind === "mining") return startMiningTask(idle, request.target);
     if (request.kind === "scout") return startScoutTask(idle, request.target);
     const contracts = new ContractRepo(client, deps.clock);

@@ -1,7 +1,8 @@
 import { allDelivered, buyOwed, contractBuyer, contractDestination, contractMarket, deliver, fulfil, noOtherGoods, sellOthers } from "./contractActions";
 import type { ContractRecord } from "./contractRepo";
 import { assignedField, bestMarket, extract, sellHold, survey, type MiningContext } from "./miningActions";
-import type { ContractPhase, MiningPhase, ScoutPhase, ShipTask, TaskKind, TaskPhase } from "./shipTaskRepo";
+import { buyMaterial, constructionSeller, constructionSite, supplySite, type ConstructionGuard } from "./constructionActions";
+import type { ConstructionPhase, ContractPhase, MiningPhase, ScoutPhase, ShipTask, TaskKind, TaskPhase } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
 import type { PurchaseGuard, TaskContext, TickResult } from "./taskFsm";
 import { sellsFuel, storedSellsFuel } from "./refuelPoints";
@@ -18,7 +19,7 @@ import { backToTravel, dockIfNeeded, hasPrices, isAt, PHASE_AFTER_WAIT, readMark
  * and a `switch` task, decided in the tick that finished the action before it, is never stored.
  *
  * This module never imports a `<kind>Task` file (they import it), so the action bodies live here and, for mining and
- * contract work, in `miningActions.ts` and `contractActions.ts`.
+ * contract work, in `miningActions.ts` and `contractActions.ts` (construction: `constructionActions.ts`).
  */
 
 /** `continue`, `end`, or the name of a task. */
@@ -44,7 +45,9 @@ export type RoutineContext<K extends TaskKind> = K extends "contract"
   ? TaskContext & PurchaseGuard & { contract: ContractRecord } & Partial<Pick<MiningContext, "sellModel">>
   : K extends "mining"
     ? MiningContext
-    : TaskContext;
+    : K extends "construction"
+      ? TaskContext & PurchaseGuard & { construction: ConstructionGuard }
+      : TaskContext;
 
 /**
  * Where a `goTo` flies, and what travel is told to plan for past it (`travelTo`). `leg` flies it in place of a plain
@@ -66,7 +69,8 @@ export interface Place {
  */
 export type Outcome = { result: TickResult; finished: boolean; uncounted?: true } | null;
 /** The context as an action gets it: a word of one kind reads more of it, and load refuses it elsewhere. */
-type ActionContext = TaskContext & PurchaseGuard & { contract?: ContractRecord; sellModel?: MiningContext["sellModel"] };
+type ActionContext = TaskContext &
+  PurchaseGuard & { contract?: ContractRecord; sellModel?: MiningContext["sellModel"]; construction?: ConstructionGuard };
 type Run = (ctx: ActionContext, kind: TaskKind, place: Place | null) => Promise<Outcome>;
 /** A word of the closed lists; `only` names the one kind whose routine may use it. */
 interface Word {
@@ -97,11 +101,22 @@ const miningAction = (body: (ctx: RoutineContext<"mining">) => Promise<Outcome>)
   run: (ctx: ActionContext) => body(ctx as RoutineContext<"mining">),
 });
 
+const constructionWord = <T>(body: (ctx: RoutineContext<"construction">) => T) => ({
+  only: "construction" as const,
+  of: (ctx: ActionContext): T => body(ctx as RoutineContext<"construction">),
+});
+const constructionAction = (body: (ctx: RoutineContext<"construction">) => Promise<Outcome>) => ({
+  only: "construction" as const,
+  takesPlace: false,
+  run: (ctx: ActionContext) => body(ctx as RoutineContext<"construction">),
+});
+
 /** The phase that flies a ship back to the market its read is for. */
 const BACK_TO_MARKET: Record<TaskKind, TaskPhase> = {
   mining: "TRAVEL_TO_MARKET",
   contract: "CONTRACT_TRAVEL_TO_MARKET",
   scout: "SCOUT_TRAVEL",
+  construction: "CONSTRUCTION_TRAVEL_TO_MARKET",
 };
 
 const goTo: Run = async (ctx, kind, place) => {
@@ -158,6 +173,8 @@ const ACTIONS = {
   buyOwed: contractAction(buyOwed),
   deliver: contractAction(deliver),
   fulfil: contractAction(fulfil),
+  buyMaterial: constructionAction(buyMaterial),
+  supplySite: constructionAction(supplySite),
 } satisfies Record<string, Word & { takesPlace: boolean; run: Run }>;
 
 const PLACES = {
@@ -173,6 +190,8 @@ const PLACES = {
   contractBuyer: contractWord(contractBuyer),
   contractMarket: contractWord(contractMarket),
   contractDestination: contractWord(contractDestination),
+  constructionSeller: constructionWord(constructionSeller),
+  constructionSite: constructionWord(constructionSite),
 } satisfies Record<string, Word & { of: (ctx: ActionContext, kind: TaskKind) => Place }>;
 
 const CONDITIONS = {
@@ -187,6 +206,7 @@ const PHASES: {
   mining: Record<MiningPhase, true>;
   contract: Record<ContractPhase, true>;
   scout: Record<ScoutPhase, true>;
+  construction: Record<ConstructionPhase, true>;
 } = {
   mining: { TRAVEL_TO_ASTEROID: true, SURVEY: true, EXTRACT: true, TRAVEL_TO_MARKET: true, SELL: true },
   contract: {
@@ -199,6 +219,12 @@ const PHASES: {
     CONTRACT_FULFILL: true,
   },
   scout: { SCOUT_TRAVEL: true, SCOUT_REFRESH: true },
+  construction: {
+    CONSTRUCTION_TRAVEL_TO_MARKET: true,
+    CONSTRUCTION_BUY: true,
+    CONSTRUCTION_TRAVEL_TO_SITE: true,
+    CONSTRUCTION_SUPPLY: true,
+  },
 };
 
 /**
@@ -245,7 +271,9 @@ export function loadRoutine<K extends TaskKind>(
     let next = first;
     for (let passed = 0; ; passed++) {
       const step = steps.at(next);
-      if (step === undefined) return { task: idleTask(ctx.task), ended: true };
+      // The end of a cycle keeps a member of its site (meta#589); every other way to idle drops it.
+      const site = ctx.task.constructionSite;
+      if (step === undefined) return { task: { ...idleTask(ctx.task), ...(site == null ? {} : { constructionSite: site }) }, ended: true };
       if ("action" in step) return { task: withPhase(ctx.task, step.name as TaskPhase), ended: false };
       if (passed >= MAX_PASSED_SWITCHES) {
         throw new Error(`routine ${kind}: ${step.name}: passed ${String(MAX_PASSED_SWITCHES)} switches without an action`);

@@ -115,6 +115,19 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS bought_cycle TEXT`);
   // meta#606: the note of a purchase or sale whose outcome is not known yet. Written by tradeNote.ts only.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS trade_note JSONB`);
+  // meta#589: a member of a construction site, and what its cycle still means to bring at what price.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS construction_site TEXT`);
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS construction_units INTEGER`);
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS construction_price DOUBLE PRECISION`);
+  // A material not bought again until the site is read after this time (meta#589).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS construction_block (
+      waypoint TEXT NOT NULL,
+      trade_symbol TEXT NOT NULL,
+      refused_at TIMESTAMPTZ NOT NULL,
+      PRIMARY KEY (waypoint, trade_symbol)
+    )
+  `);
 
   // The autopilot's lifecycle (owner decision Q29): one row, the last status
   // and mode an operator (or a restart) set. A boot restores it, except that

@@ -7,6 +7,7 @@ export interface UnableKind {
   reason: string;
 }
 
+/** The kinds a ship is listed as unable to do: those the operator can pin. Construction is a project, never pinned. */
 const KINDS: TaskKind[] = ["mining", "contract", "scout"];
 
 /**
@@ -30,6 +31,8 @@ export function cannotDo(ship: ShipSnapshot, kind: TaskKind): string | null {
     }
     case "contract":
       return ship.cargo.capacity === 0 ? "cannot do contracts: no cargo hold" : null;
+    case "construction":
+      return ship.cargo.capacity === 0 ? "cannot work on construction: no cargo hold" : null;
     case "scout":
       return null;
   }

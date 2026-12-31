@@ -1,0 +1,405 @@
+/**
+ * @file meta#589: ships buy a construction material, fly to the site and supply it. Real scheduler ticks over real
+ * Postgres against the stub game (`testSupport/world.ts`). Nothing starts the work yet, so a test writes the task.
+ */
+
+import type { Express } from "express";
+import type { Pool } from "pg";
+import request from "supertest";
+import { ConstructionRepo } from "../construction";
+import { startConstructionTask } from "../constructionTask";
+import { ContractRepo } from "../contractRepo";
+import { startContractTask } from "../contractTask";
+import { createPool, migrate } from "../db";
+import { autopilotRestored, stopSchedulers } from "../server";
+import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
+import { forceFleetTick, stopBackgroundSchedulers } from "../testSupport/appHooks";
+import { bearer } from "../testSupport/authTokens";
+import { createTestApp } from "../testSupport/createTestApp";
+import { databaseUrl } from "../testSupport/databaseUrl";
+import { FakeClock } from "../testSupport/fakeClock";
+import { resetDatabase } from "../testSupport/resetDatabase";
+import { startStub, type Stub } from "../testSupport/stubServers";
+import { CONTRACT, DEST, MARKET, SHIP, T0, World } from "../testSupport/world";
+
+const BASE = "/api/automation/v1/autopilot";
+const SYSTEM = "X1-TEST";
+const OTHER = "OTHER-2";
+
+describe("work on a construction site (meta#589)", () => {
+  jest.setTimeout(60_000);
+  let pool: Pool;
+  let clock: FakeClock;
+  let world: World;
+  let stub: Stub;
+  let apps: Express[];
+
+  beforeAll(async () => {
+    pool = createPool(databaseUrl());
+    await migrate(pool);
+  });
+  afterAll(async () => {
+    await pool.end();
+  });
+  beforeEach(async () => {
+    await resetDatabase(pool);
+    clock = new FakeClock(T0);
+    world = new World(clock);
+    world.contract.fulfilled = true;
+    world.volume = 20;
+    world.chargesPurchases = true;
+    stub = await startStub((req) => world.answer(req));
+    apps = [];
+  });
+  afterEach(async () => {
+    world.releaseAll();
+    for (const a of apps) {
+      await request(a).post(`${BASE}/abort`).set("Authorization", bearer());
+      await stopBackgroundSchedulers(a);
+    }
+    await stub.close();
+  });
+
+  const newApp = async (): Promise<Express> => {
+    const app = createTestApp(
+      pool,
+      clock,
+      {
+        agentServiceUrl: stub.url,
+        fleetServiceUrl: stub.url,
+        navigationServiceUrl: stub.url,
+        marketServiceUrl: stub.url,
+        schedulerIntervalMs: 100_000_000,
+        replanIntervalMs: 100_000_000_000,
+      },
+      { intervalMs: 100_000_000 }
+    );
+    apps.push(app);
+    await autopilotRestored(app);
+    return app;
+  };
+  const arm = (app: Express) => request(app).post(`${BASE}/arm`).set("Authorization", bearer()).send({ mode: "live" });
+  const startApp = async (): Promise<Express> => {
+    const app = await newApp();
+    await arm(app);
+    return app;
+  };
+  const restart = async (app: Express): Promise<Express> => {
+    await stopSchedulers(app);
+    apps = apps.filter((a) => a !== app);
+    return startApp();
+  };
+  const tick = async (app: Express) => {
+    await forceFleetTick(app);
+    clock.advance(5000);
+  };
+
+  const tasks = () => new ShipTaskRepo(pool, clock);
+  const row = async (ship = SHIP): Promise<ShipTask> => {
+    const task = await tasks().get(ship);
+    if (task === null) throw new Error("no row");
+    return task;
+  };
+  const events = async (type: string) =>
+    (await pool.query<{ detail: Record<string, unknown> }>("SELECT detail FROM event_log WHERE type = $1 ORDER BY id", [type])).rows.map((r) => r.detail);
+  const sent = (action: string) => stub.calls.filter((c) => c.method === "POST" && c.url.endsWith(`/${action}`));
+  const bought = () => sent("purchase").map((c) => (JSON.parse(c.body) as { units: number }).units);
+  const supplies = () => sent("construction/supply");
+  const setNumber = (n: number) => new ConstructionRepo(pool, clock).setShips(SYSTEM, n, null);
+  const hold = (ship = SHIP, capacity = 40, units = 0) => {
+    const s = world.ships.get(ship) ?? world.addShip(ship);
+    s.cargo.capacity = capacity;
+    world.load(s, units);
+    return s;
+  };
+  const start = async (ship = SHIP, units = 40) => {
+    await tasks().save(startConstructionTask(await tasks().getOrCreate(ship), { site: DEST, tradeSymbol: "IRON_ORE", market: MARKET, units, price: 10 }));
+  };
+  /** Ticks, with a reconcile every 200 s of game time, until `done`. */
+  const drive = async (app: Express, done: () => boolean | Promise<boolean>) => {
+    for (let i = 0; i < 300; i++) {
+      if (await done()) return;
+      await tick(app);
+      if (i % 40 === 39) world.reconcile();
+    }
+    throw new Error("never done");
+  };
+  const count = async (type: string) => (await events(type)).length;
+  const released = async () => (await events("construction_released")).map((e) => e.reason);
+  const settle = async (app: Express, ticks = 30) => {
+    for (let i = 0; i < ticks; i++) await tick(app);
+  };
+
+  /** One ship, a site that needs `required`, the number 1, its task written. */
+  const setUp = async (required = 100, units = 40) => {
+    world.setSite(required);
+    hold();
+    await setNumber(1);
+    await start(SHIP, units);
+  };
+
+  it("buys in batches, flies to the site, supplies, and stays a member", async () => {
+    await setUp();
+    const app = await startApp();
+    await drive(app, async () => (await count("construction_supplied")) > 0);
+    await tick(app);
+    expect(bought()).toEqual([20, 20]);
+    expect(world.unitsSupplied).toBe(40);
+    expect(await events("construction_supplied")).toMatchObject([{ shipSymbol: SHIP, units: 40, fulfilled: 40, required: 100 }]);
+    expect(await events("construction_purchase")).toHaveLength(2);
+    expect(await new ConstructionRepo(pool, clock).highest(DEST, "IRON_ORE")).toBe(40);
+    // No extra game read of the market: one live read for the stop.
+    expect(world.freshReads).toEqual([MARKET]);
+    const purchase = sent("purchase")[0];
+    expect(purchase.headers["x-work-kind"]).toBe("construction");
+    expect(purchase.headers["x-work-to"]).toBe(DEST);
+  });
+
+  it("never buys more than the site still needs", async () => {
+    await setUp(10);
+    const app = await startApp();
+    await drive(app, () => world.unitsSupplied > 0);
+    await settle(app);
+    expect(bought()).toEqual([10]);
+    expect(await released()).toEqual([]);
+  });
+
+  it("two ships take no more than the site needs between them", async () => {
+    world.setSite(50);
+    hold(SHIP);
+    hold(OTHER);
+    await setNumber(2);
+    await start(SHIP);
+    await start(OTHER);
+    const app = await startApp();
+    await drive(app, () => world.unitsSupplied >= 50);
+    await settle(app);
+    expect(bought().reduce((a, b) => a + b, 0)).toBe(50);
+  });
+
+  it("buys down to the reserve floor and not below it", async () => {
+    await setUp();
+    world.credits = 1300;
+    await request(await startApp()).put("/api/automation/v1/planner/knobs/credit.reserveFloor").set("Authorization", bearer()).send({ value: 1000 }).expect(200);
+    const app = apps[0];
+    await drive(app, () => world.unitsSupplied > 0);
+    expect(bought()).toEqual([20, 10]);
+    expect(world.credits).toBe(1000);
+  });
+
+  it("releases a ship that cannot pay for one unit, with nothing bought", async () => {
+    await setUp();
+    world.credits = 5;
+    const app = await startApp();
+    await drive(app, async () => (await released()).length > 0);
+    expect(await released()).toEqual(["reserve-floor"]);
+    expect(bought()).toEqual([]);
+    expect((await row()).constructionSite).toBeUndefined();
+  });
+
+  it("holds back what a contract ship has yet to buy", async () => {
+    await setUp();
+    hold(OTHER);
+    world.contract = { ...world.contract, fulfilled: false };
+    world.contract.terms.deliver[0].unitsRequired = 40;
+    const contracts = new ContractRepo(pool, clock);
+    await contracts.record({
+      contractId: CONTRACT, tradeSymbol: "IRON_ORE", destinationWaypoint: DEST, unitsRequired: 40, totalPayment: 91_000,
+      status: "accepted", expectedProfit: 80_000, cycleHours: 1, travelDistance: 40, procurementMarket: MARKET, operatorAccepted: false,
+    });
+    const claimed = await contracts.claim(CONTRACT);
+    if (claimed === null) throw new Error("not claimed");
+    await tasks().save({ ...startContractTask(await tasks().getOrCreate(OTHER), claimed), phase: "CONTRACT_PURCHASE" });
+    // After its first 20 the contract ship still has 20 x 275 to spend: with 10 500 left and a floor of 5 000, nothing is free.
+    world.credits = 10_700;
+    const app = await startApp();
+    await settle(app);
+    expect(await released()).toEqual(["reserve-floor"]);
+    expect(sent("purchase").filter((c) => c.url.includes(SHIP))).toEqual([]);
+    expect(world.credits).toBeGreaterThanOrEqual(5000);
+  });
+
+  it("counts its own supplies where the site's store never got them", async () => {
+    world.setSite(30);
+    hold(SHIP, 20);
+    await setNumber(1);
+    await start(SHIP, 20);
+    world.handOverLost = true;
+    const app = await startApp();
+    await drive(app, () => world.unitsSupplied === 20);
+    await settle(app, 3);
+    await start(SHIP, 20);
+    await drive(app, () => world.unitsSupplied === 30);
+    expect(bought()).toEqual([20, 10]);
+  });
+
+  it("releases a pinned member when its cycle is over", async () => {
+    await setUp();
+    const app = await startApp();
+    await drive(app, () => bought().length === 1);
+    await request(app).post(`${BASE}/ships/${SHIP}/pin`).set("Authorization", bearer()).send({ kind: "mining" }).expect(200);
+    await drive(app, async () => (await released()).length > 0);
+    expect(world.unitsSupplied).toBe(40);
+    expect(await released()).toEqual(["pinned"]);
+  });
+
+  it("releases a ship whose mode cannot reach the site and come back, with nothing bought", async () => {
+    await setUp();
+    world.ship.nav.flightMode = "BURN";
+    world.ship.fuel = { current: 30, capacity: 30 };
+    const app = await startApp();
+    await drive(app, async () => (await released()).length > 0);
+    expect(await released()).toEqual(["out-of-range"]);
+    expect(bought()).toEqual([]);
+  });
+
+  describe("an unclear purchase", () => {
+    it.each([
+      ["carried out", true, false],
+      ["carried out, the copy late", true, true],
+      ["not carried out", false, false],
+    ])("%s: bought exactly once, also over a restart", async (_name, carried, late) => {
+      await setUp(100, 20);
+      hold(SHIP, 20);
+      world.faults.push({ action: "purchase", carried, late });
+      let app = await startApp();
+      await drive(app, () => sent("purchase").length === 1);
+      app = await restart(app);
+      await drive(app, () => world.unitsSupplied > 0);
+      expect(world.unitsBought).toBe(20);
+      expect(world.unitsSupplied).toBe(20);
+      expect(bought()).toHaveLength(carried ? 1 : 2);
+    });
+  });
+
+  describe("an unclear supply", () => {
+    it.each([
+      ["carried out", true, false, false],
+      ["carried out, the copy late", true, true, false],
+      ["carried out, the site's numbers lost with it", true, false, true],
+      ["not carried out", false, false, false],
+    ])("%s: supplied exactly once, also over a restart", async (_name, carried, late, handOverLost) => {
+      await setUp(100);
+      world.handOverLost = handOverLost;
+      world.faults.push({ action: "construction", carried, late });
+      let app = await startApp();
+      await drive(app, () => supplies().length === 1);
+      app = await restart(app);
+      await drive(app, async () => (await count("trade_unclear_settled")) > 0 || world.unitsSupplied === 40);
+      await settle(app);
+      expect(world.unitsSupplied).toBe(40);
+      expect(world.ship.cargo.units).toBe(0);
+      expect(supplies()).toHaveLength(carried ? 1 : 2);
+    });
+
+    it("that happened blocks the material until the site is read again", async () => {
+      await setUp(100);
+      world.handOverLost = true;
+      world.faults.push({ action: "construction", carried: true });
+      const app = await startApp();
+      await drive(app, async () => (await count("trade_unclear_settled")) > 0);
+      await settle(app, 5);
+      expect((await row()).constructionUnits ?? 0).toBe(0);
+      // The stored site still says 0 supplied: a new cycle buys nothing on it.
+      hold();
+      await start();
+      await drive(app, async () => (await released()).length > 0);
+      expect(await released()).toEqual(["nothing-to-bring"]);
+      expect(world.unitsBought).toBe(40);
+      clock.advance(1000);
+      world.readSite();
+      await start();
+      await drive(app, () => world.unitsSupplied === 80);
+    });
+  });
+
+  it("releases the ship when somebody else finishes the site on the way, the goods named and kept", async () => {
+    await setUp(40);
+    const app = await startApp();
+    await drive(app, () => sent("navigate").length > 0);
+    world.site = { isComplete: true, materials: [{ tradeSymbol: "IRON_ORE", required: 40, fulfilled: 40 }] };
+    world.readSite();
+    await drive(app, async () => (await released()).length > 0);
+    await settle(app);
+    expect(await events("construction_released")).toEqual([
+      { shipSymbol: SHIP, waypoint: DEST, reason: "site-complete", goods: [{ tradeSymbol: "IRON_ORE", units: 40 }] },
+    ]);
+    expect(supplies()).toEqual([]);
+    expect(world.ship.cargo.units).toBe(40);
+  });
+
+  it("gives up a refused material after the second refusal and keeps the goods", async () => {
+    await setUp(100);
+    world.refused.set("construction", 400);
+    const app = await startApp();
+    await drive(app, async () => (await released()).length > 0);
+    await settle(app);
+    expect(await released()).toEqual(["refused"]);
+    expect(await count("construction_supply_refused")).toBe(1);
+    expect(supplies()).toHaveLength(2);
+    expect(world.ship.cargo.units).toBe(40);
+    await start();
+    await drive(app, async () => (await released()).length > 1);
+    expect(world.unitsBought).toBe(40);
+  });
+
+  describe("the number lowered", () => {
+    it("to 0 in flight with an empty hold: released where it lands, nothing bought", async () => {
+      await setUp();
+      world.ship.nav.waypointSymbol = DEST;
+      const app = await startApp();
+      await drive(app, () => sent("navigate").length > 0);
+      await setNumber(0);
+      await drive(app, async () => (await released()).length > 0);
+      expect(await released()).toEqual(["number-lowered"]);
+      expect(bought()).toEqual([]);
+      expect(sent("navigate")).toHaveLength(1);
+    });
+
+    it("to 0 with part of the load aboard: what is aboard is delivered, no more is bought, then released", async () => {
+      await setUp();
+      const app = await startApp();
+      await drive(app, () => bought().length === 1);
+      await setNumber(0);
+      await drive(app, async () => (await released()).length > 0);
+      expect(bought()).toEqual([20]);
+      expect(world.unitsSupplied).toBe(20);
+      expect(await released()).toEqual(["number-lowered"]);
+      expect((await row()).constructionSite).toBeUndefined();
+    });
+
+    it("from 2 to 1: the ship with nothing aboard leaves first", async () => {
+      world.setSite(100);
+      hold(SHIP, 40, 40);
+      hold(OTHER);
+      await setNumber(2);
+      await start(SHIP);
+      await tasks().save({ ...(await row()), phase: "CONSTRUCTION_TRAVEL_TO_SITE" });
+      await start(OTHER);
+      await setNumber(1);
+      const app = await startApp();
+      await drive(app, () => world.unitsSupplied === 40);
+      await settle(app, 5);
+      expect((await events("construction_released")).map((e) => e.shipSymbol)).toEqual([OTHER]);
+    });
+  });
+
+  it("goes on after a restart at every step, buying and supplying once", async () => {
+    await setUp();
+    let app = await startApp();
+    for (let i = 0; i < 40 && world.unitsSupplied === 0; i++) {
+      await tick(app);
+      app = await restart(app);
+    }
+    expect(bought()).toEqual([20, 20]);
+    expect(supplies()).toHaveLength(1);
+    expect(world.unitsSupplied).toBe(40);
+  });
+
+  it("releases a ship taken by hand from the site", async () => {
+    await setUp();
+    const app = await startApp();
+    await request(app).post(`${BASE}/ships/${SHIP}/manual`).set("Authorization", bearer()).expect(200);
+    expect((await row()).constructionSite).toBeUndefined();
+  });
+});

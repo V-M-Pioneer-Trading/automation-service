@@ -60,23 +60,17 @@ export class ConstructionRepo {
    * Keeps each supplied count with the times of the site reads that first and last showed it. Counts only grow, so a
    * lower one than an earlier read showed starts the material over.
    */
-  async record(waypoint: string, site: Pick<ConstructionSite, "readAt" | "materials">): Promise<void> {
-    const values = [waypoint, site.materials.map((m) => m.tradeSymbol), site.materials.map((m) => m.fulfilled), site.readAt];
-    await withTransaction(this.pool, async (client) => {
-      await client.query(
-        `DELETE FROM construction_sample s USING construction_sample higher, unnest($2::text[], $3::int[]) AS m(symbol, fulfilled)
-         WHERE s.waypoint = $1 AND s.trade_symbol = m.symbol AND higher.waypoint = $1 AND higher.trade_symbol = m.symbol
-           AND higher.fulfilled > m.fulfilled AND higher.seen_at < $4`,
-        values
-      );
-      await client.query(
-        `INSERT INTO construction_sample AS s (waypoint, trade_symbol, fulfilled, read_at, seen_at)
-         SELECT $1, symbol, fulfilled, $4, $4 FROM unnest($2::text[], $3::int[]) AS m(symbol, fulfilled)
-         ON CONFLICT (waypoint, trade_symbol, fulfilled) DO UPDATE
-           SET read_at = LEAST(s.read_at, EXCLUDED.read_at), seen_at = GREATEST(s.seen_at, EXCLUDED.seen_at)`,
-        values
-      );
-    });
+  async record(waypoint: string, site: SiteCounts): Promise<void> {
+    await withTransaction(this.pool, (client) => recordSite(client, waypoint, site));
+  }
+
+  /** The newest count kept of a material, or 0: what our own supplies showed before the stored site did (meta#589). */
+  async highest(waypoint: string, tradeSymbol: string): Promise<number> {
+    const { rows } = await this.pool.query<{ fulfilled: number | null }>(
+      "SELECT MAX(fulfilled) AS fulfilled FROM construction_sample WHERE waypoint = $1 AND trade_symbol = $2",
+      [waypoint, tradeSymbol]
+    );
+    return rows[0].fulfilled ?? 0;
   }
 
   /** Every site a count was ever kept of. */
@@ -103,6 +97,35 @@ export class ConstructionRepo {
   }
 }
 
+export type SiteCounts = Pick<ConstructionSite, "readAt" | "materials">;
+
+/** `ConstructionRepo.record`, on a client of the caller's transaction. */
+export async function recordSite(client: PoolClient, waypoint: string, site: SiteCounts): Promise<void> {
+  const values = [waypoint, site.materials.map((m) => m.tradeSymbol), site.materials.map((m) => m.fulfilled), site.readAt];
+  await client.query(
+    `DELETE FROM construction_sample s USING construction_sample higher, unnest($2::text[], $3::int[]) AS m(symbol, fulfilled)
+     WHERE s.waypoint = $1 AND s.trade_symbol = m.symbol AND higher.waypoint = $1 AND higher.trade_symbol = m.symbol
+       AND higher.fulfilled > m.fulfilled AND higher.seen_at < $4`,
+    values
+  );
+  await client.query(
+    `INSERT INTO construction_sample AS s (waypoint, trade_symbol, fulfilled, read_at, seen_at)
+     SELECT $1, symbol, fulfilled, $4, $4 FROM unnest($2::text[], $3::int[]) AS m(symbol, fulfilled)
+     ON CONFLICT (waypoint, trade_symbol, fulfilled) DO UPDATE
+       SET read_at = LEAST(s.read_at, EXCLUDED.read_at), seen_at = GREATEST(s.seen_at, EXCLUDED.seen_at)`,
+    values
+  );
+}
+
+/** The material is not bought for this site until the site is read after `at` (meta#589). */
+export async function blockMaterial(db: Pool | PoolClient, waypoint: string, tradeSymbol: string, at: Date): Promise<void> {
+  await db.query(
+    `INSERT INTO construction_block (waypoint, trade_symbol, refused_at) VALUES ($1, $2, $3)
+     ON CONFLICT (waypoint, trade_symbol) DO UPDATE SET refused_at = EXCLUDED.refused_at`,
+    [waypoint, tradeSymbol, at]
+  );
+}
+
 /** After a game reset (universeReset.ts), in its transaction: every number back to 0, and the old counts dropped. */
 export async function resetConstruction(client: PoolClient, clock: Clock): Promise<void> {
   const { rows } = await client.query<{ system_symbol: string; ships: number }>(
@@ -114,6 +137,7 @@ export async function resetConstruction(client: PoolClient, clock: Clock): Promi
   }
   await client.query("DELETE FROM construction_setting");
   await client.query("DELETE FROM construction_sample");
+  await client.query("DELETE FROM construction_block");
 }
 
 export interface ConstructionSeller {

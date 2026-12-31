@@ -8,6 +8,11 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Work on a construction site (meta#589)
+
+- A new kind of task, `construction`: buy one material at one seller, fly to the site, supply it, in batches by the trade volume, never more than the site still needs and never below the reserve floor. Purchases carry the label `construction`. A supply is noted like a trade, so a lost answer neither supplies twice nor loses goods; a supply whose answer was lost blocks the material until the site is read again. **Nothing starts this work yet**: picking ships, Shadow and Live follow.
+- Until the operator decides: a lowered number delivers what is aboard and then releases; goods left over (site finished, refused) stay in the hold and are named in `construction_released`.
+
 ## Never buy at a loss (meta#607)
 
 - A contract ship reads the price on the spot and buys nothing where the whole contract would lose money: it goes to another market, or the contract is put off until a newer price makes it pay. Also for contracts accepted by hand. New events `contract_market_changed` and `contract_put_off`, waiting reason `put-off`. One live market read per purchase stop.

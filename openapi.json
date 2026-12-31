@@ -239,7 +239,8 @@
         "enum": [
           "mining",
           "contract",
-          "scout"
+          "scout",
+          "construction"
         ]
       },
       "EvaluationCurrent": {
@@ -1007,6 +1008,15 @@
           "SCOUT_REFRESH"
         ]
       },
+      "ConstructionPhase": {
+        "type": "string",
+        "enum": [
+          "CONSTRUCTION_TRAVEL_TO_MARKET",
+          "CONSTRUCTION_BUY",
+          "CONSTRUCTION_TRAVEL_TO_SITE",
+          "CONSTRUCTION_SUPPLY"
+        ]
+      },
       "TaskPhase": {
         "anyOf": [
           {
@@ -1017,6 +1027,9 @@
           },
           {
             "$ref": "#/components/schemas/ScoutPhase"
+          },
+          {
+            "$ref": "#/components/schemas/ConstructionPhase"
           }
         ]
       },
@@ -1061,6 +1074,23 @@
       },
       "ShipTask": {
         "properties": {
+          "constructionSite": {
+            "type": "string",
+            "nullable": true,
+            "description": "The construction site the ship is a member of (meta#589): set with its task, kept by the end of a cycle and by\nnothing else (`idleTask` clears it). Absent: none."
+          },
+          "constructionUnits": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Units of the material this cycle still means to bring, those aboard included: what other ships may not buy."
+          },
+          "constructionPrice": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "The last price a unit was judged at, for the money those units still cost."
+          },
           "shipSymbol": {
             "type": "string"
           },
@@ -1261,6 +1291,23 @@
       },
       "ShipTaskChange": {
         "properties": {
+          "constructionSite": {
+            "type": "string",
+            "nullable": true,
+            "description": "The construction site the ship is a member of (meta#589): set with its task, kept by the end of a cycle and by\nnothing else (`idleTask` clears it). Absent: none."
+          },
+          "constructionUnits": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Units of the material this cycle still means to bring, those aboard included: what other ships may not buy."
+          },
+          "constructionPrice": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "The last price a unit was judged at, for the money those units still cost."
+          },
           "shipSymbol": {
             "type": "string"
           },

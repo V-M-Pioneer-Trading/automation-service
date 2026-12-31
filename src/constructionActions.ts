@@ -1,0 +1,244 @@
+/**
+ * @file The words of the construction routine (meta#589): its two places and two actions. Everything about the site, the
+ * other members and the money comes from stored data through `ConstructionGuard`; no step costs an extra game call.
+ */
+
+import { quoteAt } from "./contractActions";
+import { UpstreamCallError } from "./gameClients";
+import { storedRefuelPoints } from "./refuelPoints";
+import { toRouteWaypoints } from "./routeCost";
+import type { Outcome, Place, RoutineContext } from "./routine";
+import { idleTask, type ShipTask } from "./shipTaskRepo";
+import type { TickResult } from "./taskFsm";
+import { backToTravel, dockIfNeeded, refuelIfNeeded, requireTarget, tripOutOf, withPhase } from "./taskFsm";
+import { batchUnits } from "./tradeBatch";
+import { heldOf } from "./tradeNote";
+
+/** What the stored data says about the task's site and material. */
+export interface SiteFacts {
+  /** False where nobody has read the site: then there are no numbers and nothing is bought. */
+  read: boolean;
+  complete: boolean;
+  /** Units of the material the site still needs, by the highest count known. */
+  remaining: number;
+  /** The site refused the material, or a supply of it may be missing from the numbers: none is bought until it is read. */
+  blocked: boolean;
+  /** The operator's number is lower than the ships at work, and this one is among those that leave. */
+  excess: boolean;
+}
+
+export interface ConstructionGuard {
+  facts(): Promise<SiteFacts>;
+  /**
+   * Takes up to `want` units (those aboard included) for this ship, leaving what the other ships of the site have taken
+   * to them, and keeps the price for the money still to spend. The units taken.
+   */
+  reserve(want: number, price: number): Promise<number>;
+  /** The money the other ships of the fleet have yet to spend. */
+  committed(): Promise<number>;
+  /** The site refused the material. */
+  block(): Promise<void>;
+}
+
+type Ctx = RoutineContext<"construction">;
+
+export type ReleaseReason =
+  | "site-complete"
+  | "material-complete"
+  | "number-lowered"
+  | "nothing-to-bring"
+  | "reserve-floor"
+  | "out-of-range"
+  | "refused"
+  | "pinned";
+
+const stay = (result: TickResult): Outcome => ({ result, finished: false });
+const done = (result: TickResult): Outcome => ({ result, finished: true });
+
+const good = (task: ShipTask): string => requireTarget(task.tradeSymbol, "tradeSymbol");
+const site = (task: ShipTask): string => requireTarget(task.destinationWaypoint, "destinationWaypoint");
+const held = ({ ship, task }: Ctx): number => heldOf(ship, good(task));
+
+/** The material aboard, named in a release: kept in the hold, the operator sells or jettisons it (O2). */
+function releasedDetail(ctx: Ctx, reason: ReleaseReason, aboard = held(ctx)): Record<string, unknown> {
+  const { task } = ctx;
+  return {
+    shipSymbol: task.shipSymbol,
+    waypoint: site(task),
+    reason,
+    goods: aboard > 0 ? [{ tradeSymbol: good(task), units: aboard }] : [],
+  };
+}
+
+/** The ship leaves the site and goes back to the planner. */
+export const release = (ctx: Ctx, reason: ReleaseReason): TickResult => ({
+  task: idleTask(ctx.task),
+  event: "construction_released",
+  detail: releasedDetail(ctx, reason),
+});
+
+/**
+ * Why the ship has no reason to go on, or null. A finished site or material releases it with whatever it holds (O2). A
+ * lowered number or a blocked material releases an empty ship only: goods aboard are delivered first (O1).
+ */
+export async function releaseReason(ctx: Ctx): Promise<ReleaseReason | null> {
+  const facts = await ctx.construction.facts();
+  const aboard = held(ctx);
+  // The supply step with nothing aboard ends its cycle by itself (a supply whose answer was lost).
+  if (ctx.task.phase === "CONSTRUCTION_SUPPLY" && aboard === 0) return null;
+  if (facts.complete) return "site-complete";
+  if (facts.read && facts.remaining <= 0) return "material-complete";
+  if (aboard > 0) return null;
+  if (facts.excess) return "number-lowered";
+  return facts.blocked ? "nothing-to-bring" : null;
+}
+
+export function constructionSeller({ task }: Ctx): Place {
+  const destination = site(task);
+  return { waypoint: requireTarget(task.marketWaypoint, "marketWaypoint"), onward: [destination], needed: [destination] };
+}
+
+export const constructionSite = ({ task }: Ctx): Place => ({ waypoint: site(task) });
+
+/** The task away from the seller: the next purchase starts with a fresh read. The price paid stays with the cycle. */
+const leftTheSeller = ({ stopReadAt: _readAt, ...task }: ShipTask): ShipTask => task;
+
+/** Nothing more is bought: what is aboard goes to the site, and with nothing aboard the ship is released. */
+function noMore(ctx: Ctx, reason: ReleaseReason): Outcome {
+  if (held(ctx) === 0) return stay(release(ctx, reason));
+  return done({
+    task: leftTheSeller(ctx.task),
+    event: "construction_purchase_skipped",
+    detail: { shipSymbol: ctx.task.shipSymbol, reason },
+  });
+}
+
+/** Whether the ship can fly from the seller to the site and leave it again, in its own flight mode. Stored reads only. */
+async function canReachAndLeave({ ship, clients, task }: Ctx): Promise<boolean> {
+  if (ship.fuel.capacity === 0) return true;
+  const system = ship.nav.systemSymbol;
+  const waypoints = await clients.getSystemWaypoints(system);
+  const unread: UpstreamCallError[] = [];
+  const rows = await storedRefuelPoints(clients, system, waypoints, (err) => unread.push(err));
+  const map = toRouteWaypoints(waypoints, rows.refuelPoints, rows.unread);
+  if (tripOutOf(ship)(map, ship.nav.waypointSymbol, [site(task)], ship.fuel.current, ship.fuel.capacity) !== null) return true;
+  // A row that could not be read may have been the way: ask again rather than blame the site.
+  const failed = unread.at(0);
+  if (failed !== undefined) throw failed;
+  return false;
+}
+
+export async function buyMaterial(ctx: Ctx): Promise<Outcome> {
+  const { task, ship, clients, construction } = ctx;
+  const tradeSymbol = good(task);
+  const aboard = held(ctx);
+  // A confirmed cycle buys once (meta#484): nothing aboard means the outcome is unknown, and nothing is sent.
+  if (ctx.alreadySent === true) {
+    if (aboard === 0) throw new UpstreamCallError("the outcome of this cycle's purchase is unknown; it is not sent again", "unavailable");
+    return noMore(ctx, "nothing-to-bring");
+  }
+  const facts = await construction.facts();
+  if (facts.excess) return noMore(ctx, "number-lowered");
+  if (!facts.read || facts.blocked) return noMore(ctx, "nothing-to-bring");
+
+  const docking = await dockIfNeeded(ctx, "construction");
+  if (docking !== null) return stay(docking);
+  const seller = requireTarget(task.marketWaypoint, "marketWaypoint");
+  const elsewhere = await backToTravel(ctx, seller, "CONSTRUCTION_TRAVEL_TO_MARKET", "construction");
+  if (elsewhere !== null) return stay({ ...elsewhere, task: leftTheSeller(elsewhere.task) });
+  const refuel = await refuelIfNeeded(ctx, "construction");
+  if (refuel !== null) return stay(refuel);
+
+  const room = ship.cargo.capacity - ship.cargo.units;
+  if (room <= 0 || facts.remaining <= aboard) return noMore(ctx, "nothing-to-bring");
+  if (!(await canReachAndLeave(ctx))) return noMore(ctx, "out-of-range");
+
+  // No price or no trade volume: the floor cannot be checked, nothing is bought.
+  const quote = await quoteAt(ctx, seller, tradeSymbol);
+  if (quote.price === null || quote.volume === null) return noMore(ctx, "nothing-to-bring");
+  const price = Math.max(quote.price, task.paidUnitPrice ?? 0);
+  const units = (await construction.reserve(aboard + room, price)) - aboard;
+  if (units <= 0) return noMore(ctx, "nothing-to-bring");
+
+  // meta#589: only the reserve floor limits the spending, counting what the other ships have yet to spend.
+  const floor = (await ctx.reserveFloor?.()) ?? 0;
+  const money = (await clients.getAgent()).credits - (await construction.committed()) - floor;
+  const batch = Math.min(batchUnits(units, quote.volume), price > 0 ? Math.floor(money / price) : units);
+  if (batch <= 0) return noMore(ctx, "reserve-floor");
+
+  await ctx.beforePurchase?.();
+  const more = batch < units;
+  let res: Awaited<ReturnType<typeof clients.purchase>>;
+  try {
+    res = await clients.purchase(task.shipSymbol, tradeSymbol, batch, { price, more });
+  } catch (err) {
+    // Refused a second time, halfway through the load: bring what is aboard.
+    if (err instanceof UpstreamCallError && err.kind === "rejected" && task.failureCount > 0 && aboard > 0) return noMore(ctx, "refused");
+    throw err;
+  }
+  const { totalPrice } = res.data.transaction;
+  const bought: ShipTask = {
+    ...quote.task,
+    constructionUnits: aboard + units,
+    constructionPrice: price,
+    prevUnitPrice: task.paidUnitPrice ?? null,
+    paidUnitPrice: totalPrice / batch,
+  };
+  const result: TickResult = {
+    task: more ? bought : leftTheSeller(bought),
+    event: "construction_purchase",
+    detail: { shipSymbol: task.shipSymbol, waypoint: seller, tradeSymbol, units: batch, totalPrice },
+    ...(more ? { moreToBuy: true } : {}),
+  };
+  return more ? stay(result) : done(result);
+}
+
+export async function supplySite(ctx: Ctx): Promise<Outcome> {
+  const { task, clients, construction } = ctx;
+  const tradeSymbol = good(task);
+  const waypoint = site(task);
+  const aboard = held(ctx);
+  const facts = await construction.facts();
+  /** The cycle is over: why the ship leaves the site now, or null where it stays its member. */
+  const leaves: ReleaseReason | null = facts.excess ? "number-lowered" : task.pinnedKind !== null ? "pinned" : null;
+
+  // Nothing aboard: a supply whose answer was lost and that the hold has since shown (or a hand took the goods).
+  if (aboard === 0) {
+    if (leaves !== null) return stay(release(ctx, leaves));
+    return done({ task, event: "construction_cycle_done", detail: { shipSymbol: task.shipSymbol, waypoint, tradeSymbol } });
+  }
+  const docking = await dockIfNeeded(ctx, "construction");
+  if (docking !== null) return stay(docking);
+  const elsewhere = await backToTravel(ctx, waypoint, "CONSTRUCTION_TRAVEL_TO_SITE", "construction");
+  if (elsewhere !== null) return stay(elsewhere);
+
+  // Never more than the site is known to need; where nobody read it, what is aboard.
+  const units = facts.read ? Math.min(aboard, facts.remaining) : aboard;
+  let answer: Awaited<ReturnType<typeof clients.supplyConstruction>>;
+  try {
+    answer = await clients.supplyConstruction(task.shipSymbol, waypoint, tradeSymbol, units);
+  } catch (err) {
+    // Refused twice in a row: the site does not take it, whatever its stored numbers say.
+    if (!(err instanceof UpstreamCallError) || err.kind !== "rejected" || task.failureCount === 0) throw err;
+    await construction.block();
+    return stay({ ...release(ctx, "refused"), also: { event: "construction_supply_refused", detail: { shipSymbol: task.shipSymbol, waypoint, tradeSymbol } } });
+  }
+  const { materials } = answer.data.construction;
+  const material = materials.find((m) => m.tradeSymbol === tradeSymbol);
+  const left = aboard - units;
+  const result: TickResult = {
+    task: { ...withPhase(task, "CONSTRUCTION_SUPPLY"), constructionUnits: left },
+    event: "construction_supplied",
+    detail: { shipSymbol: task.shipSymbol, waypoint, tradeSymbol, units, fulfilled: material?.fulfilled, required: material?.required },
+    supplied: { waypoint, materials },
+  };
+  // Goods the site did not need: the next step releases the ship with them.
+  if (left > 0) return stay(result);
+  if (leaves === null) return done(result);
+  return stay({
+    ...result,
+    task: idleTask(task),
+    finished: true,
+    also: { event: "construction_released", detail: releasedDetail(ctx, leaves, 0) },
+  });
+}

@@ -171,6 +171,7 @@ export class FakeGame {
       refuel: counted("refuel"),
       purchase: counted("purchase"),
       deliverContract: counted("deliverContract"),
+      supplyConstruction: counted("supplyConstruction"),
       finishCycle: counted("finishCycle"),
       getStoredWaypoints: counted("getStoredWaypoints", () => []),
       negotiateContract: counted("negotiateContract"),
