@@ -8,8 +8,20 @@ import { syncKnobDefinitions } from "./knobs";
  */
 export const MAX_POOL_CONNECTIONS = 20;
 
+/**
+ * A connection Postgres drops (a restart, a terminated session) raises an `error` event, which ends the process when
+ * nobody listens (meta#424): the pool speaks for an idle one, and the client itself while it is checked out (the
+ * dispatch lock, a transaction between two queries). Whoever uses a lost one next gets the failure from its query.
+ */
 export function createPool(databaseUrl: string): Pool {
-  return new Pool({ connectionString: databaseUrl, max: MAX_POOL_CONNECTIONS });
+  const pool = new Pool({ connectionString: databaseUrl, max: MAX_POOL_CONNECTIONS });
+  pool.on("connect", (client) => {
+    client.on("error", (err) => {
+      console.error("automation-service: database connection lost:", err.message);
+    });
+  });
+  pool.on("error", () => undefined); // an idle client's error, logged by its own listener above
+  return pool;
 }
 
 /** Idempotent so it can run on every boot; no separate migration runner yet. */
