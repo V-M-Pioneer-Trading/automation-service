@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## No trade is larger than the market's trade volume (meta#472)
+
+- Purchases and sales are split into batches of the trade volume, one a tick; the reserve floor is checked before every purchase; a decline for it reads `reserve-floor`.
+
 ## The dispatch lock survives a lost connection (meta#424)
 
 - A dropped database connection no longer ends the process or leaves this instance believing it holds the lock; a standby that takes over waits 60 s. The autopilot's own take checks it is still live and clears the ship's refusal count.

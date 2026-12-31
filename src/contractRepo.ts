@@ -21,6 +21,8 @@ export interface ContractRecord {
   procurementMarket: string | null;
   /** An operator accepted it by hand (meta#193): the planner prefers it to mining and scouting, the floor still applies. */
   operatorAccepted: boolean;
+  /** Declined for the reserve floor alone (meta#472); absent otherwise, and on rows from before. */
+  declineReason?: "reserve-floor";
 }
 
 /**
@@ -43,8 +45,8 @@ export class ContractRepo {
     await this.pool.query(
       `INSERT INTO contract
          (contract_id, trade_symbol, destination_waypoint, units_required, total_payment, status,
-          expected_profit, cycle_hours, travel_distance, procurement_market, evaluated_at, operator_accepted)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+          expected_profit, cycle_hours, travel_distance, procurement_market, evaluated_at, operator_accepted, decline_reason)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        ON CONFLICT (contract_id) DO NOTHING`,
       [
         record.contractId,
@@ -59,6 +61,7 @@ export class ContractRepo {
         record.procurementMarket,
         this.clock.now(),
         record.operatorAccepted,
+        record.declineReason ?? null,
       ]
     );
   }
@@ -249,6 +252,7 @@ interface ContractRow extends QueryResultRow {
   travel_distance: string | number | null;
   procurement_market: string | null;
   operator_accepted: boolean;
+  decline_reason: "reserve-floor" | null;
 }
 
 function rowToRecord(row: ContractRow): ContractRecord {
@@ -264,5 +268,6 @@ function rowToRecord(row: ContractRow): ContractRecord {
     travelDistance: Number(row.travel_distance ?? 0),
     procurementMarket: row.procurement_market,
     operatorAccepted: row.operator_accepted,
+    ...(row.decline_reason === null ? {} : { declineReason: row.decline_reason }),
   };
 }

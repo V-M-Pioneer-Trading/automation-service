@@ -1,5 +1,6 @@
 import { UpstreamCallError, type ShipSnapshot } from "./gameClients";
 import { listsGood } from "./miningSites";
+import { batchUnits, tradeVolumeOf } from "./tradeBatch";
 import { isMarketplace, storedRefuelPoints } from "./refuelPoints";
 import type { Outcome, Place } from "./routine";
 import { fuelAwareRoute, routeOut, toRouteWaypoints } from "./routeCost";
@@ -302,7 +303,8 @@ export async function selectMarket(ctx: MiningContext, goods: string[], kind: Ev
 }
 
 /**
- * The sale of one of `goods`, all of it aboard, at the task's market. A sale stays on the step; a market that buys none
+ * The sale of one of `goods` at the task's market: all of it aboard, at most the trade volume at once (meta#472), so the
+ * rest follows on later ticks. A sale stays on the step; a market that buys none
  * of them finishes it with the choice cleared, so the routine picks again. `travelPhase` flies back to the market.
  */
 export async function sellGoods(
@@ -349,7 +351,8 @@ export async function sellGoods(
       observations,
     });
   }
-  const res = await clients.sell(task.shipSymbol, sellable.symbol, sellable.units);
+  const units = batchUnits(sellable.units, tradeVolumeOf(market, sellable.symbol));
+  const res = await clients.sell(task.shipSymbol, sellable.symbol, units);
   const totalPrice = res.data.transaction.totalPrice;
   return stay({
     // Revenue accumulates across every sell in the cycle, including the extra
@@ -359,7 +362,7 @@ export async function sellGoods(
     detail: {
       shipSymbol: task.shipSymbol,
       tradeSymbol: sellable.symbol,
-      units: sellable.units,
+      units,
       totalPrice,
       ...(task.asteroidWaypoint === null ? {} : { asteroidWaypoint: task.asteroidWaypoint }),
     },

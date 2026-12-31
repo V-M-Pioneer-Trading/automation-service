@@ -913,6 +913,12 @@
             "type": "number",
             "format": "double"
           },
+          "paidUnitPrice": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Contract: what the last purchase of this task paid per unit, which the reserve floor counts for the next one (meta#472)."
+          },
           "cycleStartedAt": {
             "type": "string",
             "format": "date-time",
@@ -1095,6 +1101,12 @@
             "type": "number",
             "format": "double"
           },
+          "paidUnitPrice": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Contract: what the last purchase of this task paid per unit, which the reserve floor counts for the next one (meta#472)."
+          },
           "cycleStartedAt": {
             "type": "string",
             "format": "date-time",
@@ -1257,10 +1269,11 @@
             "enum": [
               "unworkable",
               "below-threshold",
+              "reserve-floor",
               null
             ],
             "nullable": true,
-            "description": "Why it was declined: `unworkable` (nowhere to buy the good) or `below-threshold` (below the minimum when it was evaluated; the knob may have moved). Null for an accepted contract."
+            "description": "Why it was declined: `unworkable` (nowhere to buy the good), `below-threshold` (below the minimum when it was evaluated; the knob may have moved) or `reserve-floor` (accepting it would have broken the reserve floor then). Null for an accepted contract."
           },
           "acceptBy": {
             "type": "string",

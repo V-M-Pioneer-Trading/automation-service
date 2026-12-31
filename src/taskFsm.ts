@@ -52,6 +52,10 @@ export interface FlightRecord {
 }
 
 export interface TickResult {
+  /** Set by a purchase that another batch follows (meta#472): the game answered this one, so its sent mark is cleared. */
+  moreToBuy?: boolean;
+  /** Set with `giveBack` (meta#472): the reserve floor holds back even the first batch. */
+  unaffordable?: boolean;
   task: ShipTask;
   event: string;
   detail: Record<string, unknown>;
@@ -94,6 +98,10 @@ export interface TaskContext {
 export interface PurchaseGuard {
   /** A confirmed cycle already sent its purchase and the row has not moved on: its outcome is unknown, nothing is bought again. */
   alreadySent?: boolean;
+  /** A purchase of this cycle was sent and no answer for it was seen, in any mode (meta#472). */
+  unanswered?: boolean;
+  /** `credit.reserveFloor`, read only before a purchase whose price is known (meta#472). */
+  reserveFloor?: () => Promise<number>;
   /** Runs right before the purchase is sent; a throw sends nothing. */
   beforePurchase?: () => Promise<void>;
 }

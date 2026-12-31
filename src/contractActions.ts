@@ -1,13 +1,14 @@
 import { decideHandWork } from "./contractHandWork";
 import type { ContractRecord } from "./contractRepo";
 import { logFailure } from "./failureDetail";
+import { batchUnits, tradeVolumeOf } from "./tradeBatch";
 import { goneContract } from "./goneContract";
 import { selectMarket, sellGoods, type MiningContext } from "./miningActions";
-import { UpstreamCallError, type Contract, type ShipSnapshot } from "./gameClients";
+import { UpstreamCallError, type Contract, type MarketData, type ShipSnapshot } from "./gameClients";
 import type { Outcome, Place, RoutineContext } from "./routine";
-import { contractHold, roundTrips, tripsFor } from "./scoring";
-import type { TickResult } from "./taskFsm";
-import { backToTravel, dockIfNeeded, NoRouteError, plannedTrip, refuelIfNeeded, requireTarget, travelTo, withPhase } from "./taskFsm";
+import { breachesReserveFloor, contractHold, roundTrips, tripsFor } from "./scoring";
+import type { PurchaseGuard, TickResult } from "./taskFsm";
+import { backToTravel, dockIfNeeded, hasPrices, NoRouteError, plannedTrip, refuelIfNeeded, requireTarget, travelTo, withPhase } from "./taskFsm";
 
 /**
  * The words of the contract routine (meta#447): its places, its actions and its condition, for the interpreter in
@@ -141,24 +142,54 @@ export function contractDestination(ctx: ContractContext): Place {
   return { waypoint: destinationWaypoint, onward, needed: [] };
 }
 
-export async function buyOwed(ctx: ContractContext): Promise<Outcome> {
-  const { task, ship, clients, contract } = ctx;
-  if (ctx.alreadySent === true) {
-    // Goods that did arrive are delivered. None aboard: nothing at all is sent, and the failure is counted on the slow
-    // budget (`unavailable`), which leaves the copy time to reconcile before the cycle ends as failed.
-    if (heldUnits(ctx, contract.tradeSymbol) === 0) {
-      throw new UpstreamCallError("the outcome of this cycle's purchase is unknown; it is not sent again", "unavailable");
-    }
-    return done({
-      task: { ...task, tradeSymbol: contract.tradeSymbol },
-      event: "contract_purchase_skipped",
-      detail: { shipSymbol: task.shipSymbol, reason: "this cycle already sent its purchase" },
-    });
+/** The load is bought no further (meta#472): what is aboard is delivered. */
+const goOnWithWhatIsAboard = ({ task, contract }: ContractContext, reason: string): Outcome =>
+  done({
+    task: { ...task, tradeSymbol: contract.tradeSymbol },
+    event: "contract_purchase_skipped",
+    detail: { shipSymbol: task.shipSymbol, reason },
+  });
+
+/**
+ * A purchase whose outcome nobody saw is never followed by another one that could buy the same units (meta#484,
+ * meta#472). Goods that did arrive are delivered. None aboard: nothing at all is sent, and the failure is counted on
+ * the slow budget (`unavailable`), which leaves the copy time to reconcile before the cycle ends as failed.
+ */
+function afterUnknownPurchase(ctx: ContractContext): Outcome {
+  if (heldUnits(ctx, ctx.contract.tradeSymbol) === 0) {
+    throw new UpstreamCallError("the outcome of this cycle's purchase is unknown; it is not sent again", "unavailable");
   }
+  return goOnWithWhatIsAboard(ctx, "this cycle already sent its purchase");
+}
+
+/**
+ * The market a docked ship is about to buy at. The stored row where it shows prices, which costs no game call; else the
+ * live read. After a failure the row may be behind (a trade volume that shrank), so it is read anew.
+ */
+async function marketToBuyAt(ctx: ContractContext, waypoint: string): Promise<MarketData | null> {
+  const { task, clients } = ctx;
+  try {
+    if (task.failureCount > 0) return await clients.getFreshMarket(waypoint);
+    const stored = await clients.getStoredMarket(waypoint);
+    if (stored === null) return await clients.getMarket(waypoint);
+    // A stored row without prices would be served to a plain read for 60 s too (meta#460).
+    return hasPrices(stored) ? stored : await clients.getFreshMarket(waypoint);
+  } catch (err) {
+    // Unread is unknown, as with the stored copy below: the ship buys as before. Not after a purchase nobody saw the
+    // answer of, which this read has to judge.
+    if (ctx.unanswered === true) throw err;
+    return null;
+  }
+}
+
+export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Outcome> {
+  const { task, ship, clients, contract } = ctx;
+  if (ctx.alreadySent === true) return afterUnknownPurchase(ctx);
   const { tradeSymbol } = contract;
   // Only the contract's own good counts toward what's owed; unrelated cargo
   // merely takes up room in the hold.
-  const owed = contract.unitsRequired - task.unitsDelivered - heldUnits(ctx, tradeSymbol);
+  const held = heldUnits(ctx, tradeSymbol);
+  const owed = contract.unitsRequired - task.unitsDelivered - held;
   // Other goods fill the hold and nothing of the contract's is aboard to deliver: going on would skip both forever
   // (meta#452). Sell them first.
   if (owed > 0 && !canWork(ctx) && !noOtherGoods(ctx)) {
@@ -228,13 +259,51 @@ export async function buyOwed(ctx: ContractContext): Promise<Outcome> {
       expired: true,
     });
   }
+  // At most the trade volume at once (meta#472); the step stays until the load is aboard. The market of the task.
+  const market = await marketToBuyAt(ctx, requireTarget(contract.procurementMarket, "procurementMarket"));
+  const volume = tradeVolumeOf(market, tradeSymbol);
+  const batch = batchUnits(units, volume);
+  /** This trip's load takes more than one purchase: the game would take the same units a second time. */
+  const split = volume !== null && volume < Math.min(contract.unitsRequired - task.unitsDelivered, contractHold(ship.cargo, tradeSymbol));
+  if (split && ctx.unanswered === true) return afterUnknownPurchase(ctx);
+  const listed = market?.tradeGoods?.find((g) => g.symbol === tradeSymbol)?.purchasePrice;
+  if (volume !== null && listed !== undefined && ctx.reserveFloor !== undefined) {
+    const floored = breachesReserveFloor({
+      currentCredits: (await clients.getAgent()).credits,
+      // The stored row does not move with our own purchases: what the last one paid counts where it is more.
+      estimatedCost: batch * Math.max(listed, task.paidUnitPrice ?? 0),
+      reserveFloor: await ctx.reserveFloor(),
+    });
+    if (floored) {
+      if (held > 0) return goOnWithWhatIsAboard(ctx, "reserve floor");
+      return stay({
+        task,
+        event: "contract_reserve_floor",
+        detail: { shipSymbol: task.shipSymbol, contractId: contract.contractId },
+        giveBack: true,
+        unaffordable: true,
+      });
+    }
+  }
   await ctx.beforePurchase?.();
-  const res = await clients.purchase(task.shipSymbol, tradeSymbol, units);
-  return done({
-    task: { ...task, tradeSymbol },
+  let res: Awaited<ReturnType<typeof clients.purchase>>;
+  try {
+    res = await clients.purchase(task.shipSymbol, tradeSymbol, batch);
+  } catch (err) {
+    // Refused a second time, halfway through the load (no money left, say): deliver what is aboard.
+    const refused = err instanceof UpstreamCallError && err.kind === "rejected" && task.failureCount > 0;
+    if (refused && split && held > 0) return goOnWithWhatIsAboard(ctx, "purchase refused");
+    throw err;
+  }
+  const { totalPrice } = res.data.transaction;
+  const more = batch < units;
+  const result: TickResult = {
+    task: { ...task, tradeSymbol, ...(volume === null ? {} : { paidUnitPrice: totalPrice / batch }) },
     event: "contract_purchase",
-    detail: { shipSymbol: task.shipSymbol, tradeSymbol, units, totalPrice: res.data.transaction.totalPrice },
-  });
+    detail: { shipSymbol: task.shipSymbol, tradeSymbol, units: batch, totalPrice },
+    ...(more ? { moreToBuy: true } : {}),
+  };
+  return more ? stay(result) : done(result);
 }
 
 export async function deliver(ctx: ContractContext): Promise<Outcome> {
