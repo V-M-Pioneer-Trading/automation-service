@@ -1,6 +1,7 @@
 import type { Clock } from "./clock";
 import type { ConfirmedCycleState } from "./pauseState";
 import { goneContract } from "./goneContract";
+import { SELL_PHASES } from "./contractTask";
 import type { ContractRecord, ContractRepo } from "./contractRepo";
 import { logFailure } from "./failureDetail";
 import type { Contract, GameReads, ShipSnapshot } from "./gameClients";
@@ -88,7 +89,7 @@ async function storedContracts(clients: GameReads): Promise<Map<string, Contract
 }
 
 /** Contract phases before the purchase is confirmed: a continuation from here may still buy. */
-export const UNBOUGHT_PHASES: ReadonlySet<string> = new Set(["CONTRACT_TRAVEL_TO_MARKET", "CONTRACT_PURCHASE"]);
+export const UNBOUGHT_PHASES: ReadonlySet<string> = new Set([...SELL_PHASES, "CONTRACT_TRAVEL_TO_MARKET", "CONTRACT_PURCHASE"]);
 
 /** Units of the contract good aboard. */
 export const heldOf = (ship: ShipSnapshot, good: string | null): number => ship.cargo.inventory.find((i) => i.symbol === good)?.units ?? 0;
@@ -126,7 +127,8 @@ async function continuable(
   if (!UNBOUGHT_PHASES.has(task.phase) || owed <= 0 || heldOf(ship, task.tradeSymbol) > 0) return true;
   if (await deps.purchaseSent(task.shipSymbol, task.cycleId)) return true; // it delivers or ends; nothing is bought
   return (
-    ship.cargo.capacity > ship.cargo.units &&
+    // A selling leg makes the room itself (meta#452).
+    (SELL_PHASES.has(task.phase) || ship.cargo.capacity > ship.cargo.units) &&
     !breachesReserveFloor({ currentCredits: floorCredits(context), estimatedCost: 0, reserveFloor: context.knobs["credit.reserveFloor"] })
   );
 }

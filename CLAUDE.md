@@ -46,7 +46,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `taskFsm.ts` | Shared task pieces: `TickResult`, `TaskContext`, travel (with its refuel stops, meta#457)/dock/refuel/wait resolution | gameClients, shipTaskRepo, routeCost, refuelPoints |
 | `routine.ts` | The routine interpreter (meta#425): `loadRoutine(kind, document)` validates a routine and returns that kind's advance function; the format types, the closed lists of actions, places and conditions, the travel and market actions, the spin guard, the `goTo` rule. Never imports a `<kind>Task` file (import cycle) | taskFsm, shipTaskRepo, miningActions, contractActions |
 | `miningActions.ts` | The mining words of the interpreter (meta#448): `survey`, `extract`, `sellHold`, the places `assignedField` (orbit where docked, no way out) and `bestMarket` (the pick of a buyer) | taskFsm, gameClients, routeCost, refuelPoints, miningSites, scoring; routine (types only) |
-| `contractActions.ts` | The contract words of the interpreter (meta#447): `buyOwed`, `deliver`, `fulfil`, the places `contractMarket` and `contractDestination` (with their onward targets), `allDelivered` | taskFsm, contractHandWork, gameClients, scoring; routine (types only) |
+| `contractActions.ts` | The contract words of the interpreter (meta#447): `buyOwed`, `deliver`, `fulfil`, the places `contractMarket` and `contractDestination` (with their onward targets), `allDelivered`, and the selling before the purchase (meta#452): `contractBuyer`, `sellOthers`, `noOtherGoods` | taskFsm, contractHandWork, miningActions, gameClients, scoring; routine (types only) |
 | `builtInRoutines.ts` (scout), `miningRoutine.ts`, `contractRoutine.ts` | The built-in routines, data only, one file per kind so a test replaces one without the others | routine (types only) |
 | `miningTask.ts`, `contractTask.ts`, `scoutTask.ts` | Per kind: `start*Task` (how one begins), `advance*Task(ctx)` (one action per call), `*CargoAtStake(task)` (what it means by the shared columns). All three answer for the kind; none of them lives in the scheduler. Every advance function is that kind's routine, loaded by the interpreter | routine and its routine file, shipTaskRepo |
 | `observations.ts` | `ObservationRepo` + `calibrate()`: measured model with priors as fallback | knobs (types only) |
@@ -365,7 +365,7 @@ for callers who look there first.
   action before it, on the task as that action left it, and is never stored. One action per tick: an action that only
   meets a precondition (orbit, dock, refuel) stays on its step, and only the interpreter writes the next phase or
   `idleTask`. Some actions set a phase themselves, to leave the order of the list: `backToTravel`, `deliver` with nothing to
-  deliver (never by way of the switch: it would pick the fulfil where nothing is owed), and in mining the step back to
+  deliver (never by way of the switch: it would pick the fulfil where nothing is owed), `buyOwed` with a hold full of other goods, the end of the selling legs, and in mining the step back to
   the field (`returnToField`), no way out to the field and a refused extraction (both go on to sell). The ship snapshot a condition reads is the one from before the action. After a flight,
   `PHASE_AFTER_WAIT` picks the phase, not the routine: the two must agree, so load refuses a `goTo` that does not lead
   to the step the table names. Scout is the one kind not held to it (`FLIGHT_UNCHECKED`: the spin guard's test loops
@@ -375,6 +375,12 @@ for callers who look there first.
   that ends reports a finished cycle, except after `fulfil` (`uncounted`, meta#492). A word of one kind in
   another kind's routine is refused. A bad built-in refuses startup (`loadRoutine` runs when a `<kind>Task.ts` is
   imported, before the database or a port).
+- **A contract ship sells what else it carries first** (meta#452), by mining's pick and sale (`selectMarket`,
+  `sellGoods`), never the contract's good. A task starts at `CONTRACT_TRAVEL_TO_SELL` with other goods aboard, and
+  `buyOwed` turns there when they fill the hold, so purchase and delivery never skip in turn. On those legs
+  `marketWaypoint` is the sell market; leaving them puts the procurement market back. No buyer for any of them: with
+  room the contract is worked, without it the contract goes back and `Planner.holdUnsellable` (in memory) keeps
+  contracts from that ship while its hold is full.
 - **A foreign phase throws.** `advanceMiningTask` on a `SCOUT_*` phase throws
   rather than returning `null`, so a corrupt row is counted as a failure and
   eventually reassigned instead of stalling silently forever.

@@ -783,6 +783,8 @@
       "ContractPhase": {
         "type": "string",
         "enum": [
+          "CONTRACT_TRAVEL_TO_SELL",
+          "CONTRACT_SELL",
           "CONTRACT_TRAVEL_TO_MARKET",
           "CONTRACT_PURCHASE",
           "CONTRACT_TRAVEL_TO_DESTINATION",

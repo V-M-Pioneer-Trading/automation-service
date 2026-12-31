@@ -5,6 +5,8 @@ import type { SurveyData } from "./gameClients";
 
 export type MiningPhase = "TRAVEL_TO_ASTEROID" | "SURVEY" | "EXTRACT" | "TRAVEL_TO_MARKET" | "SELL";
 export type ContractPhase =
+  | "CONTRACT_TRAVEL_TO_SELL"
+  | "CONTRACT_SELL"
   | "CONTRACT_TRAVEL_TO_MARKET"
   | "CONTRACT_PURCHASE"
   | "CONTRACT_TRAVEL_TO_DESTINATION"

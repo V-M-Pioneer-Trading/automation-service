@@ -1,4 +1,4 @@
-import { allDelivered, buyOwed, contractDestination, contractMarket, deliver, fulfil } from "./contractActions";
+import { allDelivered, buyOwed, contractBuyer, contractDestination, contractMarket, deliver, fulfil, noOtherGoods, sellOthers } from "./contractActions";
 import type { ContractRecord } from "./contractRepo";
 import { assignedField, bestMarket, extract, sellHold, survey, type MiningContext } from "./miningActions";
 import type { ContractPhase, MiningPhase, ScoutPhase, ShipTask, TaskKind, TaskPhase } from "./shipTaskRepo";
@@ -41,7 +41,7 @@ export interface Routine {
 }
 
 export type RoutineContext<K extends TaskKind> = K extends "contract"
-  ? TaskContext & PurchaseGuard & { contract: ContractRecord }
+  ? TaskContext & PurchaseGuard & { contract: ContractRecord } & Partial<Pick<MiningContext, "sellModel">>
   : K extends "mining"
     ? MiningContext
     : TaskContext;
@@ -154,6 +154,7 @@ const ACTIONS = {
   survey: miningAction(survey),
   extract: miningAction(extract),
   sellHold: miningAction(sellHold),
+  sellOthers: contractAction(sellOthers),
   buyOwed: contractAction(buyOwed),
   deliver: contractAction(deliver),
   fulfil: contractAction(fulfil),
@@ -169,6 +170,7 @@ const PLACES = {
   },
   assignedField: miningWord(assignedField),
   bestMarket: miningWord(bestMarket),
+  contractBuyer: contractWord(contractBuyer),
   contractMarket: contractWord(contractMarket),
   contractDestination: contractWord(contractDestination),
 } satisfies Record<string, Word & { of: (ctx: ActionContext, kind: TaskKind) => Place }>;
@@ -176,6 +178,7 @@ const PLACES = {
 const CONDITIONS = {
   cargoFull: { of: ({ ship }: ActionContext) => ship.cargo.units >= ship.cargo.capacity },
   holdEmpty: { of: ({ ship }: ActionContext) => ship.cargo.inventory.length === 0 },
+  noOtherGoods: contractWord(noOtherGoods),
   contractDelivered: contractWord(({ task, contract }) => allDelivered(task.unitsDelivered, contract)),
 } satisfies Record<string, Word & { of: (ctx: ActionContext) => boolean }>;
 
@@ -187,6 +190,8 @@ const PHASES: {
 } = {
   mining: { TRAVEL_TO_ASTEROID: true, SURVEY: true, EXTRACT: true, TRAVEL_TO_MARKET: true, SELL: true },
   contract: {
+    CONTRACT_TRAVEL_TO_SELL: true,
+    CONTRACT_SELL: true,
     CONTRACT_TRAVEL_TO_MARKET: true,
     CONTRACT_PURCHASE: true,
     CONTRACT_TRAVEL_TO_DESTINATION: true,

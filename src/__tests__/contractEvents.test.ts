@@ -337,10 +337,14 @@ describe("contract purchase", () => {
     expect(names(calls)).toEqual(["getStoredMarket", "refuel"]);
   });
 
-  it.each([
-    ["the hold already has what is owed", ship({ held: 10, at: "X1-DEST" }), "cargo already holds what's owed"],
-    ["the hold is full", ship({ other: 10 }), "cargo full"],
-  ])("skips the purchase when %s", async (_what, s, reason) => {
+  it("turns to selling when other goods fill the hold", async () => {
+    const { result, calls } = await tick(at, ship({ other: 10 }));
+
+    expect(result).toEqual({ task: task({ phase: "CONTRACT_TRAVEL_TO_SELL", marketWaypoint: null }), event: "contract_hold_full", detail: C });
+    expect(calls).toEqual([]);
+  });
+
+  it.each([["the hold already has what is owed", ship({ held: 10, at: "X1-DEST" }), "cargo already holds what's owed"]])("skips the purchase when %s", async (_what, s, reason) => {
     const { result, calls } = await tick(at, s);
 
     expect(result).toEqual({ task: onward, event: "contract_purchase_skipped", detail: { ...ID, reason } });

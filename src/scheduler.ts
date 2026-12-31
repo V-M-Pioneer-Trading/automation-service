@@ -20,7 +20,7 @@ import { DwellTracker } from "./dwellTracker";
 import { describeFailure, logFailure } from "./failureDetail";
 import { labelOf } from "./workLabel";
 import type { NextContractKeeper } from "./nextContract";
-import { advanceContractTask, contractCargoAtStake, startContractTask, type PurchaseGuard } from "./contractTask";
+import { advanceContractTask, contractCargoAtStake, SELL_PHASES, startContractTask, type PurchaseGuard } from "./contractTask";
 import { EventLog } from "./eventLog";
 import type { Contract, ShipSnapshot, UnlabelledClients, UpstreamFailureKind } from "./gameClients";
 import { UNRELATED_FAILURE_KINDS, UpstreamCallError } from "./gameClients";
@@ -672,7 +672,8 @@ export class FleetScheduler {
     // The wait holds back a sell-market pick, and the read of a docked market without prices (meta#532). An entry left
     // in any other state is from a task that is over.
     const sellLeg = task.phase === "SELL" || (task.phase === "TRAVEL_TO_MARKET" && task.marketWaypoint === null);
-    if (!(task.taskKind === "mining" && sellLeg)) {
+    // A contract's selling leg stalls only at its sale (meta#452): a pick without a buyer goes on or gives up.
+    if (!(task.taskKind === "mining" && sellLeg) && task.phase !== "CONTRACT_SELL") {
       this.stalls.delete(shipSymbol);
     }
     const stall = this.stalls.get(shipSymbol);
@@ -682,6 +683,8 @@ export class FleetScheduler {
       if (stall.key === key && now - stall.triedAt < STALLED_REPICK_WAIT_MS) return;
       this.stalls.set(shipSymbol, { key, triedAt: now }); // before the step, so a pick that throws waits too
     }
+    // A detour to sell is no dock time of the contract (meta#452).
+    if (SELL_PHASES.has(task.phase)) this.dwell.drop(shipSymbol);
     // The mark is written in Live too: a task left by Live can be continued by a press. Live never reads it.
     const { cycleId } = task;
     let mark: "none" | "failed" | "new" | "earlier" = "none";
@@ -810,9 +813,11 @@ export class FleetScheduler {
     await withTransaction(pool, async (client) => {
       if (contractId !== null) await new ContractRepo(client, clock).release(contractId, task.unitsDelivered);
       await new ShipTaskRepo(client, clock).save(idleTask(task));
-      await endConfirmedCycle(client, clock, shipSymbol, "out-of-range");
+      await endConfirmedCycle(client, clock, shipSymbol, result.unsellable === true ? "failed" : "out-of-range");
     });
-    if (contractId !== null) planner.holdRefused(shipSymbol, contractId, clock.now());
+    // An unsellable hold (meta#452) bars the ship while it is full, not the contract for a while.
+    if (result.unsellable === true) planner.holdUnsellable(shipSymbol);
+    else if (contractId !== null) planner.holdRefused(shipSymbol, contractId, clock.now());
     await events.append(result.event, result.detail);
   }
 
@@ -854,7 +859,7 @@ export class FleetScheduler {
       case "contract": {
         const contract = task.contractId === null ? null : await contracts.get(task.contractId);
         if (contract === null) throw new Error(`contract ${String(task.contractId)} not found for ship ${task.shipSymbol}`);
-        return advanceContractTask({ ...ctx, ...purchase, contract });
+        return advanceContractTask({ ...ctx, ...purchase, contract, sellModel: (s) => this.sellModel(s) });
       }
     }
   }
@@ -1212,7 +1217,7 @@ export class FleetScheduler {
           // the ship stays idle and is replanned next tick.
           const claimed = await new ContractRepo(client, clock).claim(assignment.contract.contractId);
           if (claimed === null) return "claimLost" as const;
-          await repo.save(startContractTask(task, claimed));
+          await repo.save(startContractTask(task, claimed, ship));
           return "saved" as const;
         }
         default: {

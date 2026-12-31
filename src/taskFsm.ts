@@ -69,6 +69,8 @@ export interface TickResult {
    * scheduler hands the contract back instead of saving the task.
    */
   giveBack?: boolean;
+  /** With `giveBack`: no market buys what fills the hold (meta#452), so the ship takes no contract while it is full. */
+  unsellable?: boolean;
   /**
    * The ship cannot go on and nothing was done (meta#393). The scheduler does not save the task, so `ship_idle` still
    * sees it standing, and logs the event once per spell.
@@ -113,6 +115,7 @@ export const PHASE_AFTER_WAIT: Partial<Record<TaskPhase, TaskPhase>> = {
   TRAVEL_TO_ASTEROID: "SURVEY",
   SURVEY: "EXTRACT",
   TRAVEL_TO_MARKET: "SELL",
+  CONTRACT_TRAVEL_TO_SELL: "CONTRACT_SELL",
   CONTRACT_TRAVEL_TO_MARKET: "CONTRACT_PURCHASE",
   CONTRACT_TRAVEL_TO_DESTINATION: "CONTRACT_DELIVER",
   SCOUT_TRAVEL: "SCOUT_REFRESH",
@@ -125,6 +128,7 @@ function travelTarget(task: ShipTask): string | null {
     case "SCOUT_TRAVEL":
       return task.asteroidWaypoint;
     case "TRAVEL_TO_MARKET":
+    case "CONTRACT_TRAVEL_TO_SELL":
     case "CONTRACT_TRAVEL_TO_MARKET":
       return task.marketWaypoint;
     case "CONTRACT_TRAVEL_TO_DESTINATION":

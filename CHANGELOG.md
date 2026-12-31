@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## A contract ship sells its other goods first (meta#452)
+
+- Two new phases, `CONTRACT_TRAVEL_TO_SELL` and `CONTRACT_SELL`. A hold full of other goods no longer skips purchase and delivery forever.
+
 ## Mining is a routine (meta#448)
 
 - The hand-written mining state machine is gone; the interpreter runs `miningRoutine`. Phases, events, game calls and stored rows are unchanged.

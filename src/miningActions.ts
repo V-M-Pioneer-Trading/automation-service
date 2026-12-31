@@ -5,7 +5,7 @@ import type { Outcome, Place } from "./routine";
 import { fuelAwareRoute, routeOut, toRouteWaypoints } from "./routeCost";
 import { rankSellMarkets, type SellBuyer, type SellModel } from "./scoring";
 import type { ShipTask, TaskPhase } from "./shipTaskRepo";
-import type { TaskContext, TickResult } from "./taskFsm";
+import type { EventPrefix, TaskContext, TickResult } from "./taskFsm";
 import {
   backToTravel,
   dockIfNeeded,
@@ -70,7 +70,14 @@ export function assignedField(ctx: MiningContext): Place {
 export function bestMarket(ctx: MiningContext): Place {
   fieldOf(ctx);
   const { marketWaypoint } = ctx.task;
-  return marketWaypoint === null ? { waypoint: null, leg: () => selectMarket(ctx) } : { waypoint: marketWaypoint };
+  if (marketWaypoint !== null) return { waypoint: marketWaypoint };
+  // A survey can yield more than one resource type before cargo fills, but
+  // task.tradeSymbol only ever holds the most recently extracted one. Shop for
+  // whatever's actually still in the hold — the sale re-enters here (with
+  // marketWaypoint reset) for each distinct good the chosen market doesn't
+  // buy, so every stop picks the best market for whatever's left.
+  const remaining = ctx.ship.cargo.inventory.at(0)?.symbol ?? ctx.task.tradeSymbol ?? "";
+  return { waypoint: null, leg: () => selectMarket(ctx, [remaining], "mining") };
 }
 
 const inOrbitAt = (ctx: TaskContext, asteroid: string): boolean =>
@@ -238,45 +245,114 @@ async function chooseBuyer(
   return { ...rank(winners ?? buyers), fuelRateSource: model.fuelRateSource };
 }
 
-async function selectMarket(ctx: MiningContext): Promise<TickResult> {
+/**
+ * Picks the sell market for the first of `goods` that has a buyer in reach: a mining ship shops for one good at a time,
+ * a contract ship for any of those it has to lose (meta#452). Stalled when none has one; the detail names the last.
+ */
+export async function selectMarket(ctx: MiningContext, goods: string[], kind: EventPrefix): Promise<TickResult> {
   const { task, ship } = ctx;
-
-  // A survey can yield more than one resource type before cargo fills, but
-  // task.tradeSymbol only ever holds the most recently extracted one. Shop for
-  // whatever's actually still in the hold — the sale re-enters here (with
-  // marketWaypoint reset) for each distinct good the chosen market doesn't
-  // buy, so every stop picks the best market for whatever's left.
-  const remaining = ship.cargo.inventory.at(0)?.symbol ?? task.tradeSymbol ?? "";
-  const found = await findBuyers(remaining, ctx);
-  const { buyers, checked } = found;
-  const units = ship.cargo.inventory.find((i) => i.symbol === remaining)?.units ?? 0;
-  let ranked = buyers.length > 0 ? await chooseBuyer(ctx, found, buyers, units) : null;
-  // No priced buyer in reach: one that lists the good, priced once the ship has docked there.
-  if (!ranked?.best && found.listed.length > 0) ranked = await chooseBuyer(ctx, found, found.listed, units);
-  if (!ranked?.best) {
+  let tradeSymbol = "";
+  let outOfRange = 0;
+  for (tradeSymbol of goods) {
+    const found = await findBuyers(tradeSymbol, ctx);
+    const { buyers, checked } = found;
+    const units = ship.cargo.inventory.find((i) => i.symbol === tradeSymbol)?.units ?? 0;
+    let ranked = buyers.length > 0 ? await chooseBuyer(ctx, found, buyers, units) : null;
+    // No priced buyer in reach: one that lists the good, priced once the ship has docked there.
+    if (!ranked?.best && found.listed.length > 0) ranked = await chooseBuyer(ctx, found, found.listed, units);
+    if (!ranked?.best) {
+      outOfRange = ranked?.outOfRange ?? 0;
+      continue;
+    }
+    const { waypoint: market, ...numbers } = ranked.best;
     return {
-      task,
-      event: "mining_no_market_found",
-      detail: { shipSymbol: task.shipSymbol, tradeSymbol: remaining, outOfRange: ranked?.outOfRange ?? 0 },
-      stalled: true,
+      task: { ...task, marketWaypoint: market },
+      event: `${kind}_market_selected`,
+      // marketsChecked is what the market_stale anomaly treats as "markets the
+      // planner is deciding on" — every marketplace priced, not just the winner.
+      detail: {
+        shipSymbol: task.shipSymbol,
+        market,
+        tradeSymbol,
+        units,
+        ...numbers,
+        fuelRateSource: ranked.fuelRateSource,
+        marketsChecked: checked,
+      },
     };
   }
-  const { waypoint: market, ...numbers } = ranked.best;
   return {
-    task: { ...task, marketWaypoint: market },
-    event: "mining_market_selected",
-    // marketsChecked is what the market_stale anomaly treats as "markets the
-    // planner is deciding on" — every marketplace priced, not just the winner.
+    task,
+    event: `${kind}_no_market_found`,
+    detail: { shipSymbol: task.shipSymbol, tradeSymbol, outOfRange },
+    stalled: true,
+  };
+}
+
+/**
+ * The sale of one of `goods`, all of it aboard, at the task's market. A sale stays on the step; a market that buys none
+ * of them finishes it with the choice cleared, so the routine picks again. `travelPhase` flies back to the market.
+ */
+export async function sellGoods(
+  ctx: TaskContext,
+  kind: EventPrefix,
+  goods: ShipSnapshot["cargo"]["inventory"],
+  travelPhase: TaskPhase
+): Promise<Outcome> {
+  const { task, clients } = ctx;
+  const marketWaypoint = requireTarget(task.marketWaypoint, "marketWaypoint");
+  // With nothing to sell the step ends from anywhere; a sale has to be made at the market (meta#457).
+  const elsewhere = await backToTravel(ctx, marketWaypoint, travelPhase, kind);
+  if (elsewhere !== null) return stay(elsewhere);
+  // This market may not buy every good in the hold — find one it does before
+  // dispatching a sell, instead of always trying inventory[0] and erroring
+  // the moment it's a good this market doesn't carry. The ship is docked
+  // here, so a read with prices is a genuine price refresh.
+  const market = await readMarketHere(ctx, marketWaypoint);
+  // Docked and still no prices: nothing can be judged, and picking again would choose this market again (meta#532).
+  // The ship waits and reads again later.
+  if (!hasPrices(market)) {
+    return stay({
+      task,
+      event: `${kind}_no_market_found`,
+      detail: { shipSymbol: task.shipSymbol, market: marketWaypoint, tradeSymbol: goods[0].symbol, outOfRange: 0 },
+      stalled: true,
+    });
+  }
+  const observations = { marketsRefreshed: [marketWaypoint] };
+  const sellable = goods.find((i) => market.tradeGoods?.some((g) => g.symbol === i.symbol));
+  if (sellable === undefined) {
+    // Nothing left in the hold sells here — send the ship back to shop for a
+    // market that buys whatever remains, rather than looping forever on a
+    // sell this market will never accept.
+    return done({
+      task: { ...task, marketWaypoint: null },
+      event: `${kind}_market_reselect`,
+      detail: {
+        shipSymbol: task.shipSymbol,
+        market: marketWaypoint,
+        reason: "market doesn't buy any remaining cargo good",
+        remaining: goods.map((i) => i.symbol),
+      },
+      observations,
+    });
+  }
+  const res = await clients.sell(task.shipSymbol, sellable.symbol, sellable.units);
+  const totalPrice = res.data.transaction.totalPrice;
+  return stay({
+    // Revenue accumulates across every sell in the cycle, including the extra
+    // market stops a multi-good hold requires — the cycle's worth is all of it.
+    task: { ...task, cycleRevenue: task.cycleRevenue + totalPrice },
+    event: `${kind}_sell`,
     detail: {
       shipSymbol: task.shipSymbol,
-      market,
-      tradeSymbol: remaining,
-      units,
-      ...numbers,
-      fuelRateSource: ranked.fuelRateSource,
-      marketsChecked: checked,
+      tradeSymbol: sellable.symbol,
+      units: sellable.units,
+      totalPrice,
+      ...(task.asteroidWaypoint === null ? {} : { asteroidWaypoint: task.asteroidWaypoint }),
     },
-  };
+    observations,
+  });
 }
 
 /**
@@ -285,65 +361,11 @@ async function selectMarket(ctx: MiningContext): Promise<TickResult> {
  */
 export async function sellHold(ctx: MiningContext): Promise<Outcome> {
   fieldOf(ctx);
-  const { task, ship, clients, clock } = ctx;
+  const { task, ship, clock } = ctx;
   const docking = await dockIfNeeded(ctx, "mining");
   if (docking !== null) return stay(docking);
 
-  if (ship.cargo.inventory.length > 0) {
-    const marketWaypoint = requireTarget(task.marketWaypoint, "marketWaypoint");
-    // With the hold empty the cycle completes from anywhere; a sale has to be made at the market (meta#457).
-    const elsewhere = await backToTravel(ctx, marketWaypoint, "TRAVEL_TO_MARKET", "mining");
-    if (elsewhere !== null) return stay(elsewhere);
-    // This market may not buy every good in the hold — find one it does before
-    // dispatching a sell, instead of always trying inventory[0] and erroring
-    // the moment it's a good this market doesn't carry. The ship is docked
-    // here, so a read with prices is a genuine price refresh.
-    const market = await readMarketHere(ctx, marketWaypoint);
-    // Docked and still no prices: nothing can be judged, and picking again would choose this market again (meta#532).
-    // The ship waits and reads again later.
-    if (!hasPrices(market)) {
-      return stay({
-        task,
-        event: "mining_no_market_found",
-        detail: { shipSymbol: task.shipSymbol, market: marketWaypoint, tradeSymbol: ship.cargo.inventory[0].symbol, outOfRange: 0 },
-        stalled: true,
-      });
-    }
-    const observations = { marketsRefreshed: [marketWaypoint] };
-    const sellable = ship.cargo.inventory.find((i) => market.tradeGoods?.some((g) => g.symbol === i.symbol));
-    if (sellable === undefined) {
-      // Nothing left in the hold sells here — send the ship back to shop for a
-      // market that buys whatever remains, rather than looping forever on a
-      // sell this market will never accept.
-      return done({
-        task: { ...task, marketWaypoint: null },
-        event: "mining_market_reselect",
-        detail: {
-          shipSymbol: task.shipSymbol,
-          market: marketWaypoint,
-          reason: "market doesn't buy any remaining cargo good",
-          remaining: ship.cargo.inventory.map((i) => i.symbol),
-        },
-        observations,
-      });
-    }
-    const res = await clients.sell(task.shipSymbol, sellable.symbol, sellable.units);
-    const totalPrice = res.data.transaction.totalPrice;
-    return stay({
-      // Revenue accumulates across every sell in the cycle, including the extra
-      // market stops a multi-good hold requires — the cycle's worth is all of it.
-      task: { ...task, cycleRevenue: task.cycleRevenue + totalPrice },
-      event: "mining_sell",
-      detail: {
-        shipSymbol: task.shipSymbol,
-        tradeSymbol: sellable.symbol,
-        units: sellable.units,
-        totalPrice,
-        asteroidWaypoint: task.asteroidWaypoint,
-      },
-      observations,
-    });
-  }
+  if (ship.cargo.inventory.length > 0) return sellGoods(ctx, "mining", ship.cargo.inventory, "TRAVEL_TO_MARKET");
 
   const refuel = await refuelIfNeeded(ctx, "mining");
   if (refuel !== null) return stay(refuel);
