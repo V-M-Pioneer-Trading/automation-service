@@ -9,6 +9,7 @@ import { priorsFromKnobs } from "./observations";
 import type { NoRoute, RouteResult, RouteWaypoint } from "./routeCost";
 import { exitInReach, fuelAwareRoute, hopFuel, planTripOut, routeOut, straightRoute, toRouteWaypoints } from "./routeCost";
 import { breachesReserveFloor, contractBreachesReserveFloor, contractHold, cycleHours, floorCredits, contractScore, isViableCandidate, miningScore, roundTrips, scoutScore, tripsFor } from "./scoring";
+import { purchasesNeeded, tradeVolumeOf } from "./tradeBatch";
 import type { MiningDecisionRecord, PlannerCandidate } from "./plannerDecision";
 import { decisionDetail } from "./plannerDecision";
 import { miningSites, type SellLeg } from "./miningSites";
@@ -255,6 +256,8 @@ function flightTo(ship: ShipSnapshot, context: DecisionContext, to: string): Rou
 const isStuck = (ship: ShipSnapshot, routeWaypoints: RouteWaypoint[]): boolean =>
   fliesStops(ship) && !exitInReach(routeWaypoints, ship.nav.waypointSymbol, ship.fuel.current);
 
+const placeOf = (ship: ShipSnapshot): string => `${ship.nav.waypointSymbol} ${String(ship.fuel.current)}`;
+
 /** The trip function for this ship, by the same rule as `flightTo`. */
 const tripFor = (ship: ShipSnapshot): typeof planTripOut => (fliesStops(ship) ? planTripOut : tripOf(ship));
 
@@ -426,20 +429,41 @@ export class Planner {
     return { shared: await this.loadShared(fleet), systems };
   }
 
+  /** Where live market reads showed each ship cannot get away (meta#500). In memory: a restart costs one more pass. */
+  private stuckOnLive = new Map<string, { place: string; at: Date }>();
+
+  /**
+   * Does this ship stand where it cannot get away, on markets just read live (meta#500)? If so `canGetAway` says no
+   * while it stays there with that fuel, for `REFUSED_HOLD_MS`: a stored row that stays missing would otherwise have
+   * every idle tick read every market again.
+   */
+  holdIfStuck(ship: ShipSnapshot, routeWaypoints: RouteWaypoint[], now: Date): boolean {
+    const stuck = isStuck(ship, routeWaypoints);
+    if (stuck) this.stuckOnLive.set(ship.symbol, { place: placeOf(ship), at: now });
+    return stuck;
+  }
+
+  private isStuckOnLive(ship: ShipSnapshot, now: Date): boolean {
+    const held = this.stuckOnLive.get(ship.symbol);
+    return held?.place === placeOf(ship) && now.getTime() - held.at.getTime() < REFUSED_HOLD_MS;
+  }
+
   /**
    * Can this ship get away from where it is (meta#456)? Asked before contracts are discovered through it, because that
-   * accepts. Stored reads only, kept in `systems` for the walk's decisions. An unread system is a no, and so is a ship
-   * that takes no contract for its full hold (meta#452).
+   * accepts. Stored reads only, kept in `systems` for the walk's decisions. An unread system is a no, a malformed
+   * answer included (meta#500), and so is a ship that takes no contract for its full hold (meta#452) or that the last
+   * live reads showed cannot get away.
    */
   async canGetAway(ship: ShipSnapshot, systems: PlannerWalk["systems"], now: Date): Promise<boolean> {
     if (this.barsContracts(ship, now)) return false;
     if (!fliesStops(ship)) return true;
+    if (this.isStuckOnLive(ship, now)) return false;
     try {
       const { waypoints, refuelPoints, unreadMarkets } = await this.systemOf(systems, ship.nav.systemSymbol);
       return !isStuck(ship, toRouteWaypoints(waypoints, refuelPoints, unreadMarkets));
     } catch (err) {
-      if (err instanceof UpstreamCallError) return false;
-      throw err;
+      if (!(err instanceof UpstreamCallError)) logFailure("contract_exit_unread", err);
+      return false;
     }
   }
 
@@ -922,9 +946,10 @@ export class Planner {
   }
 
   /**
-   * Is this contract worth accepting? Find the cheapest in-system market
-   * selling what it wants, route through there to the delivery point, and
-   * subtract. Pure arithmetic over an already-loaded context and already-read
+   * Is this contract worth accepting? For each in-system market selling what it
+   * wants, route through there to the delivery point and subtract; the reachable
+   * one with the highest expected profit is the contract's (meta#462), and it is
+   * unreachable only when none of them is reachable. Pure arithmetic over an already-loaded context and already-read
    * markets, so evaluating many contracts costs one fetch of each, not one per
    * contract. Runs once per contract, when it's first seen; the result is
    * frozen into the contract record as the discovering ship's baseline;
@@ -946,14 +971,11 @@ export class Planner {
     const deliverable = contract.terms.deliver.at(0);
     if (deliverable === undefined) return unviable("no deliverables");
 
-    let cheapest: { waypoint: string; price: number } | null = null;
-    for (const market of markets) {
+    const sellers = markets.flatMap((market) => {
       const good = market.tradeGoods?.find((g) => g.symbol === deliverable.tradeSymbol);
-      if (good !== undefined && (cheapest === null || good.purchasePrice < cheapest.price)) {
-        cheapest = { waypoint: market.symbol, price: good.purchasePrice };
-      }
-    }
-    if (cheapest === null) return unviable(`no market in ${context.systemSymbol} sells ${deliverable.tradeSymbol}`);
+      return good === undefined ? [] : [{ waypoint: market.symbol, price: good.purchasePrice, volume: tradeVolumeOf(market, deliverable.tradeSymbol) }];
+    });
+    if (sellers.length === 0) return unviable(`no market in ${context.systemSymbol} sells ${deliverable.tradeSymbol}`);
 
     // fuel.capacity, not fuel.current: a decline is permanent, so the first leg is judged on a full tank wherever
     // this ship stands. The second leg is judged on the most any ship could have left at the market (meta#394): a
@@ -966,15 +988,27 @@ export class Planner {
     const trips = tripsFor(unitsRequired, ship.cargo.capacity);
     // meta#490: and judged as in CRUISE, for the same reason: a flight mode is the ship's state, not the contract's.
     const cruising = { ...ship, nav: { ...ship.nav, flightMode: "CRUISE" } };
-    const toMarket = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, cheapest.waypoint, tank, tank);
-    const onward = roundTrips(cheapest.waypoint, deliverable.destinationSymbol, trips).slice(1);
-    const fromMarket =
-      toMarket === null
-        ? null
-        : tripFor(cruising)(routeWaypoints, cheapest.waypoint, onward, bestFuelAt(cheapest.waypoint, tank, ship, context), tank);
-    if (toMarket === null || fromMarket === null) return unviable("unreachable route", { procurementMarket: cheapest.waypoint });
+    const totalPayment = contract.terms.payment.onAccepted + contract.terms.payment.onFulfilled;
+    const through = ({ waypoint, price, volume }: (typeof sellers)[number]) => {
+      const toMarket = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, waypoint, tank, tank);
+      if (toMarket === null) return [];
+      const onward = roundTrips(waypoint, deliverable.destinationSymbol, trips).slice(1);
+      const fromMarket = tripFor(cruising)(routeWaypoints, waypoint, onward, bestFuelAt(waypoint, tank, ship, context), tank);
+      if (fromMarket === null) return [];
+      const travelDistance = toMarket.distance + fromMarket.distance;
+      const travelCost = travelDistance * model.fuelCreditsPerUnitDistance;
+      const procurementCost = unitsRequired * price;
+      const expectedProfit = totalPayment - procurementCost - travelCost;
+      return [{ waypoint, price, volume, travelDistance, travelCost, procurementCost, expectedProfit }];
+    };
+    // The highest expected profit: it passes the threshold and the reserve floor if any market does. A tie keeps the first.
+    const best = sellers.flatMap(through).sort((x, y) => y.expectedProfit - x.expectedProfit).at(0);
+    if (best === undefined) {
+      const cheapest = sellers.reduce((x, y) => (y.price < x.price ? y : x));
+      return unviable("unreachable route", { procurementMarket: cheapest.waypoint });
+    }
+    const { volume, travelDistance, travelCost, procurementCost, expectedProfit } = best;
 
-    const travelDistance = toMarket.distance + fromMarket.distance;
     // A contract cycle docks, buys, flies and delivers — no survey, no
     // extraction, no cooldown — so it is not charged the mining overhead.
     const hours = cycleHours({
@@ -982,13 +1016,9 @@ export class Planner {
       speedUnitsPerHour: model.speedUnitsPerHour,
       overheadHours: model.transactOverheadHours,
     });
-    const travelCost = travelDistance * model.fuelCreditsPerUnitDistance;
-    const procurementCost = unitsRequired * cheapest.price;
-    const totalPayment = contract.terms.payment.onAccepted + contract.terms.payment.onFulfilled;
-    const expectedProfit = totalPayment - procurementCost - travelCost;
 
     return {
-      procurementMarket: cheapest.waypoint,
+      procurementMarket: best.waypoint,
       expectedProfit,
       cycleHours: hours,
       travelDistance,
@@ -997,9 +1027,11 @@ export class Planner {
         tradeSymbol: deliverable.tradeSymbol,
         unitsRequired,
         trips,
+        // meta#472: the trades that take, each one tick. No price slope is counted (parked).
+        ...(volume === null ? {} : { purchases: purchasesNeeded(unitsRequired, ship.cargo.capacity, volume) }),
         destinationWaypoint: deliverable.destinationSymbol,
-        procurementMarket: cheapest.waypoint,
-        procurementPricePerUnit: cheapest.price,
+        procurementMarket: best.waypoint,
+        procurementPricePerUnit: best.price,
         procurementCost,
         travelDistance,
         travelCost,

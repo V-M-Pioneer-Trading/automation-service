@@ -472,6 +472,70 @@ describe("a contract ship with other goods aboard (meta#452)", () => {
     expect(sales()).toEqual([]);
   });
 
+  it.each([500, 429, 408])("tries a sale that fails with %i again, up to three tries, before it keeps the cargo", async (status) => {
+    world.refused.set("sell", status);
+    game.hold("COPPER", 39); // one unit of room: keeping the cargo at once would mean one unit per trip
+    await arm();
+    await seed();
+
+    await run(20);
+
+    expect(sales()).toEqual(["COPPER", "COPPER", "COPPER"]);
+    expect(await events()).toContain("cargo_kept");
+  });
+
+  it("tries a sale refused for our credential again, up to three tries", async () => {
+    world.refused.set("sell", 401);
+    game.hold("COPPER", 39);
+    await arm();
+    await seed();
+
+    await run(20);
+
+    expect(sales()).toEqual(["COPPER", "COPPER", "COPPER"]);
+    expect(await events()).toContain("cargo_kept");
+  });
+
+  it("sells after a sale that failed once for a passing reason", async () => {
+    world.refused.set("sell", 503);
+    game.hold("COPPER", 39);
+    await arm();
+    await seed();
+    await run(3);
+    expect(sales()).toEqual(["COPPER"]);
+    world.refused.delete("sell");
+
+    await expectFulfilled();
+
+    expect(sales()).toEqual(["COPPER", "COPPER"]);
+    expect(await events()).not.toContain("cargo_kept");
+  });
+
+  it("keeps the cargo at once when the game refuses the sale", async () => {
+    world.refused.set("sell", 400);
+    game.hold("COPPER", 39);
+    await arm();
+    await seed();
+
+    await run(8);
+
+    expect(sales()).toEqual(["COPPER"]);
+    expect(await events()).toContain("cargo_kept");
+  });
+
+  it("counts a denied sale and does not keep the cargo for it", async () => {
+    world.refused.set("sell", 403);
+    game.hold("COPPER", 39);
+    await arm();
+    await seed();
+
+    await run(3);
+
+    expect(sales()).toEqual(["COPPER"]);
+    expect((await row()).unrelatedFailureCount).toBe(1);
+    expect(await events()).not.toContain("cargo_kept");
+  });
+
   it("buys nothing once the deadline passed on the detour, and gives the contract back", async () => {
     game.hold("COPPER", 1);
     await arm();

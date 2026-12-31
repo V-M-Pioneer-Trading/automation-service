@@ -1119,6 +1119,12 @@
             "type": "number",
             "format": "double"
           },
+          "paidUnitPrice": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Contract: what the last purchase of this task paid per unit, which the reserve floor counts for the next one (meta#472)."
+          },
           "cycleStartedAt": {
             "type": "string",
             "format": "date-time",
@@ -1301,6 +1307,12 @@
             "type": "number",
             "format": "double"
           },
+          "paidUnitPrice": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Contract: what the last purchase of this task paid per unit, which the reserve floor counts for the next one (meta#472)."
+          },
           "cycleStartedAt": {
             "type": "string",
             "format": "date-time",
@@ -1463,10 +1475,11 @@
             "enum": [
               "unworkable",
               "below-threshold",
+              "reserve-floor",
               null
             ],
             "nullable": true,
-            "description": "Why it was declined: `unworkable` (nowhere to buy the good) or `below-threshold` (below the minimum when it was evaluated; the knob may have moved). Null for an accepted contract."
+            "description": "Why it was declined: `unworkable` (nowhere to buy the good), `below-threshold` (below the minimum when it was evaluated; the knob may have moved) or `reserve-floor` (accepting it would have broken the reserve floor then). Null for an accepted contract."
           },
           "acceptBy": {
             "type": "string",
@@ -2430,7 +2443,7 @@
             }
           }
         },
-        "description": "Takes manual control of a ship (meta#191): the autopilot leaves it alone from its next tick. Operator only: the\nservice's own machine token also holds `fleet:control`. Any ship may be taken, row or not, because live mode locks\nevery ship to hand actions. A repeat take on a ship that is already manual and holds no task changes nothing and logs\nnothing; on a ship with a leftover task it drops that task and logs one `manual_task_dropped` (never a second\n`ship_manual_control_taken`).",
+        "description": "Takes manual control of a ship (meta#191): the autopilot leaves it alone from its next tick. Operator only: the\nservice's own machine token also holds `fleet:control`. Any ship may be taken, row or not, because live mode locks\nevery ship to hand actions. A repeat take on a ship that is already manual and holds no task changes nothing and logs\nnothing; on a ship with a leftover task it drops that task and logs one `manual_task_dropped` (never a second\n`ship_manual_control_taken`). In live mode or a confirmed cycle the autopilot also takes a ship itself, after five\nrefusals (`denied`) in a row of the ship's own action: `ship_manual_control_taken` then carries\n`actor: \"system:autopilot\"` and `reason: \"repeated_denied\"`, and only an operator hands the ship back.",
         "tags": [
           "autopilot"
         ],

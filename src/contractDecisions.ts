@@ -58,8 +58,8 @@ export interface ContractDecision {
   expectedCost: number | null;
   /** Null when it is unworkable. */
   expectedProfit: number | null;
-  /** Why it was declined: `unworkable` (nowhere to buy the good) or `below-threshold` (below the minimum when it was evaluated; the knob may have moved). Null for an accepted contract. */
-  reason: "unworkable" | "below-threshold" | null;
+  /** Why it was declined: `unworkable` (nowhere to buy the good), `below-threshold` (below the minimum when it was evaluated; the knob may have moved) or `reserve-floor` (accepting it would have broken the reserve floor then). Null for an accepted contract. */
+  reason: "unworkable" | "below-threshold" | "reserve-floor" | null;
   /** The offer's deadline to accept; null for an accepted contract. */
   acceptBy: string | null;
   /** A declined offer the press would call the game for. False for an accepted contract: there is nothing to accept. */
@@ -181,7 +181,7 @@ export async function listContractDecisions(deps: ContractDecisionDeps): Promise
     return {
       ...base,
       status: "declined",
-      reason: workable ? "below-threshold" : "unworkable",
+      reason: workable ? (row.declineReason ?? "below-threshold") : "unworkable",
       acceptBy: offers.get(row.contractId)?.deadlineToAccept ?? null,
       acceptable: notAcceptableReason === null,
       notAcceptableReason,

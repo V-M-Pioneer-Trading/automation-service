@@ -8,8 +8,20 @@ import { syncKnobDefinitions } from "./knobs";
  */
 export const MAX_POOL_CONNECTIONS = 20;
 
+/**
+ * A connection Postgres drops (a restart, a terminated session) raises an `error` event, which ends the process when
+ * nobody listens (meta#424): the pool speaks for an idle one, and the client itself while it is checked out (the
+ * dispatch lock, a transaction between two queries). Whoever uses a lost one next gets the failure from its query.
+ */
 export function createPool(databaseUrl: string): Pool {
-  return new Pool({ connectionString: databaseUrl, max: MAX_POOL_CONNECTIONS });
+  const pool = new Pool({ connectionString: databaseUrl, max: MAX_POOL_CONNECTIONS });
+  pool.on("connect", (client) => {
+    client.on("error", (err) => {
+      console.error("automation-service: database connection lost:", err.message);
+    });
+  });
+  pool.on("error", () => undefined); // an idle client's error, logged by its own listener above
+  return pool;
 }
 
 /** Idempotent so it can run on every boot; no separate migration runner yet. */
@@ -92,6 +104,8 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS cycle_id TEXT`);
   // When that identity was made (meta#492): set and cleared with it.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS cycle_began_at TIMESTAMPTZ`);
+  // meta#472: what the last purchase paid per unit; NULL until one did.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS paid_unit_price DOUBLE PRECISION`);
   // meta#484: a confirmed cycle (confirmedCycles.ts, the only writer). Nothing here says a cycle runs: that is memory.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirmed_cycle TEXT`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirm_stamp INTEGER NOT NULL DEFAULT 0`);
@@ -285,6 +299,8 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   // An operator accepted this contract by hand (meta#193): the planner prefers it to mining and scouting whatever its
   // score. An additive column: the previous image ignores it and treats the row like any accepted one.
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS operator_accepted BOOLEAN NOT NULL DEFAULT FALSE`);
+  // meta#472: `reserve-floor` for a contract declined for that alone. Rows from before say nothing.
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS decline_reason TEXT`);
 
   // Progress of one-off background maintenance (legacyScrub.ts): where a walk
   // over a large table got to, and when it finished. Lets a restart resume

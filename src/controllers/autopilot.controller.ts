@@ -238,7 +238,9 @@ export class AutopilotController extends Controller {
    * service's own machine token also holds `fleet:control`. Any ship may be taken, row or not, because live mode locks
    * every ship to hand actions. A repeat take on a ship that is already manual and holds no task changes nothing and logs
    * nothing; on a ship with a leftover task it drops that task and logs one `manual_task_dropped` (never a second
-   * `ship_manual_control_taken`).
+   * `ship_manual_control_taken`). In live mode or a confirmed cycle the autopilot also takes a ship itself, after five
+   * refusals (`denied`) in a row of the ship's own action: `ship_manual_control_taken` then carries
+   * `actor: "system:autopilot"` and `reason: "repeated_denied"`, and only an operator hands the ship back.
    */
   @Extension("x-auth", SCOPE_FLEET_CONTROL)
   @Post("ships/{shipSymbol}/manual")

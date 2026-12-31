@@ -277,7 +277,7 @@ describe("contract purchase", () => {
       event: "contract_purchase",
       detail: { ...ID, tradeSymbol: "IRON_ORE", units: 10, totalPrice: 500 },
     });
-    expect(names(calls)).toEqual(["getSystemWaypoints", "getContracts", "beforePurchase", "purchase"]);
+    expect(names(calls)).toEqual(["getSystemWaypoints", "getContracts", "getStoredMarket", "beforePurchase", "purchase"]);
     expect(calls.at(-1)).toEqual(["purchase", "SHIP-1", "IRON_ORE", 10]);
   });
 
@@ -291,7 +291,7 @@ describe("contract purchase", () => {
     const { result, calls } = await tick(at, ship(), { clients: { getContracts: () => Promise.reject(new Error("down")) } });
 
     expect(result).toMatchObject({ event: "contract_purchase" });
-    expect(names(calls)).toEqual(["getSystemWaypoints", "getContracts", "beforePurchase", "purchase"]);
+    expect(names(calls)).toEqual(["getSystemWaypoints", "getContracts", "getStoredMarket", "beforePurchase", "purchase"]);
   });
 
   it("buys nothing for a contract settled by hand", async () => {

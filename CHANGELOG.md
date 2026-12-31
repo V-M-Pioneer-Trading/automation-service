@@ -12,6 +12,18 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 
 - New `GET /construction/:system` and `PUT /construction/:system/ships`; new tables `construction_setting`, `construction_sample`. No ship works on a site yet (meta#589).
 
+## No trade is larger than the market's trade volume (meta#472)
+
+- Purchases and sales are split into batches of the trade volume, one a tick; the reserve floor is checked before every purchase; a decline for it reads `reserve-floor`.
+
+## The dispatch lock survives a lost connection (meta#424)
+
+- A dropped database connection no longer ends the process or leaves this instance believing it holds the lock; a standby that takes over waits 60 s. The autopilot's own take checks it is still live and clears the ship's refusal count.
+
+## Contracts are judged at every market (meta#462, meta#500)
+
+- The reachable market with the highest expected profit is taken, not only the cheapest; a ship the live markets show cannot get away accepts nothing; a sale failing for a passing reason is tried three times.
+
 ## A contract ship sells its other goods first (meta#452)
 
 - Two new phases, `CONTRACT_TRAVEL_TO_SELL` and `CONTRACT_SELL`. A hold full of other goods no longer skips purchase and delivery forever, a press takes such a ship, and nothing is bought past a contract's deadline.
