@@ -206,6 +206,18 @@ describe("contract discovery and the markets (meta#462, meta#500)", () => {
     expect(liveReads()).toHaveLength(9);
   });
 
+  it("asks a stuck ship switched to DRIFT on the next pass (meta#500)", async () => {
+    stuckOnLive();
+    await arm("arm");
+    await run(2);
+    expect(sent("accept")).toEqual([]);
+
+    world.ship.nav.flightMode = "DRIFT";
+    await run(1);
+
+    expect(sent("accept")).toHaveLength(1);
+  });
+
   const HOME: WaypointSummary = { symbol: "X1-HOME", type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] };
   const OTHER: WaypointSummary = { ...HOME, symbol: "X1-OTHER", x: 5 };
   const shipIn = (systemSymbol: string): ShipSnapshot => ({

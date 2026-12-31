@@ -454,8 +454,9 @@ export class Planner {
    * live reads showed cannot get away.
    */
   async canGetAway(ship: ShipSnapshot, systems: PlannerWalk["systems"], now: Date): Promise<boolean> {
-    if (this.barsContracts(ship, now) || this.isStuckOnLive(ship, now)) return false;
+    if (this.barsContracts(ship, now)) return false;
     if (!fliesStops(ship)) return true;
+    if (this.isStuckOnLive(ship, now)) return false;
     try {
       const { waypoints, refuelPoints, unreadMarkets } = await this.systemOf(systems, ship.nav.systemSymbol);
       return !isStuck(ship, toRouteWaypoints(waypoints, refuelPoints, unreadMarkets));

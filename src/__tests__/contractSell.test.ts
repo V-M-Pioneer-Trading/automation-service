@@ -484,6 +484,18 @@ describe("a contract ship with other goods aboard (meta#452)", () => {
     expect(await events()).toContain("cargo_kept");
   });
 
+  it("tries a sale refused for our credential again, up to three tries", async () => {
+    world.refused.set("sell", 401);
+    game.hold("COPPER", 39);
+    await arm();
+    await seed();
+
+    await run(20);
+
+    expect(sales()).toEqual(["COPPER", "COPPER", "COPPER"]);
+    expect(await events()).toContain("cargo_kept");
+  });
+
   it("sells after a sale that failed once for a passing reason", async () => {
     world.refused.set("sell", 503);
     game.hold("COPPER", 39);
