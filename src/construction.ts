@@ -198,7 +198,7 @@ export async function readConstruction({ clients, repo, marketIntel, clock }: Co
   if (site === null) return answer({ ...head, readAt: null, materials: [], leastCost: null, notInCost: [] });
 
   // The market reader of this service (meta#480 moves where it reads from). A row without prices was seen from afar.
-  const { rows, unread } = await storedRefuelPoints(clients, waypoints);
+  const { rows, unread } = await storedRefuelPoints(clients, systemSymbol, waypoints);
   const priced = [...rows.values()].filter((row) => (row.tradeGoods?.length ?? 0) > 0);
   const unreadMarkets = unread.size + rows.size - priced.length;
   const readAt = new Map((await marketIntel.getAll()).map((m) => [m.waypoint, m.lastRefreshedAt.toISOString()]));

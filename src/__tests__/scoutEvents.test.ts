@@ -164,9 +164,9 @@ describe("scout ticks", () => {
   });
 
   it("reads the market and hands the ship back", async () => {
-    const getMarket = jest.fn().mockResolvedValue({ symbol: "X1-MARKET", tradeGoods: [{ symbol: "A" }, { symbol: "B" }] });
+    const getFreshMarket = jest.fn().mockResolvedValue({ symbol: "X1-MARKET", tradeGoods: [{ symbol: "A" }, { symbol: "B" }] });
 
-    const result = await tick(task({ phase: "SCOUT_REFRESH" }), ship("X1-MARKET", "DOCKED"), { getMarket, getStoredMarket: () => Promise.resolve(null) });
+    const result = await tick(task({ phase: "SCOUT_REFRESH" }), ship("X1-MARKET", "DOCKED"), { getFreshMarket, getStoredMarket: () => Promise.resolve(null) });
 
     expect(result).toEqual({
       task: task({ taskKind: "mining", phase: "TRAVEL_TO_ASTEROID", asteroidWaypoint: null }),
@@ -175,7 +175,7 @@ describe("scout ticks", () => {
       detail: { shipSymbol: "SHIP-1", waypoint: "X1-MARKET", tradeGoodsCount: 2 },
       observations: { marketsRefreshed: ["X1-MARKET"] },
     });
-    expect(getMarket).toHaveBeenCalledWith("X1-MARKET");
+    expect(getFreshMarket).toHaveBeenCalledWith("X1-MARKET");
   });
 
   it("refuses a phase that is not a scout's", async () => {

@@ -26,9 +26,9 @@ const gameContract = (id: string, overrides: { fulfilled?: boolean; deadline?: s
   terms: { deadline: overrides.deadline ?? "2026-02-01T00:00:00Z", payment: { onAccepted: 0, onFulfilled: 0 }, deliver: [] },
 });
 
-/** The four reads, and one stored market row per marketplace (meta#394). */
+/** The four reads, and the system's stored markets (meta#394, meta#480), sorted. */
 const PINNED_CALLS = [
-  "GET /copy/agent", "GET /copy/ships", "GET /systems", "GET /systems/X1/waypoints", "GET /waypoints/X1-HOME/market", "GET /waypoints/X1-MARKET/market",
+  "GET /copy/agent", "GET /copy/ships", "GET /systems", "GET /systems/X1/markets", "GET /systems/X1/waypoints",
 ];
 
 interface Option {
@@ -106,6 +106,9 @@ describe("planner evaluation (meta#192)", () => {
           body: { data: [waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]), waypoint("X1-BELT", "ASTEROID_FIELD", 20), waypoint("X1-MARKET", "PLANET", 10, ["MARKETPLACE"])] },
         };
       }
+      if (req.url === "/systems/X1/markets" && req.headers.authorization === undefined) {
+        return { status: 200, body: { markets: ["X1-HOME", "X1-MARKET"].map((symbol) => ({ symbol, exchange: [{ symbol: "FUEL" }] })) } };
+      }
       // meta#394: the stored market row, which only a read without a token may ask for.
       const market = /^\/waypoints\/(X1-HOME|X1-MARKET)\/market$/.exec(req.url)?.[1];
       if (market !== undefined && req.headers.authorization === undefined) {
@@ -127,6 +130,7 @@ describe("planner evaluation (meta#192)", () => {
       agentServiceUrl: upstream.url,
       fleetServiceUrl: upstream.url,
       navigationServiceUrl: upstream.url,
+      marketServiceUrl: upstream.url,
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 300_000,
     });
@@ -211,7 +215,7 @@ describe("planner evaluation (meta#192)", () => {
     const res = await evaluate(app(), "FAR-1,SHIP-1");
     expect(evaluationsOf(res).map((e) => [e.shipSymbol, e.status])).toEqual([["FAR-1", "system-not-charted"], ["SHIP-1", "evaluated"]]);
     expect(evaluationsOf(res)[0].options).toEqual([]);
-    expect(calls().filter((c) => c.includes("/waypoints")).sort()).toEqual(PINNED_CALLS.slice(3));
+    expect(calls().filter((c) => c.includes("/waypoints")).sort()).toEqual(PINNED_CALLS.slice(4));
   });
 
   it("every ship in an uncharted system: no waypoint read and no agent read at all", async () => {

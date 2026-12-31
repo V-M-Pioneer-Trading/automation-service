@@ -111,8 +111,9 @@ describe("scheduler guards for a many-ship fleet (meta#198)", () => {
         return Promise.resolve(offered);
       },
       getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] }),
-      getMarket: (symbol: string) => {
-        calls.push(`getMarket ${symbol}`);
+      getStoredMarkets: () => Promise.resolve([{ symbol: "X1-MARKET", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] }]),
+      getFreshMarket: (symbol: string) => {
+        calls.push(`getFreshMarket ${symbol}`);
         return Promise.resolve({ symbol, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] });
       },
       acceptContract: (id: string) => {
@@ -248,7 +249,7 @@ describe("scheduler guards for a many-ship fleet (meta#198)", () => {
       expect(calls).toContain("navigate X1-MARKET");
       clock.advance(120_000);
       for (let i = 0; i < 4; i++) await s.forceTick(); // arrive, dock, refresh
-      expect(calls).toContain("getMarket X1-MARKET");
+      expect(calls).toContain("getFreshMarket X1-MARKET");
       expect(calls).not.toContain("refuel");
       expect(await eventsOf("mining_tick_error")).toEqual([]);
     });

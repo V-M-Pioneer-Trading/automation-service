@@ -76,6 +76,7 @@ describe("the work label (meta#476)", () => {
       agentServiceUrl: stub.url,
       fleetServiceUrl: stub.url,
       navigationServiceUrl: stub.url,
+      marketServiceUrl: stub.url,
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 100_000_000,
     });
@@ -139,6 +140,7 @@ describe("the work label (meta#476)", () => {
     const clients = () =>
       createGameClients({
         navigationServiceUrl: stub.url,
+        marketServiceUrl: stub.url,
         agentServiceUrl: stub.url,
         fleetServiceUrl: stub.url,
         authTokenSource: { getToken: () => Promise.resolve(MACHINE_TOKEN) },

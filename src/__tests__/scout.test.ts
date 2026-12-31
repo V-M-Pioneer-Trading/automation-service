@@ -135,7 +135,9 @@ describe("automation-service market scouting loop (meta#12)", () => {
             { symbol: "X1-TEST-BELT", type: "ASTEROID_FIELD", x: 0, y: 0, traits: [] },
           ],
         });
-      } else if (req.url === "/waypoints/X1-TEST-MARKET/market") {
+      } else if (req.url === "/systems/X1-TEST/markets") {
+        respondJson(res, 200, { markets: [{ symbol: "X1-TEST-MARKET", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 100, purchasePrice: 50 }] }] });
+      } else if (req.url?.split("?")[0] === "/waypoints/X1-TEST-MARKET/market") {
         respondJson(res, 200, { symbol: "X1-TEST-MARKET", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 100, purchasePrice: 50 }] });
       } else {
         respondJson(res, 404, { error: "unhandled: " + String(req.url) });
@@ -168,6 +170,7 @@ describe("automation-service market scouting loop (meta#12)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
+      marketServiceUrl: navUrl,
       schedulerIntervalMs: 100_000, // never fires on its own; forceFleetTick drives every tick
       replanIntervalMs: 300_000,
     });
@@ -238,7 +241,7 @@ describe("automation-service market scouting loop (meta#12)", () => {
     expect(task.asteroidWaypoint).toBe("X1-TEST-MARKET");
   }, 10_000);
 
-  it("scout task travels to market, docks, calls getMarket, emits scout_market_refresh", async () => {
+  it("scout task travels to market, docks, calls getFreshMarket, emits scout_market_refresh", async () => {
     const gateway = app();
     await request(gateway).post("/api/automation/v1/autopilot/arm").set("Authorization", bearer()).send({});
 

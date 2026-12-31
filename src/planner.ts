@@ -387,13 +387,16 @@ export class Planner {
     return at !== undefined && now.getTime() - at.getTime() < REFUSED_HOLD_MS;
   }
 
-  /** One system's waypoints, then one stored market read per marketplace (meta#394). */
+  /** One system's waypoints, then one read of its stored markets (meta#394, meta#480). */
   async loadSystem(systemSymbol: string): Promise<SystemMap> {
-    return await this.mapOf(await this.clients.getSystemWaypoints(systemSymbol));
+    return await this.mapOf(systemSymbol, await this.clients.getSystemWaypoints(systemSymbol));
   }
 
-  private async mapOf(waypoints: WaypointSummary[]): Promise<SystemMap> {
-    const { refuelPoints, unread, rows } = await storedRefuelPoints(this.clients, waypoints);
+  /** Throws when the markets cannot be read, as for the waypoints: nothing is planned on none (meta#480). */
+  private async mapOf(systemSymbol: string, waypoints: WaypointSummary[]): Promise<SystemMap> {
+    const { refuelPoints, unread, rows } = await storedRefuelPoints(this.clients, systemSymbol, waypoints, (err) => {
+      throw err;
+    });
     return { waypoints, refuelPoints, unreadMarkets: unread, sites: miningSites(waypoints, rows, unread) };
   }
 
@@ -509,7 +512,7 @@ export class Planner {
     let best: { shipSymbol: string; waypoint: string; distance: number } | null = null;
     for (const { ship, here } of inReach) {
       const { systemSymbol } = ship.nav;
-      const map = maps.get(systemSymbol) ?? (await this.mapOf(waypointsOf.get(systemSymbol) ?? []));
+      const map = maps.get(systemSymbol) ?? (await this.mapOf(systemSymbol, waypointsOf.get(systemSymbol) ?? []));
       maps.set(systemSymbol, map);
       const context = contextOf(systemSymbol, map, shared);
       for (const { symbol } of here) {
@@ -973,7 +976,7 @@ export class Planner {
 
     const sellers = markets.flatMap((market) => {
       const good = market.tradeGoods?.find((g) => g.symbol === deliverable.tradeSymbol);
-      return good === undefined ? [] : [{ waypoint: market.symbol, price: good.purchasePrice, volume: tradeVolumeOf(market, deliverable.tradeSymbol) }];
+      return good === undefined ? [] : [{ waypoint: market.symbol, price: good.purchasePrice, readAt: market.readAt, volume: tradeVolumeOf(market, deliverable.tradeSymbol) }];
     });
     if (sellers.length === 0) return unviable(`no market in ${context.systemSymbol} sells ${deliverable.tradeSymbol}`);
 
@@ -989,7 +992,7 @@ export class Planner {
     // meta#490: and judged as in CRUISE, for the same reason: a flight mode is the ship's state, not the contract's.
     const cruising = { ...ship, nav: { ...ship.nav, flightMode: "CRUISE" } };
     const totalPayment = contract.terms.payment.onAccepted + contract.terms.payment.onFulfilled;
-    const through = ({ waypoint, price, volume }: (typeof sellers)[number]) => {
+    const through = ({ waypoint, price, readAt, volume }: (typeof sellers)[number]) => {
       const toMarket = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, waypoint, tank, tank);
       if (toMarket === null) return [];
       const onward = roundTrips(waypoint, deliverable.destinationSymbol, trips).slice(1);
@@ -999,7 +1002,7 @@ export class Planner {
       const travelCost = travelDistance * model.fuelCreditsPerUnitDistance;
       const procurementCost = unitsRequired * price;
       const expectedProfit = totalPayment - procurementCost - travelCost;
-      return [{ waypoint, price, volume, travelDistance, travelCost, procurementCost, expectedProfit }];
+      return [{ waypoint, price, readAt, volume, travelDistance, travelCost, procurementCost, expectedProfit }];
     };
     // The highest expected profit: it passes the threshold and the reserve floor if any market does. A tie keeps the first.
     const best = sellers.flatMap(through).sort((x, y) => y.expectedProfit - x.expectedProfit).at(0);
@@ -1032,6 +1035,7 @@ export class Planner {
         destinationWaypoint: deliverable.destinationSymbol,
         procurementMarket: best.waypoint,
         procurementPricePerUnit: best.price,
+        ...(best.readAt === undefined ? {} : { procurementPriceReadAt: best.readAt }),
         procurementCost,
         travelDistance,
         travelCost,

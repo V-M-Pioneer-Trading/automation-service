@@ -129,6 +129,7 @@ const fallbackAuthTokenSource = (): M2MTokenSource => ({
 
 export interface MiningConfig {
   navigationServiceUrl: string;
+  marketServiceUrl: string;
   agentServiceUrl: string;
   fleetServiceUrl: string;
   schedulerIntervalMs: number;

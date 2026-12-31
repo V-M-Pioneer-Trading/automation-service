@@ -103,7 +103,7 @@ describe("the limits of the public reads (meta#533)", () => {
     app = createTestApp(
       pool,
       clock,
-      { agentServiceUrl: upstream.url, fleetServiceUrl: upstream.url, navigationServiceUrl: upstream.url, schedulerIntervalMs: 10_000_000, replanIntervalMs: 10_000_000 },
+      { agentServiceUrl: upstream.url, fleetServiceUrl: upstream.url, navigationServiceUrl: upstream.url, marketServiceUrl: upstream.url, schedulerIntervalMs: 10_000_000, replanIntervalMs: 10_000_000 },
       { intervalMs: 10_000_000, webhookUrl: undefined, webhookFormat: "json", telegramChatId: undefined } as never
     );
     await autopilotRestored(app);

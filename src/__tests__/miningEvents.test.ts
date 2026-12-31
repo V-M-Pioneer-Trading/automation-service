@@ -2,7 +2,7 @@ import type { ShipSnapshot, SurveyData } from "../gameClients";
 import { UpstreamCallError } from "../gameClients";
 import { advanceMiningTask } from "../miningTask";
 import type { ShipTask } from "../shipTaskRepo";
-import { fakeGameClients } from "../testSupport/fakeGameClients";
+import { fakeGameClients, storedMarketsOf } from "../testSupport/fakeGameClients";
 
 /**
  * Every tick a mining task can have, whole: the next task, the event, its detail and every client call in order, so a
@@ -99,7 +99,7 @@ type Stubs = Record<string, (...args: unknown[]) => unknown>;
 const stubs: Stubs = {
   getSystemWaypoints: () => Promise.resolve(WAYPOINTS),
   getStoredMarket: (symbol) => Promise.resolve(priced(symbol as string, "IRON_ORE")),
-  getMarket: (symbol) => Promise.resolve(priced(symbol as string, "IRON_ORE")),
+  getFreshMarket: (symbol) => Promise.resolve(priced(symbol as string, "IRON_ORE")),
   orbit: () => Promise.resolve({}),
   dock: () => Promise.resolve({}),
   refuel: () => Promise.resolve({ data: { transaction: { units: 1, totalPrice: 70 } } }),
@@ -115,8 +115,12 @@ const MODEL = { speedUnitsPerHour: 10, fuelCreditsPerUnitDistance: 2, overheadHo
 /** One tick, and every client call it made: `[name, ...args]`. */
 async function tick(t: ShipTask, s: ShipSnapshot, clients: Stubs = {}) {
   const calls: unknown[][] = [];
+  // The system read lists what the case's per-waypoint rows hold, and fails as they do.
+  const merged: Stubs = { ...stubs, ...clients };
+  merged.getStoredMarkets = async () =>
+    storedMarketsOf(merged.getStoredMarket as never, (await merged.getSystemWaypoints()) as { symbol: string }[])();
   const recorded = Object.fromEntries(
-    Object.entries({ ...stubs, ...clients }).map(([name, stub]) => [
+    Object.entries(merged).map(([name, stub]) => [
       name,
       (...args: unknown[]) => {
         calls.push([name, ...args]);
@@ -134,7 +138,7 @@ async function tick(t: ShipTask, s: ShipSnapshot, clients: Stubs = {}) {
   return { result, calls };
 }
 
-/** The calls that reach the game; the rest are reads of stored data (`getMarket` is the docked price read). */
+/** The calls that reach the game; the rest are reads of stored data (`getFreshMarket` is the docked price read). */
 const GAME = ["orbit", "dock", "refuel", "navigate", "survey", "extractWithSurvey", "sell"];
 const gameCalls = (calls: unknown[][]) => calls.filter(([name]) => GAME.includes(name as string));
 const ID = { shipSymbol: "SHIP-1" };
@@ -546,7 +550,7 @@ describe("mining sell", () => {
     const market = priced("X1-MARKET", "IRON_ORE", "COPPER_ORE");
     const { result, calls } = await tick(at, docked([["GOLD", 1], ["COPPER_ORE", 2], ["IRON_ORE", 3]]), {
       getStoredMarket: () => Promise.resolve(market),
-      getMarket: () => Promise.resolve(market),
+      getFreshMarket: () => Promise.resolve(market),
     });
 
     expect(result).toStrictEqual({
@@ -578,7 +582,7 @@ describe("mining sell", () => {
 
   it("waits at a market with no prices", async () => {
     const blind = () => Promise.resolve({ symbol: "X1-MARKET" });
-    const { result, calls } = await tick(at, docked(), { getStoredMarket: blind, getMarket: blind, getFreshMarket: blind });
+    const { result, calls } = await tick(at, docked(), { getStoredMarket: blind, getFreshMarket: blind });
 
     expect(result).toStrictEqual({
       task: at,

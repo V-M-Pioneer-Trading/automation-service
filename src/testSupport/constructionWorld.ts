@@ -69,19 +69,17 @@ export class ConstructionWorld {
         },
       };
     }
-    const found = /^\/waypoints\/([^/?]+)\/market$/.exec(url);
-    if (found !== null) {
-      const row = this.markets[found[1]];
-      if (!row) return { status: 401, body: {} };
+    const marketOf = (symbol: string) => {
+      const row = this.markets[symbol];
       return {
-        status: 200,
-        body: {
-          symbol: found[1],
-          exports: (row.exports ?? []).map((symbol) => ({ symbol })),
-          tradeGoods: row.tradeGoods?.map(([symbol, purchasePrice]) => ({ symbol, purchasePrice, sellPrice: 1 })),
-        },
+        symbol,
+        exports: (row?.exports ?? []).map((good) => ({ symbol: good })),
+        tradeGoods: row?.tradeGoods?.map(([good, purchasePrice]) => ({ symbol: good, purchasePrice, sellPrice: 1 })),
       };
-    }
+    };
+    const found = /^\/waypoints\/([^/?]+)\/market$/.exec(url);
+    if (found !== null) return this.markets[found[1]] ? { status: 200, body: marketOf(found[1]) } : { status: 401, body: {} };
+    if (url === `/systems/${SYSTEM}/markets`) return { status: 200, body: { systemSymbol: SYSTEM, markets: Object.keys(this.markets).filter((symbol) => this.markets[symbol]).map(marketOf) } };
     if (url === `/waypoints/${GATE}/construction`) return { status: 200, body: { symbol: GATE, site: this.site } };
     if (url === `/waypoints/${GATE}/construction/refresh` && method === "POST") {
       if (typeof this.refreshed === "number") return { status: this.refreshed, body: { error: { message: "missing required scope" } } };

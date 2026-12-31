@@ -94,14 +94,27 @@ const world = (rig: Rig, places: Place[], fuel = 100) => {
         }))
       );
     },
+    getStoredMarkets: async () => {
+      game.calls.push("getStoredMarkets");
+      if (unread.size > 0) throw new UpstreamCallError("stored markets unread", "unavailable");
+      const marketplaces = places.filter((p) => p.market === true || p.fuel === true);
+      const rows = await Promise.all(marketplaces.map((p) => row(p.symbol)));
+      return rows.filter((market) => market !== null);
+    },
     getStoredMarket: (waypoint: string) => {
       game.calls.push("getStoredMarket");
+      return row(waypoint);
+    },
+  });
+  /** The stored market of a waypoint, as both reads show it. */
+  function row(waypoint: string) {
       if (unread.has(waypoint)) return Promise.reject(new UpstreamCallError("stored market unread", "unavailable"));
       if (missing.has(waypoint)) return Promise.resolve(null);
       return Promise.resolve({ symbol: waypoint, exchange: at(waypoint).fuel === true ? [{ symbol: "FUEL" }] : [], tradeGoods: goods });
-    },
-    getMarket: (waypoint: string) => {
-      game.calls.push("getMarket");
+  }
+  Object.assign(game.clients, {
+    getFreshMarket: (waypoint: string) => {
+      game.calls.push("getFreshMarket");
       return Promise.resolve({ symbol: waypoint, exchange: at(waypoint).fuel === true ? [{ symbol: "FUEL" }] : [], tradeGoods: goods });
     },
     navigate: (_ship: string, to: string) => {
@@ -330,9 +343,9 @@ describe("planned refuel stops are flown (meta#457)", () => {
     rig.game.calls.length = 0;
     await rig.tick();
     expect(rig.game.calls.filter((c) => c === "getSystemWaypoints")).toHaveLength(1);
-    // meta#456: the exit is not known without the marketplaces' stored rows; still no market read of the game.
-    expect(rig.game.calls.filter((c) => c === "getStoredMarket")).toHaveLength(2);
-    expect(rig.game.calls).not.toContain("getMarket");
+    // meta#456: the exit is not known without the marketplaces' stored rows, one read (meta#480); still no market read of the game.
+    expect(rig.game.calls.filter((c) => c === "getStoredMarkets")).toHaveLength(1);
+    expect(rig.game.calls).not.toContain("getFreshMarket");
   });
 
   it("flies straight in a flight mode other than CRUISE, with no waypoint read", async () => {
@@ -681,10 +694,10 @@ describe("only targets a ship can leave (meta#456)", () => {
     rig.game.ship.cargo = { units, capacity: 10, inventory: units === 0 ? [] : [{ symbol: "IRON_ORE", units }] };
   };
 
-  it("offers scouting with no stored market row, taking an unread market for an exit", async () => {
+  it("offers scouting with no stored market row, taking a market nobody read for an exit", async () => {
     const game = world(rig, [{ symbol: AWAY, x: 0 }, { symbol: FAR, x: 90, market: true }]);
     rig.game.ship.nav.waypointSymbol = AWAY;
-    game.unread.add(FAR);
+    game.missing.add(FAR);
     await rig.pool.query("UPDATE knob SET value = 5000 WHERE name = 'scout.creditsPerRefresh'");
     await rig.arm();
     await ticks(1);
@@ -707,11 +720,9 @@ describe("only targets a ship can leave (meta#456)", () => {
   const selling = async (places: Place[], fuel: number, buyers?: string[]) => {
     const game = world(rig, places, fuel);
     if (buyers !== undefined) {
-      const stored = rig.game.clients.getStoredMarket;
-      rig.game.clients.getStoredMarket = async (waypoint) => {
-        const row = await stored(waypoint);
-        return buyers.includes(waypoint) || row === null ? row : { ...row, tradeGoods: [] };
-      };
+      const stored = rig.game.clients.getStoredMarkets;
+      rig.game.clients.getStoredMarkets = async (system) =>
+        (await stored(system)).map((row) => (buyers.includes(row.symbol) ? row : { ...row, tradeGoods: [] }));
     }
     ore(3);
     await rig.arm();
@@ -781,9 +792,9 @@ describe("only targets a ship can leave (meta#456)", () => {
   /** The review's map: the field at 80 can be left over STOP (70 left) or for the unread market 10 on. */
   const trap = () => world(rig, [HOME_PLACE, { symbol: EXIT, x: 50, fuel: true }, { symbol: BELT, x: 80, type: "ASTEROID_FIELD" }, { symbol: UNREAD, x: 90, market: true }]);
 
-  it.each(["unread", "missing"] as const)("tries a known exit before a marketplace that is %s", async (how) => {
+  it("tries a known exit before a marketplace that is missing", async () => {
     const game = trap();
-    game[how].add(UNREAD);
+    game.missing.add(UNREAD);
     await rig.arm();
     await ticks(3);
     expect(game.moves[0]).toBe(`navigate->${EXIT} from ${HOME}`);
@@ -792,7 +803,7 @@ describe("only targets a ship can leave (meta#456)", () => {
 
   it("evaluates with the unread markets the planner decides with", async () => {
     const game = world(rig, [HOME_PLACE, { symbol: BELT, x: 80, type: "ASTEROID_FIELD" }, { symbol: UNREAD, x: 90, market: true }]);
-    game.unread.add(UNREAD);
+    game.missing.add(UNREAD);
     await rig.arm("shadow");
     await ticks(1);
     const res = await request(rig.app).get("/api/automation/v1/planner/evaluation").query({ ships: SHIP }).set("Authorization", bearer());

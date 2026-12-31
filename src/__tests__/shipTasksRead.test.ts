@@ -28,6 +28,7 @@ describe("GET /autopilot/ships", () => {
       agentServiceUrl: "http://127.0.0.1:1",
       fleetServiceUrl: "http://127.0.0.1:1",
       navigationServiceUrl: "http://127.0.0.1:1",
+      marketServiceUrl: "http://127.0.0.1:1",
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 300_000,
     });

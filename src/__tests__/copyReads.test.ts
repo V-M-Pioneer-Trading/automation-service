@@ -123,6 +123,7 @@ describe("reads from the stored copy (meta#297)", () => {
         agentServiceUrl: urlOf(agent.server),
         fleetServiceUrl: urlOf(fleet.server),
         navigationServiceUrl: urlOf(nav.server),
+        marketServiceUrl: urlOf(nav.server),
         schedulerIntervalMs: 3_600_000, // every tick is forced
         replanIntervalMs: 3_600_000,
       },

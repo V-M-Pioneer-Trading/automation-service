@@ -11,8 +11,9 @@ import { Planner } from "../planner";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { liveContracts } from "../testSupport/liveContracts";
 import { FakeClock } from "../testSupport/fakeClock";
-import { fakeGameClients } from "../testSupport/fakeGameClients";
+import { fakeGameClients, storedMarketsOf } from "../testSupport/fakeGameClients";
 import { resetDatabase } from "../testSupport/resetDatabase";
+import { isMarketplace } from "../refuelPoints";
 import { ShipTaskRepo } from "../shipTaskRepo";
 
 // meta#394: a route may only stop to refuel where the stored market row shows FUEL sold.
@@ -79,6 +80,7 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
       getSystemWaypoints: () => Promise.resolve(waypoints),
       getAgent: () => Promise.resolve({ credits: 1_000_000 }),
       getStoredMarket,
+      getStoredMarkets: storedMarketsOf(getStoredMarket, waypoints.filter(isMarketplace)),
     });
     return new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, new FakeClock(NOW)), contracts, new MarketIntelRepo(pool, new FakeClock(NOW)), new ShipTaskRepo(pool, new FakeClock(NOW)));
   };
@@ -104,7 +106,6 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
     ["a row without FUEL", { symbol: "X1-GAP", exchange: [{ symbol: "IRON_ORE" }] }],
     ["FUEL only in imports", { symbol: "X1-GAP", ...{ imports: [{ symbol: "FUEL" }] } }],
     ["no stored row", null],
-    ["a failed stored read", "failed"],
   ])("a stop with %s", (_name, gapRow) => {
     beforeEach(() => {
       rows.set("X1-HOME", fuelRow("X1-HOME"));
@@ -158,7 +159,7 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
   it("an error that is not an upstream failure is not taken for 'no fuel'", async () => {
     const clients = fakeGameClients({ getSystemWaypoints: () => Promise.resolve([HOME]), getAgent: () => Promise.resolve({ credits: 1 }) });
     const planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, new FakeClock(NOW)), contracts, new MarketIntelRepo(pool, new FakeClock(NOW)), new ShipTaskRepo(pool, new FakeClock(NOW)));
-    await expect(planner.loadContext("X1", [])).rejects.toThrow("unexpected client call: getStoredMarket");
+    await expect(planner.loadContext("X1", [])).rejects.toThrow("unexpected client call: getStoredMarkets");
   });
 
   it("one walk with several idle ships reads each marketplace's row once", async () => {
@@ -223,11 +224,12 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
       const marketReads: string[] = [];
       const clients = fakeGameClients({
         getStoredMarket,
+        getStoredMarkets: storedMarketsOf(getStoredMarket, waypoints.filter(isMarketplace)),
         getContracts: () => Promise.resolve([offer(destination)]),
         getSystemWaypoints: () => Promise.resolve(waypoints),
         getAgent: () => Promise.resolve({ credits: 1_000_000 }),
         getShips: () => Promise.resolve([shipAt(at)]),
-        getMarket: (symbol: string) => {
+        getFreshMarket: (symbol: string) => {
           marketReads.push(symbol);
           const market = markets.find((m) => m.symbol === symbol) ?? { symbol };
           rows.set(symbol, market);

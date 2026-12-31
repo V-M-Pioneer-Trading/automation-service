@@ -253,7 +253,7 @@ export async function plannedTrip({ ship, clients }: TaskContext, targets: strin
   if (direct !== null) return direct;
   const unread: UpstreamCallError[] = [];
   if (fliesStops(ship)) {
-    const { refuelPoints } = await storedRefuelPoints(clients, waypoints, (err) => unread.push(err));
+    const { refuelPoints } = await storedRefuelPoints(clients, ship.nav.systemSymbol, waypoints, (err) => unread.push(err));
     const viaStops = plan(refuelPoints);
     if (viaStops !== null) return viaStops;
   }
@@ -285,7 +285,7 @@ async function tripOnward(
 ): Promise<TripPlan> {
   const waypoints = await clients.getSystemWaypoints(ship.nav.systemSymbol);
   const unread: UpstreamCallError[] = [];
-  const rows = await storedRefuelPoints(clients, waypoints, (err) => unread.push(err));
+  const rows = await storedRefuelPoints(clients, ship.nav.systemSymbol, waypoints, (err) => unread.push(err));
   const map = toRouteWaypoints(waypoints, rows.refuelPoints, rows.unread);
   const attempts = exit === "required" ? [planTripOut] : [planTripOut, planTrip];
   for (const attempt of attempts) {
@@ -385,23 +385,26 @@ export async function dockIfNeeded(ctx: TaskContext, prefix: EventPrefix): Promi
 
 export const hasPrices = (market: MarketData): boolean => (market.tradeGoods?.length ?? 0) > 0;
 
+/** How old stored prices may be for a docked ship to take them: the age the services serve a stored market at. */
+const MARKET_FRESH_MS = 60_000;
+
+/** A read time more than that ahead of this clock is not one, as market-service has it. */
+const isFresh = ({ readAt }: MarketData, now: Date): boolean => Math.abs(now.getTime() - Date.parse(readAt ?? "")) < MARKET_FRESH_MS;
+
 /**
- * The market read of a ship docked to price `waypoint`: at most one live read. navigation-service stores whatever
- * SpaceTraders answered, so a read from afar leaves a row without prices that a plain read would be served for 60 s
- * (meta#460). Where the stored row (no game call) shows that, the read is forced. A ship that is not there gets no
- * prices either way, so it never forces one.
+ * The market read of a ship docked to price `waypoint`: at most one live read. An answer without prices leaves the
+ * stored ones and their `readAt` (meta#480), so only `readAt` says they were just read: the stored market (no game
+ * call) serves where it has prices read less than 60 s ago, else the read is forced (meta#460).
  */
-export async function readMarketHere({ ship, clients }: TaskContext, waypoint: string): Promise<MarketData> {
-  if (ship.nav.waypointSymbol === waypoint) {
-    let stored: MarketData | null = null;
-    try {
-      stored = await clients.getStoredMarket(waypoint);
-    } catch (err) {
-      if (!(err instanceof UpstreamCallError)) throw err;
-    }
-    if (stored !== null && !hasPrices(stored)) return clients.getFreshMarket(waypoint);
+export async function readMarketHere({ clients, clock }: TaskContext, waypoint: string): Promise<MarketData> {
+  let stored: MarketData | null = null;
+  try {
+    stored = await clients.getStoredMarket(waypoint);
+  } catch (err) {
+    if (!(err instanceof UpstreamCallError)) throw err;
   }
-  return clients.getMarket(waypoint);
+  if (stored !== null && hasPrices(stored) && isFresh(stored, clock.now())) return stored;
+  return clients.getFreshMarket(waypoint);
 }
 
 /** A probe's tank is 0 of 0, full by this test, so it is never refuelled (meta#198). */

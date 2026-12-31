@@ -65,6 +65,7 @@ const ctx = (overrides: Partial<MiningContext>): MiningContext => ({
 
 /** The stored row of a market that sells FUEL (meta#394). */
 const getStoredMarket = () => Promise.resolve({ symbol: "X1-MARKET", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] });
+const getStoredMarkets = async () => [await getStoredMarket()];
 
 const contract: ContractRecord = {
   contractId: "C-1",
@@ -128,7 +129,7 @@ describe("contract purchase", () => {
       { symbol: "X1-MARKET", type: "PLANET", x: 0, y: 0, traits: [] },
       { symbol: "X1-DEST", type: "PLANET", x, y: 0, traits: [] },
     ]);
-  const clientsWith = (stubs: Parameters<typeof fakeGameClients>[0]) => fakeGameClients({ getSystemWaypoints: getSystemWaypoints(), ...stubs });
+  const clientsWith = (stubs: Parameters<typeof fakeGameClients>[0]) => fakeGameClients({ getSystemWaypoints: getSystemWaypoints(), getStoredMarkets, ...stubs });
   // The stored copy as the game shows it: nothing done by hand. A default stub, because an unstubbed read rejects and
   // the purchase would silently take the "copy unreadable, buy as today" path (meta#353).
   const gameContract = (overrides: Partial<Contract> = {}, delivered = 0): Contract => ({
@@ -300,7 +301,7 @@ describe("scout refresh", () => {
       clients: fakeGameClients({
         getStoredMarket,
         refuel: jest.fn().mockResolvedValue({ data: {} }),
-        getMarket: jest.fn().mockResolvedValue({ symbol: "X1-MARKET", tradeGoods: [{ symbol: "FUEL", sellPrice: 1, purchasePrice: 2 }] }),
+        getFreshMarket: jest.fn().mockResolvedValue({ symbol: "X1-MARKET", tradeGoods: [{ symbol: "FUEL", sellPrice: 1, purchasePrice: 2 }] }),
       }),
     });
     const refuel = await advanceScoutTask(scoutCtx);
@@ -328,7 +329,7 @@ describe("mining", () => {
         ship: ship({ cargo: { units: 3, capacity: 10, inventory: [{ symbol: "IRON_ORE", units: 3 }] } }),
         clients: fakeGameClients({
           getStoredMarket,
-          getMarket: jest.fn().mockResolvedValue({ symbol: "X1-MARKET", tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 30, purchasePrice: 40 }] }),
+          getFreshMarket: jest.fn().mockResolvedValue({ symbol: "X1-MARKET", tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 30, purchasePrice: 40 }] }),
           sell,
         }),
       })
@@ -474,7 +475,7 @@ describe("a task given to a ship that is not in the usual state", () => {
         { symbol: "X1-OTHER", type: "PLANET", x: 0, y: 0, traits: [] },
         { symbol: "X1-BELT", type: "PLANET", x: 3, y: 4, traits: [{ symbol: "MARKETPLACE" }] },
       ]);
-    const result = await advanceMiningTask(ctx({ task: task(), ship: landed, clients: fakeGameClients({ navigate, getSystemWaypoints, getStoredMarket }) }));
+    const result = await advanceMiningTask(ctx({ task: task(), ship: landed, clients: fakeGameClients({ navigate, getSystemWaypoints, getStoredMarket, getStoredMarkets }) }));
     expect(navigate).toHaveBeenCalledWith("SHIP-1", "X1-BELT");
     expect(result).toMatchObject({ event: "mining_navigate", task: { phase: "TRAVEL_TO_ASTEROID" } });
   });

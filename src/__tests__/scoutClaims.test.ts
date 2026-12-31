@@ -66,7 +66,7 @@ describe("one market, one scout (meta#458)", () => {
     expect(await targetOf(OTHER)).toBe(NEXT);
     // Read from the stored ship tasks: no game call is added.
     expect(rig.game.dispatches()).toEqual([]);
-    expect(rig.game.count("getMarket")).toBe(0);
+    expect(rig.game.count("getFreshMarket")).toBe(0);
   });
 
   it.each(["the walk", "a replan"])("gives two idle ships different markets in one tick, through %s", async (path) => {
@@ -102,7 +102,7 @@ describe("one market, one scout (meta#458)", () => {
     await rig.seed({ taskKind: "scout", phase: "SCOUT_REFRESH", asteroidWaypoint: STALEST, failureCount: 2 }, SHIP);
     await pin(SHIP, "mining");
     await pin(OTHER, "mining");
-    rig.game.clients.getMarket = () => Promise.reject(new UpstreamCallError("refused", "rejected"));
+    rig.game.clients.getFreshMarket = () => Promise.reject(new UpstreamCallError("refused", "rejected"));
     await arm();
     await rig.tick();
     expect(await targetOf(SHIP)).toBeNull();
@@ -169,6 +169,6 @@ describe("one market, one scout (meta#458)", () => {
     expect(first.options.find((o) => o.kind === "scout")?.target).toBe(STALEST);
     expect(first.current?.creditsPerHour).toEqual(expect.any(Number));
     expect(rig.game.dispatches()).toEqual([]);
-    expect(rig.game.count("getMarket")).toBe(0);
+    expect(rig.game.count("getFreshMarket")).toBe(0);
   });
 });

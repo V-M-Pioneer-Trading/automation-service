@@ -106,6 +106,7 @@ describe("automation-service fleet replan (meta#13)", () => {
 
     nav = startStubServer((req, _body, res) => {
       if (req.url === "/systems") { respondJson(res, 200, { data: [{ symbol: "X1-TEST", charted: true }], total: 1 }); return; } // meta#198: the planner plans only in a charted system
+      if (req.url === "/systems/X1-TEST/markets") { respondJson(res, 200, { markets: [] }); return; } // meta#480: nothing stored yet
       if (req.url === "/systems/X1-TEST/waypoints") {
         respondJson(res, 200, {
           data: [
@@ -146,6 +147,7 @@ describe("automation-service fleet replan (meta#13)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
+      marketServiceUrl: navUrl,
       schedulerIntervalMs,
       replanIntervalMs,
     });

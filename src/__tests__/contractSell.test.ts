@@ -45,6 +45,12 @@ class Game {
       const market = { symbol: FAR, type: "PLANET", x: this.far ?? 5, y: 0, traits: [{ symbol: "MARKETPLACE" }] };
       return { status: 200, body: { data: [...answer.body.data, market] } };
     }
+    if (url === "/systems/X1-TEST/markets") {
+      const rows = [MARKET, ...(this.far !== null || this.broken ? [FAR] : [])].map(
+        (symbol) => this.answer({ ...req, url: `/waypoints/${symbol}/market` }) as { status: number; body: unknown }
+      );
+      return rows.find((r) => r.status !== 200) ?? { status: 200, body: { markets: rows.map((r) => r.body) } };
+    }
     if (url.startsWith(`/waypoints/${FAR}/`)) {
       if (this.broken) return { status: 500, body: { error: "down" } };
       return { status: 200, body: { symbol: FAR, tradeGoods: [{ symbol: "COPPER", sellPrice: 50, purchasePrice: 10 }] } };
@@ -105,6 +111,7 @@ describe("a contract ship with other goods aboard (meta#452)", () => {
       agentServiceUrl: stub.url,
       fleetServiceUrl: stub.url,
       navigationServiceUrl: stub.url,
+      marketServiceUrl: stub.url,
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 100_000_000,
     });

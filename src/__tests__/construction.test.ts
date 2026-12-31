@@ -54,6 +54,7 @@ describe("the construction project of a system (meta#588)", () => {
   const appNow = () =>
     createTestApp(pool, clock, {
       navigationServiceUrl: world.url,
+      marketServiceUrl: world.url,
       agentServiceUrl: world.url,
       fleetServiceUrl: world.url,
       schedulerIntervalMs: 1_000_000_000,

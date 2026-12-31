@@ -112,7 +112,8 @@ describe("public event detail never names an internal address (#45)", () => {
     // except what a test lets answer.
     upstream = await startStub((req: Recorded) => {
       if (shipAnswers && isCopyShipRead(req.method, req.url, SHIP)) return { status: 200, body: copyShipBody(req.url, ship()) };
-      if (req.method === "GET" && req.url === `/waypoints/${MARKET}/market`) return marketReply;
+      if (req.method === "GET" && req.url.split("?")[0] === `/waypoints/${MARKET}/market`) return marketReply;
+      if (req.method === "GET" && req.url === "/systems/X1/markets") return { status: 200, body: { markets: [] } };
       // meta#198: the idle tick reads the charted systems first (navigation-service's store).
       if (req.method === "GET" && req.url === "/systems") return { status: 200, body: { data: [{ symbol: ship().nav.systemSymbol, charted: true }] } };
       // meta#457: travel reads the stored waypoints before it flies.
@@ -141,6 +142,7 @@ describe("public event detail never names an internal address (#45)", () => {
       {
         agentServiceUrl: upstream.url,
         navigationServiceUrl: upstream.url,
+        marketServiceUrl: upstream.url,
         fleetServiceUrl: dead,
         schedulerIntervalMs: 100_000, // never fires on its own
         replanIntervalMs: 300_000,
@@ -291,6 +293,7 @@ describe("describeFailure", () => {
     upstream = await startStub(() => ({ status, body }));
     const clients = createGameClients({
       navigationServiceUrl: upstream.url,
+      marketServiceUrl: upstream.url,
       agentServiceUrl: upstream.url,
       fleetServiceUrl: upstream.url,
       authTokenSource: { getToken: () => Promise.resolve("machine-token") },
@@ -327,6 +330,7 @@ describe("describeFailure", () => {
     const err = await (async () => {
       const clients = createGameClients({
         navigationServiceUrl: await deadUrl(),
+        marketServiceUrl: await deadUrl(),
         agentServiceUrl: await deadUrl(),
         fleetServiceUrl: await deadUrl(),
         authTokenSource: { getToken: () => Promise.resolve("machine-token") },

@@ -123,9 +123,9 @@ export class World {
         ],
       });
     }
-    if (url.startsWith("/waypoints/")) {
-      return ok({ symbol: MARKET, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 50, purchasePrice: 10 }] });
-    }
+    const market = { symbol: MARKET, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 50, purchasePrice: 10 }] };
+    if (url.startsWith("/waypoints/")) return ok(market);
+    if (url === "/systems/X1-TEST/markets") return ok({ systemSymbol: "X1-TEST", markets: [market] });
     if (url === "/copy/reconcile") return ok({ lastReconciledAt: T0.toISOString() });
     const contract = /^\/contracts\/([^/]+)\/(\w+)$/.exec(url);
     if (contract !== null) return this.playContract(contract[1], contract[2], sent);

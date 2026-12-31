@@ -49,7 +49,7 @@ describe("a docked market without prices (meta#532)", () => {
       getSystemWaypoints: () =>
         Promise.resolve(listers.map((symbol, i) => ({ symbol, type: "PLANET", x: i * 20, y: 0, traits: [{ symbol: "MARKETPLACE" }] }))),
       getStoredMarket: (symbol: string) => Promise.resolve(rows[symbol] ?? null),
-      getMarket: (symbol: string) => read("getMarket", symbol),
+      getStoredMarkets: () => Promise.resolve(Object.values(rows)),
       getFreshMarket: (symbol: string) => read("getFreshMarket", symbol),
     });
     await rig.arm();
@@ -62,7 +62,7 @@ describe("a docked market without prices (meta#532)", () => {
       rig.clock.advance(STEP_MS);
     }
   };
-  const liveReads = () => rig.game.calls.filter((c) => c.startsWith("getMarket ") || c.startsWith("getFreshMarket ")).length;
+  const liveReads = () => rig.game.calls.filter((c) => c.startsWith("getFreshMarket ")).length;
   const count = async (type: string) => (await rig.events(type)).length;
 
   it.each([

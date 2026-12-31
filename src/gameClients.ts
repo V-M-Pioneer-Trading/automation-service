@@ -138,6 +138,8 @@ export interface KnownSystem {
 
 export interface MarketData {
   symbol: string;
+  /** When the game gave what market-service shows. An answer without prices leaves it, and them, as they were (meta#480). */
+  readAt?: string;
   tradeGoods?: { symbol: string; sellPrice: number; purchasePrice: number; tradeVolume?: number }[];
   /** Listed without a ship at the market, unlike `tradeGoods` (meta#394). */
   imports?: { symbol: string }[];
@@ -408,6 +410,8 @@ export const RECONCILE_TIMEOUT_MS = 120_000;
 
 export function createGameClients(config: {
   navigationServiceUrl: string;
+  /** Every market read and refresh (meta#480). */
+  marketServiceUrl: string;
   agentServiceUrl: string;
   fleetServiceUrl: string;
   authTokenSource: M2MTokenSource;
@@ -485,17 +489,22 @@ export function createGameClients(config: {
       throw err;
     });
 
-  /** A read without `Authorization`, so navigation-service answers from its store or with a 401 (null). */
-  const storedRead = async <T>(url: string, unread: string): Promise<T | null> => {
+  /** A GET without `Authorization`: what it says on a failure is `unread`, never the service's text. */
+  const bare = async <T>(url: string, unread: string, of: (res: Response) => Promise<T>): Promise<T> => {
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(STORED_READ_TIMEOUT_MS) });
-      if (res.status === 401) return null;
-      if (!res.ok) throw new Error(`answered ${String(res.status)}`);
-      return JSON.parse(await res.text()) as T;
+      return await of(await fetch(url, { signal: AbortSignal.timeout(STORED_READ_TIMEOUT_MS) }));
     } catch (err) {
       throw new UpstreamCallError(`GET ${url}: ${String(err)}`, "unavailable", `${requestOf("GET", url)}: ${unread}`, { cause: err });
     }
   };
+  const bodyOf = async (res: Response): Promise<unknown> => {
+    if (!res.ok) throw new Error(`answered ${String(res.status)}`);
+    return JSON.parse(await res.text()) as unknown;
+  };
+
+  /** A read without `Authorization`, so the service answers from its store or with a 401 (null). */
+  const storedRead = <T>(url: string, unread: string): Promise<T | null> =>
+    bare(url, unread, async (res) => (res.status === 401 ? null : ((await bodyOf(res)) as T)));
 
   const reads = {
     getShip: async (shipSymbol: string, timeoutMs?: number) => {
@@ -532,20 +541,28 @@ export function createGameClients(config: {
         `${config.navigationServiceUrl}/systems/${systemSymbol}/waypoints`
       ).then((r) => r.data),
 
-    getMarket: (waypointSymbol: string) =>
-      callJson<MarketData>(`${config.navigationServiceUrl}/waypoints/${waypointSymbol}/market`),
-
-    /** The signed-in read past navigation-service's 60 s cache: always one game call (meta#460). */
+    /** A signed-in read past market-service's 60 s: always one game call (meta#460). */
     getFreshMarket: (waypointSymbol: string) =>
-      callJson<MarketData>(`${config.navigationServiceUrl}/waypoints/${waypointSymbol}/market?forceRefresh=true`),
+      callJson<MarketData>(`${config.marketServiceUrl}/waypoints/${waypointSymbol}/market?forceRefresh=true`),
 
     /**
-     * navigation-service's stored market row, at any age (meta#394). Sent without `Authorization`, which is what
-     * keeps navigation-service from ever calling SpaceTraders for it; a method of its own, so no argument can turn
-     * it into the signed-in read. Null when nothing is stored (401); every other failure is `unavailable`.
+     * market-service's stored market, at any age (meta#394). Sent without `Authorization`, which is what keeps it from
+     * ever calling SpaceTraders for it; a method of its own, so no argument can turn it into the signed-in read. Null
+     * when nothing is stored (401); every other failure is `unavailable`.
      */
     getStoredMarket: (waypointSymbol: string): Promise<MarketData | null> =>
-      storedRead<MarketData>(`${config.navigationServiceUrl}/waypoints/${waypointSymbol}/market`, "stored market unread"),
+      storedRead<MarketData>(`${config.marketServiceUrl}/waypoints/${waypointSymbol}/market`, "stored market unread"),
+
+    /**
+     * Every stored market of a system, in one read and without `Authorization` (meta#480). It is public, so a 401 is a
+     * failure like any other: an empty list alone says nothing is stored.
+     */
+    getStoredMarkets: (systemSymbol: string): Promise<MarketData[]> =>
+      bare(`${config.marketServiceUrl}/systems/${systemSymbol}/markets`, "stored markets unread", async (res) => {
+        const { markets } = (await bodyOf(res)) as { markets?: unknown };
+        if (!Array.isArray(markets)) throw new Error("answered no list");
+        return markets as MarketData[];
+      }),
 
     /** The stored waypoints of a system, on the same terms (meta#511): null when it is not stored (401). */
     getStoredWaypoints: (systemSymbol: string): Promise<WaypointSummary[] | null> =>

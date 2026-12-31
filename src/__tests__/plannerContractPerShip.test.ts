@@ -55,6 +55,7 @@ describe("contracts scored per ship (meta#321)", () => {
     const clients: GameClients = fakeGameClients({
       getContracts: () => Promise.resolve(liveContracts("C-1")),
       getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
+      getStoredMarkets: () => Promise.resolve(["X1-HOME", "X1-BELT", "X1-MARKET", "X1-FAR", "X1-HALF", "X1-DEST"].map((symbol) => ({ symbol, exchange: [{ symbol: "FUEL" }] }))),
       getSystemWaypoints: () => {
         calls.push("getSystemWaypoints");
         return Promise.resolve([
@@ -171,6 +172,7 @@ describe("contracts scored per ship (meta#321)", () => {
       fakeGameClients({
         getContracts: () => Promise.resolve(liveContracts("C-1")),
         getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
+        getStoredMarkets: () => Promise.resolve(["X1-HOME", "X1-BELT", "X1-MARKET", "X1-FAR", "X1-HALF", "X1-DEST"].map((symbol) => ({ symbol, exchange: [{ symbol: "FUEL" }] }))),
         getSystemWaypoints: () => Promise.resolve([waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]), waypoint("X1-MARKET", "PLANET", 10, ["MARKETPLACE"]), waypoint("X1-FAR", "PLANET", 60, ["MARKETPLACE"])]),
         getAgent: () => Promise.resolve({ credits }),
       }),
@@ -219,6 +221,7 @@ describe("an accepted contract that is gone is not assigned (meta#473)", () => {
     const clients: GameClients = fakeGameClients({
       getContracts: () => offered(),
       getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
+      getStoredMarkets: () => Promise.resolve(["X1-HOME", "X1-BELT", "X1-MARKET", "X1-FAR", "X1-HALF", "X1-DEST"].map((symbol) => ({ symbol, exchange: [{ symbol: "FUEL" }] }))),
       getSystemWaypoints: () => Promise.resolve([waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]), waypoint("X1-BELT", "ASTEROID_FIELD", 20), waypoint("X1-MARKET", "PLANET", 10, ["MARKETPLACE"])]),
       getAgent: () => Promise.resolve({ credits: 1_000_000 }),
     });
@@ -313,6 +316,7 @@ describe("planner and purchase check agree for every flight mode (meta#490)", ()
       getContracts: () => Promise.resolve(liveContracts("C-1")),
       // Every waypoint sells FUEL, so a ship that flies stops also has its way out.
       getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
+      getStoredMarkets: () => Promise.resolve(["X1-HOME", "X1-BELT", "X1-MARKET", "X1-FAR", "X1-HALF", "X1-DEST"].map((symbol) => ({ symbol, exchange: [{ symbol: "FUEL" }] }))),
       getSystemWaypoints: () =>
         Promise.resolve([
           waypoint("X1-MARKET", "PLANET", 0, ["MARKETPLACE"]),
