@@ -126,7 +126,7 @@ describe("contract purchase", () => {
   /** The market at 0, the delivery point 60 away: in range of a tank of 100 in CRUISE, not in BURN (120). */
   const getSystemWaypoints = (x = 60) => () =>
     Promise.resolve([
-      { symbol: "X1-MARKET", type: "PLANET", x: 0, y: 0, traits: [] },
+      { symbol: "X1-MARKET", type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
       { symbol: "X1-DEST", type: "PLANET", x, y: 0, traits: [] },
     ]);
   const clientsWith = (stubs: Parameters<typeof fakeGameClients>[0]) => fakeGameClients({ getSystemWaypoints: getSystemWaypoints(), getStoredMarkets, ...stubs });
