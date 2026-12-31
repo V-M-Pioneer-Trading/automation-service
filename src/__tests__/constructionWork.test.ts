@@ -148,6 +148,7 @@ describe("work on a construction site (meta#589)", () => {
     expect(world.unitsSupplied).toBe(40);
     expect(await events("construction_supplied")).toMatchObject([{ shipSymbol: SHIP, units: 40, fulfilled: 40, required: 100 }]);
     expect(await events("construction_purchase")).toHaveLength(2);
+    expect((await row()).constructionSite).toBe(DEST);
     expect(await new ConstructionRepo(pool, clock).highest(DEST, "IRON_ORE")).toBe(40);
     // No extra game read of the market: one live read for the stop.
     expect(world.freshReads).toEqual([MARKET]);
@@ -248,7 +249,8 @@ describe("work on a construction site (meta#589)", () => {
     await setNumber(2);
     await start(SHIP);
     await start(OTHER);
-    await tasks().save({ ...(await row(OTHER)), phase: "CONSTRUCTION_TRAVEL_TO_SITE" });
+    // On its way still: its 40 are aboard and not to be paid again.
+    await tasks().save({ ...(await row(OTHER)), phase: "CONSTRUCTION_TRAVEL_TO_MARKET", waitingUntil: new Date(T0.getTime() + 3_600_000) });
     world.credits = 1200;
     const app = await startApp();
     await floor(app, 1000);
@@ -270,8 +272,11 @@ describe("work on a construction site (meta#589)", () => {
     await setUp();
     const answer = world.answer;
     world.answer = (req) => {
-      if (req.method === "POST" && req.url.endsWith("/purchase")) world.markets[0].price = 50;
-      return answer(req);
+      const buying = req.method === "POST" && req.url.endsWith("/purchase");
+      if (buying) world.markets[0].price = 50;
+      const answered = answer(req);
+      if (buying) world.markets[0].price = 10;
+      return answered;
     };
     world.credits = 2400;
     const app = await startApp();
@@ -307,9 +312,11 @@ describe("work on a construction site (meta#589)", () => {
     await start();
     world.site = { isComplete: false, materials: [{ tradeSymbol: "IRON_ORE", required: 100, fulfilled: 90 }] };
     world.readSite();
+    world.handOverLost = true;
     const app = await startApp();
     await drive(app, () => world.unitsSupplied > 0);
     expect(supplies().map((c) => (JSON.parse(c.body) as { units: number }).units)).toEqual([10]);
+    expect(await new ConstructionRepo(pool, clock).highest(DEST, "IRON_ORE")).toBe(100);
   });
 
   it("releases an empty ship at once when its material is finished and the site is not", async () => {
