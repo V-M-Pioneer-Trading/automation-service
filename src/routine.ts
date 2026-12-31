@@ -1,5 +1,6 @@
 import { allDelivered, buyOwed, contractDestination, contractMarket, deliver, fulfil } from "./contractActions";
 import type { ContractRecord } from "./contractRepo";
+import { assignedField, bestMarket, extract, sellHold, survey, type MiningContext } from "./miningActions";
 import type { ContractPhase, MiningPhase, ScoutPhase, ShipTask, TaskKind, TaskPhase } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
 import type { PurchaseGuard, TaskContext, TickResult } from "./taskFsm";
@@ -16,8 +17,8 @@ import { backToTravel, dockIfNeeded, hasPrices, PHASE_AFTER_WAIT, readMarketHere
  * The position of a ship in its routine is `ShipTask.phase`: every `call` task is named after a phase of its kind,
  * and a `switch` task, decided in the tick that finished the action before it, is never stored.
  *
- * This module never imports a `<kind>Task` file (they import it), so the action bodies live here and, for contract
- * work, in `contractActions.ts`.
+ * This module never imports a `<kind>Task` file (they import it), so the action bodies live here and, for mining and
+ * contract work, in `miningActions.ts` and `contractActions.ts`.
  */
 
 /** `continue`, `end`, or the name of a task. */
@@ -41,11 +42,17 @@ export interface Routine {
 
 export type RoutineContext<K extends TaskKind> = K extends "contract"
   ? TaskContext & PurchaseGuard & { contract: ContractRecord }
-  : TaskContext;
+  : K extends "mining"
+    ? MiningContext
+    : TaskContext;
 
-/** Where a `goTo` flies, and what travel is told to plan for past it (`travelTo`). */
+/**
+ * Where a `goTo` flies, and what travel is told to plan for past it (`travelTo`). `leg` flies it in place of a plain
+ * `travelTo`: the mining places, whose flight has rules of its own, or that have no waypoint yet.
+ */
 export interface Place {
-  waypoint: string;
+  waypoint: string | null;
+  leg?: (arrivedPhase: TaskPhase) => Promise<TickResult | null>;
   onward?: string[];
   needed?: string[];
   exit?: "required" | "preferred";
@@ -57,7 +64,7 @@ export interface Place {
  */
 export type Outcome = { result: TickResult; finished: boolean; uncounted?: true } | null;
 /** The context as an action gets it: a word of one kind reads more of it, and load refuses it elsewhere. */
-type ActionContext = TaskContext & PurchaseGuard & { contract?: ContractRecord };
+type ActionContext = TaskContext & PurchaseGuard & { contract?: ContractRecord; sellModel?: MiningContext["sellModel"] };
 type Run = (ctx: ActionContext, kind: TaskKind, place: Place | null) => Promise<Outcome>;
 /** A word of the closed lists; `only` names the one kind whose routine may use it. */
 interface Word {
@@ -78,6 +85,16 @@ const contractAction = (body: (ctx: RoutineContext<"contract">) => Promise<Outco
   run: (ctx: ActionContext) => body(ctx as RoutineContext<"contract">),
 });
 
+const miningWord = <T>(body: (ctx: RoutineContext<"mining">) => T) => ({
+  only: "mining" as const,
+  of: (ctx: ActionContext): T => body(ctx as RoutineContext<"mining">),
+});
+const miningAction = (body: (ctx: RoutineContext<"mining">) => Promise<Outcome>) => ({
+  only: "mining" as const,
+  takesPlace: false,
+  run: (ctx: ActionContext) => body(ctx as RoutineContext<"mining">),
+});
+
 /** The phase that flies a ship back to the market its read is for. */
 const BACK_TO_MARKET: Record<TaskKind, TaskPhase> = {
   mining: "TRAVEL_TO_MARKET",
@@ -86,13 +103,14 @@ const BACK_TO_MARKET: Record<TaskKind, TaskPhase> = {
 };
 
 const goTo: Run = async (ctx, kind, place) => {
-  const { waypoint, ...options } = at(place);
-  const result = await travelTo(ctx, waypoint, ctx.task.phase, kind, options);
+  const { waypoint, leg, ...options } = at(place);
+  const arrived = ctx.task.phase;
+  const result = await (leg ? leg(arrived) : travelTo(ctx, requireTarget(waypoint, "place"), arrived, kind, options));
   return result === null ? null : { result, finished: result.event === `${kind}_arrived` };
 };
 
 const readMarket: Run = async (ctx, kind, target) => {
-  const { waypoint: place } = at(target);
+  const place = requireTarget(at(target).waypoint, "place");
   const { task, ship, clients } = ctx;
   const docking = await dockIfNeeded(ctx, kind);
   if (docking !== null) return stay(docking);
@@ -131,6 +149,9 @@ const readMarket: Run = async (ctx, kind, target) => {
 const ACTIONS = {
   goTo: { takesPlace: true, run: goTo },
   readMarket: { takesPlace: true, run: readMarket },
+  survey: miningAction(survey),
+  extract: miningAction(extract),
+  sellHold: miningAction(sellHold),
   buyOwed: contractAction(buyOwed),
   deliver: contractAction(deliver),
   fulfil: contractAction(fulfil),
@@ -143,12 +164,15 @@ const PLACES = {
       exit: "required",
     }),
   },
+  assignedField: miningWord(assignedField),
+  bestMarket: miningWord(bestMarket),
   contractMarket: contractWord(contractMarket),
   contractDestination: contractWord(contractDestination),
 } satisfies Record<string, Word & { of: (ctx: ActionContext, kind: TaskKind) => Place }>;
 
 const CONDITIONS = {
   cargoFull: { of: ({ ship }: ActionContext) => ship.cargo.units >= ship.cargo.capacity },
+  holdEmpty: { of: ({ ship }: ActionContext) => ship.cargo.inventory.length === 0 },
   contractDelivered: contractWord(({ task, contract }) => allDelivered(task.unitsDelivered, contract)),
 } satisfies Record<string, Word & { of: (ctx: ActionContext) => boolean }>;
 

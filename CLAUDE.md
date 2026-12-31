@@ -30,7 +30,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `server.ts` | `createApp(options)`: wiring, the `app.locals` entries the controllers read, which conditional routes are omitted, `app.locals` test hooks | everything below, clerk-client |
 | `controllers/*.controller.ts` | The tsoa controllers (health, autopilot, events, planner, observability): every route of the service. Collaborators come from `app.locals` (`controllers/support.ts`) | lifecycle, repos |
 | `auth.ts` | Scope constants, `routePolicy` (what each tsoa route requires) and `declaring()`, the registrar that puts that declaration first on every tsoa route | clerk-client |
-| `scheduler.ts` | `FleetScheduler`: the tick (fleet read → replan → walk every ship of the copy: assign or advance one FSM step → persist) | planner, discovery, FSMs, repos, shipCapability (the discovery taker rule, meta#198), dispatchLock, gameClients |
+| `scheduler.ts` | `FleetScheduler`: the tick (fleet read → replan → walk every ship of the copy: assign or advance one task step → persist) | planner, discovery, the `<kind>Task` files, repos, shipCapability (the discovery taker rule, meta#198), dispatchLock, gameClients |
 | `planner.ts` | `Planner`: one `DecisionContext` per decision, scores mining/contract/scout, pure `evaluateContract`, pure `evaluateShip`; `openWalk` (one shared read per fleet walk, meta#198) | scoring, routeCost, observations, repos, shipCapability (the capability mask, meta#198), gameClients (types), lookup |
 | `shipCapability.ts` | `cannotDo(ship, kind)` (meta#320): the reason a stored ship cannot do a kind of work, or null. Pure, fixed constants; unknown mounts are capable. `unableOf(ship)` / `UnableKind`: every kind it refuses, with the reason, for Evaluate and the two task reads (meta#355) | gameClients types |
 | `evaluation.ts` | `evaluateShips`: the Evaluate read (meta#192), a store-only read for the named ships. Reads `getShips` (agent-service copy), `getAgent`, `getKnownSystems` once each and `getSystemWaypoints` once per charted system, then scores with the planner. Writes nothing | planner, clients, repos, shipCapability |
@@ -44,10 +44,11 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `goneContract.ts` | `goneContract(game, now)` / `deliverableRows`: the one rule for a contract the stored copy no longer lists, shows fulfilled or past its deadline (meta#372, meta#465, meta#473). Pure | contractRepo, gameClients |
 | `contractHandWork.ts` | `decideHandWork(task, row, game)`: pure, DB-free; from the stored contract copy, what a refused deliver/fulfil (meta#304) or a purchase about to be made (meta#353) means: settled, all delivered, partly delivered, or null. The scheduler's `applyHandWork` applies it (`reconcileHandWork` for the failure path) | types from contractRepo, gameClients, shipTaskRepo |
 | `taskFsm.ts` | Shared task pieces: `TickResult`, `TaskContext`, travel (with its refuel stops, meta#457)/dock/refuel/wait resolution | gameClients, shipTaskRepo, routeCost, refuelPoints |
-| `routine.ts` | The routine interpreter (meta#425): `loadRoutine(kind, document)` validates a routine and returns that kind's advance function; the format types, the closed lists of actions, places and conditions, the travel and market actions, the spin guard, the `goTo` rule. Never imports a `<kind>Task` file (import cycle) | taskFsm, shipTaskRepo, contractActions |
+| `routine.ts` | The routine interpreter (meta#425): `loadRoutine(kind, document)` validates a routine and returns that kind's advance function; the format types, the closed lists of actions, places and conditions, the travel and market actions, the spin guard, the `goTo` rule. Never imports a `<kind>Task` file (import cycle) | taskFsm, shipTaskRepo, miningActions, contractActions |
+| `miningActions.ts` | The mining words of the interpreter (meta#448): `survey`, `extract`, `sellHold`, the places `assignedField` (orbit where docked, no way out) and `bestMarket` (the pick of a buyer) | taskFsm, gameClients, routeCost, refuelPoints, miningSites, scoring; routine (types only) |
 | `contractActions.ts` | The contract words of the interpreter (meta#447): `buyOwed`, `deliver`, `fulfil`, the places `contractMarket` and `contractDestination` (with their onward targets), `allDelivered` | taskFsm, contractHandWork, gameClients, scoring; routine (types only) |
-| `builtInRoutines.ts`, `contractRoutine.ts` | The built-in routines, data only, one file for scout and one for contract so a test replaces one without the other | routine (types only) |
-| `miningTask.ts`, `contractTask.ts`, `scoutTask.ts` | Per kind: `start*Task` (how one begins), `advance*Task(ctx)` (one action per call), `*CargoAtStake(task)` (what it means by the shared columns). All three answer for the kind; none of them lives in the scheduler. Mining advances by a hand-written FSM; the advance functions of scout and contract are `scoutRoutine` and `contractRoutine` loaded by the interpreter | taskFsm; mining also scoring; scout and contract also routine and their routine file |
+| `builtInRoutines.ts` (scout), `miningRoutine.ts`, `contractRoutine.ts` | The built-in routines, data only, one file per kind so a test replaces one without the others | routine (types only) |
+| `miningTask.ts`, `contractTask.ts`, `scoutTask.ts` | Per kind: `start*Task` (how one begins), `advance*Task(ctx)` (one action per call), `*CargoAtStake(task)` (what it means by the shared columns). All three answer for the kind; none of them lives in the scheduler. Every advance function is that kind's routine, loaded by the interpreter | routine and its routine file, shipTaskRepo |
 | `observations.ts` | `ObservationRepo` + `calibrate()`: measured model with priors as fallback | knobs (types only) |
 | `dwellTracker.ts` | `DwellTracker`: ship -> start of the scout or contract task being timed (meta#132), in memory | nothing |
 | `knobs.ts` | `KNOB_DEFINITIONS` (source of `KnobName`), `KnobRepo`, `syncKnobDefinitions` | transaction |
@@ -86,7 +87,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `failureDetail.ts` | `describeFailure` (what a failure may say outside the process: an `UpstreamCallError`'s `requestLine`, else an identifier-shaped `code`/class name — never error text) and `logFailure` (full text to the container log, returns the public one) | gameClients (the error class) |
 
 Dependency direction is strictly downward in that table's spirit: `scoring`,
-`routeCost` and `plannerDecision` import nothing local but types; FSMs never import repos
+`routeCost` and `plannerDecision` import nothing local but types; routines and their words never import repos
 except the `ShipTask` type and `idleTask`; `knobs.ts` and `db.ts` must not
 import each other (that cycle existed once; `transaction.ts` exists to break
 it). `PlannerCandidate` lives in `plannerDecision.ts`, not in `planner.ts`, so
@@ -170,15 +171,15 @@ for callers who look there first.
   memory like `reportedNoTarget`: a restart reports once more). **Known limit:** the autopilot never charts a system;
   opening it on the map does, and the ship is planned on the next tick after.
 - **A ship with a tank of capacity 0 flies without fuel** (meta#198: a probe). `fuelAwareRoute` gives it the direct
-  hop with no range limit and `fuelUsed` 0, so mining and scout targets cost it no fuel against the floor, and no FSM
+  hop with no range limit and `fuelUsed` 0, so mining and scout targets cost it no fuel against the floor, and no task
   refuels it (`refuelIfNeeded` returns at `current >= capacity`, 0 >= 0). A contract's cost stays priced by distance
   for every ship, as its frozen baseline is (`contractScoreOf`), which overstates a fuel-free ship's cost: the safe
   side, and a probe has no hold anyway.
-- **FSMs (and the routine interpreter) are DB-free and return the next task.** `advance*Task(ctx)` takes
+- **The routine interpreter and its words are DB-free and return the next task.** `advance*Task(ctx)` takes
   `{task, ship, clients, clock}` and returns `TickResult | null`
   (`null` = nothing to do this tick: a wait still pending, or a ship still flying to another waypoint, meta#191). Anything worth remembering rides on
   `result.observations` (a flight on `result.flight`); the scheduler persists it. Never query Postgres from
-  an FSM.
+  them.
 - **The sell leg's model is a seam** (meta#393): `advanceMiningTask` also takes
   `sellModel(ship)`, which the scheduler builds from `calibrate`, the dock time
   knob and `fuelPerDistance`. It is called only when a market buys the good, so
@@ -207,7 +208,7 @@ for callers who look there first.
   it is now paused and no wait is recorded (an abort is not handled there: its
   dispatch happens and the result is discarded). `discoverAndEvaluateContracts` takes `isArmedLive` and checks it
   before every contract and again right before each `acceptContract` (a pause landing
-  in its awaits leaves the rest unseen until Resume). Awaits inside an FSM before its
+  in its awaits leaves the rest unseen until Resume). Awaits inside a task step before its
   own game call (a market read before a sale) count as the step in flight. The per-ship read is
   `pauseStateOf(task, status, mode, fleet)` (`pauseState.ts`): `finishing` /
   `waiting` / `null`, derived on every ship-task answer from the stored row,
@@ -271,7 +272,7 @@ for callers who look there first.
   fires and the 15s call timeout make 300 ticks anywhere from 25 minutes to a
   few hours, all of which outlast a deploy.
 - **"Is cargo at stake?" is answered by the task kind, not by the scheduler.**
-  Each FSM module exports its own predicate — `miningCargoAtStake` (is
+  Each `<kind>Task` module exports its own predicate — `miningCargoAtStake` (is
   `tradeSymbol` set), `contractCargoAtStake` (phase
   `CONTRACT_TRAVEL_TO_DESTINATION` or later, because a contract's `tradeSymbol`
   is set at assignment time and says nothing about the hold, meta#27), and
@@ -282,7 +283,7 @@ for callers who look there first.
   include `undefined` and the check silently goes away.
 
   This was a conditional in the scheduler enumerating contract phase names:
-  the scheduler reading FSM internals to make a decision the FSMs are the
+  the scheduler reading task internals to make a decision the task modules are the
   authority on. It also applied mining's rule to every non-contract task, which
   was right for a scout only by luck — nothing sets `tradeSymbol` on one, and a
   row that carried it would have been retried on the same target forever, on
@@ -292,7 +293,7 @@ for callers who look there first.
   builds it on `idleTask`, and `assignTarget` calls one of the three rather
   than filling columns in itself — it used to write `tradeSymbol`,
   `marketWaypoint` and the opening phase per kind inline, which made the
-  scheduler the *author* of meanings the FSMs interpret. The scheduler still
+  scheduler the *author* of meanings the routines interpret. The scheduler still
   owns the transaction a contract assignment is written inside (meta#30), which
   is a different thing: when to write, not what.
 
@@ -359,18 +360,20 @@ for callers who look there first.
   rolling deploy produces one, and treating that as a proven-permanent bug
   would abandon the whole fleet on a single bad tick — the same failure by
   another route.
-- **Scout and contract work are routines** (meta#425, meta#447). The position is `ShipTask.phase`: every `call` step is named after a phase of
+- **All work is a routine** (meta#425, meta#447, meta#448); no kind has a state machine of its own. The position is `ShipTask.phase`: every `call` step is named after a phase of
   its kind, and every phase of the kind needs one, or load refuses. A `switch` is decided in the tick that finished the
   action before it, on the task as that action left it, and is never stored. One action per tick: an action that only
   meets a precondition (orbit, dock, refuel) stays on its step, and only the interpreter writes the next phase or
-  `idleTask`. Two actions set a phase themselves, to go back a step: `backToTravel`, and `deliver` with nothing to
-  deliver (never by way of the switch: it would pick the fulfil where nothing is owed). The ship snapshot a condition reads is the one from before the action. After a flight,
+  `idleTask`. Some actions set a phase themselves, to leave the order of the list: `backToTravel`, `deliver` with nothing to
+  deliver (never by way of the switch: it would pick the fulfil where nothing is owed), and in mining the step back to
+  the field (`returnToField`), no way out to the field and a refused extraction (both go on to sell). The ship snapshot a condition reads is the one from before the action. After a flight,
   `PHASE_AFTER_WAIT` picks the phase, not the routine: the two must agree, so load refuses a `goTo` that does not lead
   to the step the table names. Scout is the one kind not held to it (`FLIGHT_UNCHECKED`: the spin guard's test loops
   through a scout's flight); every later kind is. A built-in must not be able to spin after a game call: the throw
-  would lose that call's result, so the contract switch ends in a case without `when` that leads to a step. A routine
-  that ends reports a finished cycle, except after `fulfil` (`uncounted`, meta#492). A contract word in another kind's
-  routine is refused. A bad built-in refuses startup (`loadRoutine` runs when `scoutTask.ts` or `contractTask.ts` is
+  would lose that call's result, and load cannot refuse that: every built-in switch ends in a case without `when` and
+  leads to a call step or the end, and a sale stays on its step (`miningRoutineLoad.test.ts`). A routine
+  that ends reports a finished cycle, except after `fulfil` (`uncounted`, meta#492). A word of one kind in
+  another kind's routine is refused. A bad built-in refuses startup (`loadRoutine` runs when a `<kind>Task.ts` is
   imported, before the database or a port).
 - **A foreign phase throws.** `advanceMiningTask` on a `SCOUT_*` phase throws
   rather than returning `null`, so a corrupt row is counted as a failure and
@@ -379,7 +382,7 @@ for callers who look there first.
   → `assigned` and the `ship_task` write commit together, or neither does.
   `listAccepted()` only returns `accepted`, so an orphaned `assigned` row is
   invisible to the planner forever.
-- **Errors from the fleet read, the replan and other pre-FSM calls are infra errors**: the tick's own (fleet read,
+- **Errors from the fleet read, the replan and other calls before a task step are infra errors**: the tick's own (fleet read,
   replan) are caught by the loop's `onError`, a ship step's by `stepShipIsolated`, each → `mining_tick_error` without
   a failure count. Only throws inside `advance()` count against the target.
 - **The autopilot is a second setter of the manual flag** (meta#137): in live mode or a running confirmed cycle, `handleTickFailure` takes the ship (`takeAfterDenied`) once its denied run, from its own `advance` only, reaches `REPEATED_DENIED_THRESHOLD` (`>=`, so a failed take retries on the next denial; no knob). It runs after the failure's own write (never inside `noteFailure`, or an abandon's stale write would follow the drop and release a contract twice), in one transaction: `takeManualControl`, `ship_manual_control_taken` `{ actor: AUTOPILOT_ACTOR ("system:autopilot"), reason: "repeated_denied" }` only when the flag changed, then `dropManualTask` always. It never calls `settled()` (it runs inside the unit in flight) and a throw is logged, never ends the walk. Shadow takes only a ship in a running confirmed cycle (meta#484); a denial from the fleet read, planner, discovery or a replan only alerts. Only the operator clears the flag (back route). A fleet-wide denial takes every ship.
@@ -519,7 +522,7 @@ for callers who look there first.
 
 - **Every action that can move credits is labelled.** `X-Work-Kind` (the task's kind), `X-Work-Cycle`,
   `X-Work-Contract` on contract work. Orbit, dock, navigate, survey, extract and deliver carry them too. An action on
-  the unlabelled client does not compile; the FSMs get a labelled one from `FleetScheduler.advance`. `forWork` is called
+  the unlabelled client does not compile; the task steps get a labelled one from `FleetScheduler.advance`. `forWork` is called
   in four places: `advance`, discovery's accept, the press and the cycle report. Never add a non-GET request beside `send`:
   `workLabel.test.ts` walks the clients' keys.
 - **No step without a stored identity.** `ship_task.cycle_id` is made in one place, `ShipTaskRepo.ensureCycle`, called
@@ -881,7 +884,7 @@ carry a `failureKind` — the verdict above — so a digest can say *why* the fl
 is failing without anyone re-deriving it from a message string. That includes
 the `mining_tick_error`s written by the loop's own error callback, which are
 most of them during an outage (every fleet read and planner call fails there,
-before any FSM runs) — though only `mining_task_failed` and
+before any task step runs) — though only `mining_task_failed` and
 `contract_discovery_error` are in `NOTABLE_EVENT_TYPES`, so the digest sees
 those two and the raw event feed carries the rest.
 
@@ -1033,7 +1036,7 @@ any `detail.actor` in the body.
   has no default: a new kind does not compile until it names its route.
 - **`ship_task.cycle_began_at` goes with `cycle_id`**: written by `ensureCycle` only when it makes the identity, null
   wherever the identity becomes null. A press that continues a cycle keeps it.
-- **A finished cycle is what a state machine says** (`TickResult.finished`): a mining run that sold something, **every**
+- **A finished cycle is what a routine says** (`TickResult.finished`): a mining run that sold something, **every**
   contract delivery (the last too, never the fulfil, which cannot tell who delivered), a scout routine's end. Abandoned,
   taken, skipped, hand-settled and discarded work is not finished.
 - **The report** (`POST /earnings/cycles` on agent-service) is the last thing of `stepShip`, after the save and the
@@ -1057,7 +1060,7 @@ any `detail.actor` in the body.
   token, minted by auth-service, cached by the package's
   `createCentralM2MTokenSource` and fetched inside `gameClients.ts`'s one request function. No
   game credential exists in this service: st-gateway injects it. Nothing is
-  threaded through the scheduler, planner or FSMs for auth — `TaskContext` has
+  threaded through the scheduler, planner or routines for auth — `TaskContext` has
   no token field and `AutopilotState` holds only status and mode. Reintroducing
   either is a regression.
 - M2M token source: `resolveM2MTokenSource` in `config.ts` builds the
@@ -1128,8 +1131,8 @@ any `detail.actor` in the body.
   port 0 and a `FakeClock`; the stubs mutate a shared `ship` object so the
   next fleet read (`getShips`, meta#198) reflects the action. Copy an existing file's `beforeEach`
   rather than inventing a new harness.
-- `taskFsm.test.ts` (with `scoutEvents.test.ts`, which pins every scout tick) is the fast path: drives `advance*Task` with a `Proxy`
-  fake `GameClients` that rejects any unstubbed call. Prefer it for FSM edge
+- `taskFsm.test.ts` (with `scoutEvents.test.ts`, `miningEvents.test.ts` and `contractEvents.test.ts`, which pin every tick of their kind) is the fast path: drives `advance*Task` with a `Proxy`
+  fake `GameClients` that rejects any unstubbed call. Prefer it for tick edge
   cases; use the HTTP loop only for scheduler/planner behaviour.
 - Cleanup order matters: `afterEach` must `stopBackgroundSchedulers()` (the
   anomaly loop is *not* tied to abort) and `POST /autopilot/abort` (which
