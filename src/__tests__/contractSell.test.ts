@@ -346,6 +346,18 @@ describe("a contract ship with other goods aboard (meta#452)", () => {
     expect((await row()).contractId).toBeNull();
   });
 
+  it("offers no contract cycle that a press would refuse for the full hold", async () => {
+    game.hold("COPPER", 40);
+    await record();
+    await arm("shadow");
+
+    const res = await request(app).get(`${BASE}/planner/evaluation`).query({ ships: SHIP }).set("Authorization", bearer());
+    const [evaluation] = (res.body as { evaluations: { proposal: { kind: string } | null; options: { kind: string }[] }[] }).evaluations;
+
+    expect(evaluation.options.map((o) => o.kind)).not.toContain("contract");
+    expect(evaluation.proposal?.kind).not.toBe("contract");
+  });
+
   it("leads from every switch to a call step, so no sale or delivery can lose its result", () => {
     const tasks = contractRoutine.do.flatMap((entry) => Object.entries(entry));
     const calls = tasks.filter(([, body]) => "call" in body).map(([name]) => name);

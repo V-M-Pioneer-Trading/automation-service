@@ -213,8 +213,11 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[], rea
       taskContract !== null && interrupted.has(symbol)
         ? { ...context, committedCredits: await contracts.committedSpend(copy.filter((s) => s.symbol !== symbol)) }
         : context;
+    // A new contract needs room for its good, or the press refuses it (`press.ts`), so it is not offered either. The
+    // planner does assign it, and the ship sells first (meta#452).
+    const pressable = offered.filter((r) => ship.cargo.units < ship.cargo.capacity || heldOf(ship, r.tradeSymbol) > 0);
     // `evaluateShip` drops the kinds `cannotDo` refuses itself, by the rule `assignTarget` masks them with (meta#198).
-    const { current, options, offOptions, proposal: planned } = planner.evaluateShip({ ship, task, taskContract, context: replacing, accepted: offered, marketIntel: intel, claimedMarkets: claimedMarkets(rows, symbol, copy), now, interrupted: interrupted.has(symbol) });
+    const { current, options, offOptions, proposal: planned } = planner.evaluateShip({ ship, task, taskContract, context: replacing, accepted: pressable, marketIntel: intel, claimedMarkets: claimedMarkets(rows, symbol, copy), now, interrupted: interrupted.has(symbol) });
     let proposal = planned;
     if (task !== null && interrupted.has(symbol)) {
       const target = task.taskKind === "contract" ? task.contractId : task.asteroidWaypoint;
