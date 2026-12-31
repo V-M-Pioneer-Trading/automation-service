@@ -53,6 +53,16 @@ export class ConstructionRepo {
       if (from === ships) return;
       await client.query("UPDATE construction_setting SET ships = $2 WHERE system_symbol = $1", [systemSymbol, ships]);
       await new EventLog(client, this.clock).append("construction_ships_changed", { systemSymbol, from, to: ships, actor });
+      // Members between two cycles that have no place any more leave at once: the last by symbol first.
+      await client.query(
+        `UPDATE ship_task SET construction_site = NULL WHERE ship_symbol IN (
+           SELECT ship_symbol FROM (
+             SELECT ship_symbol, asteroid_waypoint IS NULL AND contract_id IS NULL AS idle, row_number() OVER (
+               PARTITION BY construction_site ORDER BY asteroid_waypoint IS NULL AND contract_id IS NULL, ship_symbol) AS place
+             FROM ship_task WHERE starts_with(construction_site, $1) AND NOT manual) members
+           WHERE idle AND place > $2)`,
+        [`${systemSymbol}-`, ships]
+      );
     });
   }
 
@@ -115,6 +125,10 @@ export async function recordSite(client: PoolClient, waypoint: string, site: Sit
        SET read_at = LEAST(s.read_at, EXCLUDED.read_at), seen_at = GREATEST(s.seen_at, EXCLUDED.seen_at)`,
     values
   );
+  // A finished site has no members between cycles (meta#589); a ship at work finds out by itself.
+  if (site.materials.length > 0 && site.materials.every((m) => m.fulfilled >= m.required)) {
+    await client.query("UPDATE ship_task SET construction_site = NULL WHERE construction_site = $1 AND asteroid_waypoint IS NULL AND contract_id IS NULL", [waypoint]);
+  }
 }
 
 /** The material is not bought for this site until the site is read after `at` (meta#589). */
@@ -138,6 +152,7 @@ export async function resetConstruction(client: PoolClient, clock: Clock): Promi
   await client.query("DELETE FROM construction_setting");
   await client.query("DELETE FROM construction_sample");
   await client.query("DELETE FROM construction_block");
+  await client.query("UPDATE ship_task SET construction_site = NULL WHERE construction_site IS NOT NULL");
 }
 
 export interface ConstructionSeller {

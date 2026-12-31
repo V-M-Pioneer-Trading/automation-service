@@ -6,15 +6,16 @@
 import type { Express } from "express";
 import type { Pool } from "pg";
 import request from "supertest";
-import { ConstructionRepo } from "../construction";
+import { ConstructionRepo, recordSite, resetConstruction } from "../construction";
 import { startConstructionTask } from "../constructionTask";
-import { ContractRepo } from "../contractRepo";
+import { ContractRepo, type ContractRecord } from "../contractRepo";
 import { startContractTask } from "../contractTask";
 import { createPool, migrate } from "../db";
 import { autopilotRestored, stopSchedulers } from "../server";
-import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
+import { idleTask, ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
 import { forceFleetTick, stopBackgroundSchedulers } from "../testSupport/appHooks";
 import { bearer } from "../testSupport/authTokens";
+import { withTransaction } from "../transaction";
 import { createTestApp } from "../testSupport/createTestApp";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { FakeClock } from "../testSupport/fakeClock";
@@ -402,4 +403,57 @@ describe("work on a construction site (meta#589)", () => {
     await request(app).post(`${BASE}/ships/${SHIP}/manual`).set("Authorization", bearer()).expect(200);
     expect((await row()).constructionSite).toBeUndefined();
   });
+
+  describe("membership ends on every way out", () => {
+    /** A member between two cycles, as a confirmed cycle's end leaves it. */
+    const idleMember = async (ship = SHIP) => {
+      await start(ship);
+      await tasks().save({ ...idleTask(await row(ship)), constructionSite: DEST });
+    };
+    const site = async (ship = SHIP) => (await row(ship)).constructionSite;
+    const post = (app: Express, path: string, body: object = {}) =>
+      request(app).post(`${BASE}/ships/${path}`).set("Authorization", bearer()).send(body).expect(200);
+    const fleetOf = (...ships: string[]) => ships.forEach((ship) => hold(ship));
+
+    const WAYS: [string, (app: Express) => Promise<unknown>][] = [
+      ["taken by hand", (app) => post(app, `${SHIP}/manual`)],
+      ["pinned", (app) => post(app, `${SHIP}/pin`, { kind: "mining" })],
+      ["gone from the fleet", async (app) => {
+        world.ships.delete(SHIP);
+        await tick(app);
+        world.reconcile();
+        await settle(app, 3);
+      }],
+      ["given other work", async () => {
+        await tasks().save(startContractTask(await row(), { contractId: CONTRACT } as ContractRecord));
+      }],
+      ["the number lowered", () => setNumber(0)],
+      ["the site finished", () =>
+        withTransaction(pool, (client) =>
+          recordSite(client, DEST, { readAt: clock.now().toISOString(), materials: [{ tradeSymbol: "IRON_ORE", required: 100, fulfilled: 100 }] })
+        )],
+      ["the game reset", () => withTransaction(pool, (client) => resetConstruction(client, clock))],
+    ];
+
+    it.each(WAYS)("%s", async (_way, leave) => {
+      world.setSite(100);
+      fleetOf(SHIP, OTHER);
+      await setNumber(1);
+      await idleMember();
+      const app = await startApp();
+      await leave(app);
+      expect(await site()).toBeUndefined();
+    });
+
+    it("lowering the number keeps as many members as it has places", async () => {
+      world.setSite(100);
+      fleetOf(SHIP, OTHER);
+      await setNumber(2);
+      await idleMember();
+      await idleMember(OTHER);
+      await setNumber(1);
+      expect([await site(), await site(OTHER)]).toEqual([DEST, undefined]);
+    });
+  });
+
 });

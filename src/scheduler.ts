@@ -575,6 +575,7 @@ export class FleetScheduler {
       const confirmed = new Set(await confirmedShips(pool));
       gone = gone.filter((task) => confirmed.has(task.shipSymbol));
     }
+    await tasks.endGoneMemberships([...fleet]);
     await this.releaseGoneNotes(fleet);
     let offered: Promise<Contract[]> | undefined;
     for (const task of gone) {
@@ -618,7 +619,10 @@ export class FleetScheduler {
       return;
     }
     for (const { shipSymbol, note } of gone) {
-      if (!isUnreconciled(new Date(note.sentAt), lastReconciledAt)) await clearTradeNote(pool, shipSymbol);
+      if (isUnreconciled(new Date(note.sentAt), lastReconciledAt)) continue;
+      // Nobody can say whether a supply arrived (meta#589): its material is not bought until the site is read.
+      if (note.action === "supply" && !note.answered) await blockMaterial(pool, note.waypoint, note.good, this.deps.clock.now());
+      await clearTradeNote(pool, shipSymbol);
     }
   }
 
