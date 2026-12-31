@@ -341,6 +341,7 @@ function miningCandidate(ship: ShipSnapshot, context: DecisionContext, asteroid:
 }
 
 const holdKey = (shipSymbol: string, target: string): string => `${shipSymbol}\n${target}`;
+const goodsAboard = (ship: ShipSnapshot): string => ship.cargo.inventory.map((i) => i.symbol).sort().join();
 
 export class Planner {
   /** When each (ship, target) was abandoned on refusals; in memory, so a restart forgets. */
@@ -360,20 +361,21 @@ export class Planner {
     this.refused.set(holdKey(shipSymbol, target), at);
   }
 
-  /** Ships whose full hold no market took (meta#452). In memory: after a restart one more contract finds that out. */
-  private unsellable = new Set<string>();
+  /** What filled each hold no market took (meta#452). In memory: after a restart one more contract finds that out. */
+  private unsellable = new Map<string, { goods: string; at: Date }>();
 
-  holdUnsellable(shipSymbol: string): void {
-    this.unsellable.add(shipSymbol);
+  holdUnsellable(ship: ShipSnapshot, at: Date): void {
+    this.unsellable.set(ship.symbol, { goods: goodsAboard(ship), at });
   }
 
-  /** No contract for this ship while its hold is still full, except one whose good is aboard. */
-  private barsContracts(ship: ShipSnapshot, tradeSymbol?: string): boolean {
-    if (!this.unsellable.has(ship.symbol)) return false;
-    if (ship.cargo.units < ship.cargo.capacity) {
-      this.unsellable.delete(ship.symbol);
-      return false;
-    }
+  /**
+   * No contract for this ship while its hold is full of those same goods, except one whose good is aboard. For
+   * `REFUSED_HOLD_MS` only: a market may start to buy them.
+   */
+  private barsContracts(ship: ShipSnapshot, now: Date, tradeSymbol?: string): boolean {
+    const held = this.unsellable.get(ship.symbol);
+    if (held === undefined || now.getTime() - held.at.getTime() >= REFUSED_HOLD_MS) return false;
+    if (ship.cargo.units < ship.cargo.capacity || held.goods !== goodsAboard(ship)) return false;
     return !ship.cargo.inventory.some((i) => i.symbol === tradeSymbol);
   }
 
@@ -429,8 +431,8 @@ export class Planner {
    * accepts. Stored reads only, kept in `systems` for the walk's decisions. An unread system is a no, and so is a ship
    * that takes no contract for its full hold (meta#452).
    */
-  async canGetAway(ship: ShipSnapshot, systems: PlannerWalk["systems"]): Promise<boolean> {
-    if (this.barsContracts(ship)) return false;
+  async canGetAway(ship: ShipSnapshot, systems: PlannerWalk["systems"], now: Date): Promise<boolean> {
+    if (this.barsContracts(ship, now)) return false;
     if (!fliesStops(ship)) return true;
     try {
       const { waypoints, refuelPoints, unreadMarkets } = await this.systemOf(systems, ship.nav.systemSymbol);
@@ -782,7 +784,7 @@ export class Planner {
     let best: ScoredContract | null = null;
     for (const record of accepted) {
       if (record.procurementMarket === null) continue; // evaluated as unworkable — nowhere to buy the good
-      if (this.isHeld(ship, record.contractId, now) || this.barsContracts(ship, record.tradeSymbol)) continue;
+      if (this.isHeld(ship, record.contractId, now) || this.barsContracts(ship, now, record.tradeSymbol)) continue;
       // The one floor rule, shared with the contracts read's `waiting: reserve-floor`. A hand-accepted contract waits here too.
       if (contractBreachesReserveFloor({ contract: record, currentCredits: credits, reserveFloor: knobs["credit.reserveFloor"] })) continue;
       const scored = this.contractScoreOf(record, ship, context);

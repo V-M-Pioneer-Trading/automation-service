@@ -108,8 +108,8 @@ function asTheGameHasIt(record: ContractRecord, game: Contract | undefined, now:
 
 /**
  * Whether a press for the interrupted task itself is accepted (meta#484): the target still stands, and a
- * contract that has not bought yet has room for the good and passes the reserve floor, its own committed spend counted
- * once. The pin and `cannotDo` are the caller's.
+ * contract that has not bought yet passes the reserve floor, its own committed spend counted once. The pin and
+ * `cannotDo` are the caller's.
  */
 async function continuable(
   deps: EvaluationDeps,
@@ -126,11 +126,8 @@ async function continuable(
   const owed = delivery === undefined ? 0 : delivery.unitsRequired - delivery.unitsFulfilled;
   if (!UNBOUGHT_PHASES.has(task.phase) || owed <= 0 || heldOf(ship, task.tradeSymbol) > 0) return true;
   if (await deps.purchaseSent(task.shipSymbol, task.cycleId)) return true; // it delivers or ends; nothing is bought
-  return (
-    // A selling leg makes the room itself (meta#452).
-    (SELL_PHASES.has(task.phase) || ship.cargo.capacity > ship.cargo.units) &&
-    !breachesReserveFloor({ currentCredits: floorCredits(context), estimatedCost: 0, reserveFloor: context.knobs["credit.reserveFloor"] })
-  );
+  // No room is asked for: a hold other goods fill is sold first (meta#452).
+  return !breachesReserveFloor({ currentCredits: floorCredits(context), estimatedCost: 0, reserveFloor: context.knobs["credit.reserveFloor"] });
 }
 
 /** `symbols` are distinct and already validated; the answer is in their order. */
@@ -213,11 +210,8 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[], rea
       taskContract !== null && interrupted.has(symbol)
         ? { ...context, committedCredits: await contracts.committedSpend(copy.filter((s) => s.symbol !== symbol)) }
         : context;
-    // A new contract needs room for its good, or the press refuses it (`press.ts`), so it is not offered either. The
-    // planner does assign it, and the ship sells first (meta#452).
-    const pressable = offered.filter((r) => ship.cargo.units < ship.cargo.capacity || heldOf(ship, r.tradeSymbol) > 0);
     // `evaluateShip` drops the kinds `cannotDo` refuses itself, by the rule `assignTarget` masks them with (meta#198).
-    const { current, options, offOptions, proposal: planned } = planner.evaluateShip({ ship, task, taskContract, context: replacing, accepted: pressable, marketIntel: intel, claimedMarkets: claimedMarkets(rows, symbol, copy), now, interrupted: interrupted.has(symbol) });
+    const { current, options, offOptions, proposal: planned } = planner.evaluateShip({ ship, task, taskContract, context: replacing, accepted: offered, marketIntel: intel, claimedMarkets: claimedMarkets(rows, symbol, copy), now, interrupted: interrupted.has(symbol) });
     let proposal = planned;
     if (task !== null && interrupted.has(symbol)) {
       const target = task.taskKind === "contract" ? task.contractId : task.asteroidWaypoint;

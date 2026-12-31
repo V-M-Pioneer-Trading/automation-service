@@ -22,15 +22,36 @@ import { startStub, type Recorded, type Stub } from "../testSupport/stubServers"
 import { CONTRACT, DEST, MARKET, SHIP, T0, World, type Answer } from "../testSupport/world";
 
 const BASE = "/api/automation/v1";
+const FAR = "X1-TEST-FAR";
 
 /** The one market buys `buys` besides selling the contract's good; `takes` caps what one sale moves. */
 class Game {
   buys = ["COPPER", "GOLD"];
   takes = Infinity;
+  /** A sale of more units than this is refused. */
+  limit = Infinity;
+  /** A second market without FUEL, `x` from the first, that buys COPPER. */
+  far: number | null = null;
+  /** A second market whose row cannot be read. */
+  broken = false;
+  /** The market lists COPPER and shows no prices. */
+  blind = false;
   constructor(readonly world: World) {}
 
   answer = (req: Recorded): Answer => {
     const url = req.url.split("?")[0];
+    if (url === "/systems/X1-TEST/waypoints" && (this.far !== null || this.broken)) {
+      const answer = this.world.answer(req) as { status: number; body: { data: object[] } };
+      const market = { symbol: FAR, type: "PLANET", x: this.far ?? 5, y: 0, traits: [{ symbol: "MARKETPLACE" }] };
+      return { status: 200, body: { data: [...answer.body.data, market] } };
+    }
+    if (url.startsWith(`/waypoints/${FAR}/`)) {
+      if (this.broken) return { status: 500, body: { error: "down" } };
+      return { status: 200, body: { symbol: FAR, tradeGoods: [{ symbol: "COPPER", sellPrice: 50, purchasePrice: 10 }] } };
+    }
+    if (url.startsWith("/waypoints/") && this.blind) {
+      return { status: 200, body: { symbol: MARKET, exchange: [{ symbol: "FUEL" }, { symbol: "COPPER" }] } };
+    }
     if (url.startsWith("/waypoints/")) {
       return {
         status: 200,
@@ -42,6 +63,9 @@ class Game {
       };
     }
     const action = url.slice(`/ships/${SHIP}/`.length);
+    if (req.method === "POST" && action === "sell" && (JSON.parse(req.body) as { units: number }).units > this.limit) {
+      return { status: 400, body: { error: { message: "over the trade volume" } } };
+    }
     if (req.method === "POST" && (action === "sell" || action === "purchase") && !this.world.refused.has(action)) {
       const sent = JSON.parse(req.body) as { symbol?: string; tradeSymbol?: string; units: number };
       const good = sent.symbol ?? sent.tradeSymbol ?? "IRON_ORE";
@@ -86,6 +110,22 @@ describe("a contract ship with other goods aboard (meta#452)", () => {
     });
   const post = (path: string, body?: object) => request(app).post(`${BASE}/autopilot/${path}`).set("Authorization", bearer()).send(body);
   const arm = (mode = "live") => post("arm", { mode });
+  const replan = () => request(app).post(`${BASE}/planner/replan`).set("Authorization", bearer()).expect(200);
+  const pressProposal = async () => {
+    const res = await request(app).get(`${BASE}/planner/evaluation`).query({ ships: SHIP }).set("Authorization", bearer());
+    const [{ proposal, stamp }] = (res.body as { evaluations: { proposal: object | null; stamp: string }[] }).evaluations;
+    return request(app)
+      .post(`${BASE}/autopilot/ships/${SHIP}/cycle`)
+      .set("Authorization", bearer())
+      .send({ ...proposal, proposal: true, stamp });
+  };
+  const marketReads = () => stub.calls.filter((c) => c.url.startsWith(`/waypoints/${MARKET}`)).length;
+  /** Many ticks and an hour's replans: the contract is fulfilled. */
+  const expectFulfilled = async () => {
+    await run(70);
+    expect(world.contract.fulfilled).toBe(true);
+    await expectNoLoop();
+  };
 
   beforeAll(async () => {
     pool = createPool(databaseUrl());
@@ -273,7 +313,7 @@ describe("a contract ship with other goods aboard (meta#452)", () => {
     const sent = posts().length;
     await run(10, () => {
       clock.advance(4_000_000);
-      return post("replan");
+      return replan();
     });
     expect((await row()).contractId).toBeNull();
     expect(posts().filter((p, i) => i >= sent && (p === "purchase" || p === "sell"))).toEqual([]);
@@ -293,7 +333,7 @@ describe("a contract ship with other goods aboard (meta#452)", () => {
     game.hold("COPPER", 0);
     await run(6, () => {
       clock.advance(4_000_000);
-      return post("replan");
+      return replan();
     });
     expect((await row()).contractId).toBe(CONTRACT);
   });
@@ -346,16 +386,188 @@ describe("a contract ship with other goods aboard (meta#452)", () => {
     expect((await row()).contractId).toBeNull();
   });
 
-  it("offers no contract cycle that a press would refuse for the full hold", async () => {
+  it("takes a press for a new contract on a full hold, and the answer shows the selling phase", async () => {
     game.hold("COPPER", 40);
     await record();
     await arm("shadow");
 
-    const res = await request(app).get(`${BASE}/planner/evaluation`).query({ ships: SHIP }).set("Authorization", bearer());
-    const [evaluation] = (res.body as { evaluations: { proposal: { kind: string } | null; options: { kind: string }[] }[] }).evaluations;
+    const res = await pressProposal();
 
-    expect(evaluation.options.map((o) => o.kind)).not.toContain("contract");
-    expect(evaluation.proposal?.kind).not.toBe("contract");
+    expect(res.status).toBe(200);
+    expect((res.body as { task: { phase: string } }).task.phase).toBe("CONTRACT_TRAVEL_TO_SELL");
+    await run(16);
+    expect(sales()).toEqual(["COPPER"]);
+    expect(await events()).toContain("deliver");
+  });
+
+  it("ends a confirmed cycle as failed when the hold turns out unsellable", async () => {
+    game.hold("COPPER", 40);
+    await record();
+    await arm("shadow");
+    expect((await pressProposal()).status).toBe(200);
+    game.buys = [];
+
+    await run(8);
+
+    const { rows } = await pool.query<{ detail: { outcome: string } }>("SELECT detail FROM event_log WHERE type = 'cycle_ended'");
+    expect(rows.map((r) => r.detail.outcome)).toEqual(["failed"]);
+  });
+
+  it("goes on selling when a press continues a selling task with some of the good aboard", async () => {
+    game.hold("IRON_ORE", 10);
+    game.hold("COPPER", 30);
+    await arm("shadow");
+    await seed();
+
+    expect((await pressProposal()).status).toBe(200);
+    await run(10);
+
+    expect(sales()).toEqual(["COPPER"]);
+  });
+
+  // The hold the safety review found trouble with: partly filled, so the contract can be worked as it is.
+  it.each(["CRUISE", "BURN"])("goes on with the cargo when the only buyer has no way out, in %s", async (mode) => {
+    world.ship.nav.flightMode = mode;
+    game.buys = [];
+    game.far = mode === "BURN" ? 30 : 60;
+    game.hold("COPPER", 1);
+    await arm();
+    await seed();
+
+    await expectFulfilled();
+
+    expect(sales()).toEqual([]);
+    expect(await events()).toContain("cargo_kept");
+  });
+
+  it("goes on with the cargo when the sale is over the trade volume", async () => {
+    game.limit = 10;
+    game.hold("COPPER", 15);
+    await arm();
+    await seed();
+
+    await expectFulfilled();
+
+    expect(sales()).toEqual(["COPPER"]);
+  });
+
+  it("goes on with the cargo when a market row is unreadable and no other buyer is known", async () => {
+    game.buys = [];
+    game.broken = true;
+    game.hold("COPPER", 1);
+    await arm();
+    await seed();
+
+    await expectFulfilled();
+  });
+
+  it("goes on with the cargo when the buyer shows no prices", async () => {
+    game.blind = true;
+    game.hold("COPPER", 1);
+    await arm();
+    await seed();
+
+    await expectFulfilled();
+
+    expect(sales()).toEqual([]);
+  });
+
+  it("buys nothing once the deadline passed on the detour, and gives the contract back", async () => {
+    game.hold("COPPER", 1);
+    await arm();
+    await seed();
+    await run(3);
+    expect(sales()).toEqual(["COPPER"]);
+    world.contract.terms.deadline = "2025-01-01T00:00:00Z";
+
+    await run(12);
+
+    expect(posts()).not.toContain("purchase");
+    expect(await events()).toContain("deadline_passed");
+    expect(await events()).not.toContain("deliver");
+    expect((await row()).contractId).toBeNull();
+    expect((await contracts().get(CONTRACT))?.status).toBe("accepted");
+  });
+
+  it("waits out the stall wait at a sale that shows no prices with the hold full", async () => {
+    game.blind = true;
+    game.hold("COPPER", 40);
+    await arm();
+    await seed();
+    await run(6);
+    expect(await events()).toContain("no_market_found");
+    const reads = marketReads();
+
+    await run(5);
+
+    expect(marketReads()).toBe(reads);
+    expect((await row()).phase).toBe("CONTRACT_SELL");
+  });
+
+  /** A full hold nothing buys: released, the ship barred. */
+  const release = async () => {
+    game.buys = [];
+    game.hold("COPPER", 40);
+    await arm();
+    await seed();
+    await run(2);
+    expect((await row()).contractId).toBeNull();
+  };
+  const replans = (count: number) => run(count, async () => {
+    clock.advance(60_000);
+    await replan();
+  });
+
+  it("offers and accepts nothing through a barred ship", async () => {
+    await release();
+    world.addOffer("cmoffer000000000000000001");
+
+    await replans(5);
+
+    expect(stub.calls.filter((c) => c.url.endsWith("/accept"))).toEqual([]);
+    expect((await pressProposal().then((r) => r.status))).not.toBe(200);
+  });
+
+  it("frees a barred ship whose hold holds other goods now", async () => {
+    await release();
+    game.buys = ["GOLD"];
+    game.hold("COPPER", 0);
+    game.hold("GOLD", 40);
+
+    await replans(2);
+
+    expect((await row()).contractId).toBe(CONTRACT);
+  });
+
+  it("asks again after an hour, when the market may have started to buy", async () => {
+    await release();
+    game.buys = ["COPPER"];
+
+    await replans(2);
+    expect((await row()).contractId).toBeNull();
+
+    clock.advance(3_600_000);
+    await replans(6);
+    expect(sales()).toEqual(["COPPER"]);
+  });
+
+  it("still gives a barred ship a contract whose good is aboard", async () => {
+    await release();
+    const first = await contracts().get(CONTRACT);
+    if (first === null) throw new Error("no contract row");
+    await contracts().record({
+      ...first,
+      contractId: "cmcopper0000000000000000001",
+      tradeSymbol: "COPPER",
+    });
+    world.addOffer("cmcopper0000000000000000001");
+    const offer = world.offers[0];
+    offer.accepted = true;
+    offer.terms.deliver[0].tradeSymbol = "COPPER";
+
+    await replans(2);
+
+    expect((await row()).contractId).toBe("cmcopper0000000000000000001");
   });
 
   it("leads from every switch to a call step, so no sale or delivery can lose its result", () => {

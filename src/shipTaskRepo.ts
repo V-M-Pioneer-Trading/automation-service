@@ -24,7 +24,7 @@ export interface ShipTask {
   survey: SurveyData | null;
   /** Mining: the extracted good. Contract: the deliverable good. */
   tradeSymbol: string | null;
-  /** Mining: the sell market. Contract: the procurement market. */
+  /** Mining: the sell market. Contract: the procurement market; on the selling phases the sell market, or null before one is picked. */
   marketWaypoint: string | null;
   /**
    * Where the planner sent the ship: an asteroid field to mine, or a market to

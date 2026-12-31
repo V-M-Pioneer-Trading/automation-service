@@ -17,6 +17,7 @@ import {
   refuelIfNeeded,
   requireTarget,
   travelTo,
+  tripOf,
   withPhase,
   withWait,
 } from "./taskFsm";
@@ -202,7 +203,8 @@ async function chooseBuyer(
   ctx: MiningContext,
   { waypoints, refuelPoints }: Awaited<ReturnType<typeof findBuyers>>,
   buyers: SellBuyer[],
-  units: number
+  units: number,
+  exit: string | undefined
 ) {
   const { task, ship, clock } = ctx;
   const from = waypoints.find((w) => w.symbol === ship.nav.waypointSymbol);
@@ -220,10 +222,17 @@ async function chooseBuyer(
       elapsedHours,
       model,
     });
-  if (!fliesStops(ship)) return { ...rank(buyers), fuelRateSource: model.fuelRateSource };
+  const map = toRouteWaypoints(waypoints, refuelPoints);
+  if (!fliesStops(ship)) {
+    // meta#452: with `exit`, only a buyer this flight mode can fly on from, to `exit`.
+    const flyable =
+      exit === undefined
+        ? buyers
+        : buyers.filter((b) => tripOf(ship)(map, from.symbol, [b.waypoint, exit], ship.fuel.current, ship.fuel.capacity) !== null);
+    return { ...rank(flyable), fuelRateSource: model.fuelRateSource };
+  }
   // meta#456: the first group with a buyer wins, in the order written here; `oneFlight` is the rule of meta#393.
   // The ranking inside a group is the same.
-  const map = toRouteWaypoints(waypoints, refuelPoints);
   const oneFlightAndOn: SellBuyer[] = [];
   const stopsAndOn: SellBuyer[] = [];
   const oneFlight: SellBuyer[] = [];
@@ -241,15 +250,18 @@ async function chooseBuyer(
       if (route !== null) stops.push({ ...buyer, plannedDistance: route.distance });
     }
   }
-  const winners = [oneFlightAndOn, stopsAndOn, oneFlight, stops].find((group) => group.length > 0);
-  return { ...rank(winners ?? buyers), fuelRateSource: model.fuelRateSource };
+  // meta#452: with `exit` a buyer without a way out is none at all.
+  const groups = exit === undefined ? [oneFlightAndOn, stopsAndOn, oneFlight, stops] : [oneFlightAndOn, stopsAndOn];
+  const winners = groups.find((group) => group.length > 0);
+  return { ...rank(winners ?? (exit === undefined ? buyers : [])), fuelRateSource: model.fuelRateSource };
 }
 
 /**
  * Picks the sell market for the first of `goods` that has a buyer in reach: a mining ship shops for one good at a time,
  * a contract ship for any of those it has to lose (meta#452). Stalled when none has one; the detail names the last.
+ * With `exit` (a contract ship) only a buyer the ship can leave again counts.
  */
-export async function selectMarket(ctx: MiningContext, goods: string[], kind: EventPrefix): Promise<TickResult> {
+export async function selectMarket(ctx: MiningContext, goods: string[], kind: EventPrefix, exit?: string): Promise<TickResult> {
   const { task, ship } = ctx;
   let tradeSymbol = "";
   let outOfRange = 0;
@@ -257,9 +269,9 @@ export async function selectMarket(ctx: MiningContext, goods: string[], kind: Ev
     const found = await findBuyers(tradeSymbol, ctx);
     const { buyers, checked } = found;
     const units = ship.cargo.inventory.find((i) => i.symbol === tradeSymbol)?.units ?? 0;
-    let ranked = buyers.length > 0 ? await chooseBuyer(ctx, found, buyers, units) : null;
+    let ranked = buyers.length > 0 ? await chooseBuyer(ctx, found, buyers, units, exit) : null;
     // No priced buyer in reach: one that lists the good, priced once the ship has docked there.
-    if (!ranked?.best && found.listed.length > 0) ranked = await chooseBuyer(ctx, found, found.listed, units);
+    if (!ranked?.best && found.listed.length > 0) ranked = await chooseBuyer(ctx, found, found.listed, units, exit);
     if (!ranked?.best) {
       outOfRange = ranked?.outOfRange ?? 0;
       continue;

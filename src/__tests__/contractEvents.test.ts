@@ -344,7 +344,10 @@ describe("contract purchase", () => {
     expect(calls).toEqual([]);
   });
 
-  it.each([["the hold already has what is owed", ship({ held: 10, at: "X1-DEST" }), "cargo already holds what's owed"]])("skips the purchase when %s", async (_what, s, reason) => {
+  it.each([
+    ["the hold already has what is owed", ship({ held: 10, at: "X1-DEST" }), "cargo already holds what's owed"],
+    ["the hold is full with some of the good to deliver", ship({ held: 2, other: 8 }), "cargo full"],
+  ])("skips the purchase when %s", async (_what, s, reason) => {
     const { result, calls } = await tick(at, s);
 
     expect(result).toEqual({ task: onward, event: "contract_purchase_skipped", detail: { ...ID, reason } });

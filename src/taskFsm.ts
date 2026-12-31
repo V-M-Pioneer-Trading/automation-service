@@ -71,6 +71,8 @@ export interface TickResult {
   giveBack?: boolean;
   /** With `giveBack`: no market buys what fills the hold (meta#452), so the ship takes no contract while it is full. */
   unsellable?: boolean;
+  /** With `giveBack`: the contract's deadline has passed (meta#452). */
+  expired?: boolean;
   /**
    * The ship cannot go on and nothing was done (meta#393). The scheduler does not save the task, so `ship_idle` still
    * sees it standing, and logs the event once per spell.

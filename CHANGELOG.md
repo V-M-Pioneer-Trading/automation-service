@@ -10,7 +10,7 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 
 ## A contract ship sells its other goods first (meta#452)
 
-- Two new phases, `CONTRACT_TRAVEL_TO_SELL` and `CONTRACT_SELL`. A hold full of other goods no longer skips purchase and delivery forever.
+- Two new phases, `CONTRACT_TRAVEL_TO_SELL` and `CONTRACT_SELL`. A hold full of other goods no longer skips purchase and delivery forever, a press takes such a ship, and nothing is bought past a contract's deadline.
 
 ## Mining is a routine (meta#448)
 

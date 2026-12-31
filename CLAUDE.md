@@ -180,8 +180,8 @@ for callers who look there first.
   (`null` = nothing to do this tick: a wait still pending, or a ship still flying to another waypoint, meta#191). Anything worth remembering rides on
   `result.observations` (a flight on `result.flight`); the scheduler persists it. Never query Postgres from
   them.
-- **The sell leg's model is a seam** (meta#393): `advanceMiningTask` also takes
-  `sellModel(ship)`, which the scheduler builds from `calibrate`, the dock time
+- **The sell leg's model is a seam** (meta#393): `advanceMiningTask`, and `advanceContractTask` for its selling legs
+  (meta#452), also take `sellModel(ship)`, which the scheduler builds from `calibrate`, the dock time
   knob and `fuelPerDistance`. It is called only when a market buys the good, so
   no other tick reads the database for it. The ranking itself is pure
   (`rankSellMarkets`, `scoring.ts`).
@@ -190,7 +190,7 @@ for callers who look there first.
   is logged once per spell, from memory like `reportedNoTarget`; the ship's next
   other result ends the spell. The entry (`stalls`) also holds the step back for
   `STALLED_REPICK_WAIT_MS` (10 min) unless its `stallKey` changed, because a
-  pick reads every market. The wait gates a sell-market pick and the mining `SELL` step: in any other state the entry is dropped.
+  pick reads every market. The wait gates a sell-market pick, the mining `SELL` step and `CONTRACT_SELL`: in any other state the entry is dropped.
 - **Persist order: task → observations → event.** Readers of an event can
   trust the state it describes is already visible. Observation writes are
   best-effort (caught, logged as `observation_write_error`); the task save is
@@ -246,7 +246,8 @@ for callers who look there first.
   carried into a new cycle corrupts the observation written at its end.
 - **`asteroidWaypoint` is "where the planner sent me" for every task kind**,
   including scouts (the scout target lives there). `marketWaypoint` is the sell
-  market for mining and the procurement market for contracts; `tradeSymbol` is
+  market for mining and the procurement market for contracts (on a contract's selling legs the sell market, or null
+  before one is picked); `tradeSymbol` is
   the extracted good or the deliverable. Renaming the columns means a
   migration plus a change to the `/autopilot/ships/:s` response shape.
 - **Two failure counters, two budgets.** `failureCount` counts consecutive
@@ -378,9 +379,11 @@ for callers who look there first.
 - **A contract ship sells what else it carries first** (meta#452), by mining's pick and sale (`selectMarket`,
   `sellGoods`), never the contract's good. A task starts at `CONTRACT_TRAVEL_TO_SELL` with other goods aboard, and
   `buyOwed` turns there when they fill the hold, so purchase and delivery never skip in turn. On those legs
-  `marketWaypoint` is the sell market; leaving them puts the procurement market back. No buyer for any of them: with
-  room the contract is worked, without it the contract goes back and `Planner.holdUnsellable` (in memory) keeps
-  contracts from that ship while its hold is full.
+  `marketWaypoint` is the sell market; leaving them puts the procurement market back. A buyer the ship cannot leave
+  again is none. Room to buy into, or goods to deliver: a sale that fails, stalls or has no buyer goes on with the
+  cargo kept (`contract_cargo_kept`), so selling never costs a contract that can be worked. Without either, no buyer
+  gives the contract back and `Planner.holdUnsellable` (in memory, an hour) keeps contracts from that ship while the
+  same goods fill its hold; a refused sale counts like any failure. `buyOwed` gives a contract past its deadline back.
 - **A foreign phase throws.** `advanceMiningTask` on a `SCOUT_*` phase throws
   rather than returning `null`, so a corrupt row is counted as a failure and
   eventually reassigned instead of stalling silently forever.
@@ -511,7 +514,7 @@ for callers who look there first.
   cleared only on `rejected`, `denied`, `malformed`, `credentials`. A running cycle with the mark delivers the goods if
   aboard, else sends nothing and counts a slow failure.
 - **Stamp** = `confirm_stamp`, plus `r` while running. The evaluation reads it first.
-- **The press** (`press.ts`) has no offer rules of its own beyond one (a new contract needs room for the good): it compares with `evaluateShips`, so change the
+- **The press** (`press.ts`) has no offer rules of its own: it compares with `evaluateShips`, so change the
   evaluation and the press follows. It reads the contracts itself, because the evaluation swallows that failure. Its
   write is one lifecycle-queue entry with `lock_timeout`/`statement_timeout` 2 s and the pool connection checked out
   before it (an abort waits behind it); under the row lock it rechecks mode, stamp, manual, pin and that the row did

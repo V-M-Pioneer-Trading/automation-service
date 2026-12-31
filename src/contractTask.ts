@@ -1,3 +1,4 @@
+import { otherGoods } from "./contractActions";
 import { contractRoutine } from "./contractRoutine";
 import type { ContractRecord } from "./contractRepo";
 import type { ShipSnapshot } from "./gameClients";
@@ -57,16 +58,16 @@ export const contractCargoAtStake = (task: ShipTask): boolean => CARGO_HELD_PHAS
  */
 export const startContractTask = (task: ShipTask, contract: ContractRecord, ship?: ShipSnapshot): ShipTask => {
   // Nothing owed: only the fulfil is left, and it needs no room.
-  const sells = contract.unitsRequired > 0 && ship?.cargo.inventory.some((i) => i.symbol !== contract.tradeSymbol && i.units > 0) === true;
+  const sells = contract.unitsRequired > 0 && ship !== undefined && otherGoods(ship, contract.tradeSymbol).length > 0;
   return {
     ...idleTask(task),
-  taskKind: "contract",
-  // A contract released after everything was delivered (meta#191: its ship was
-  // taken by hand at CONTRACT_FULFILL) owes nothing but the fulfil call, and
-  // the market leg would loop forever buying and delivering 0 units.
-  // shortcut: the owed units are as of this tick's discovery read (meta#279), so a hand
-  // delivery between that read and the claim still over-delivers. Upgrade: the
-  // reconciled copy of contracts (meta#297).
+    taskKind: "contract",
+    // A contract released after everything was delivered (meta#191: its ship was
+    // taken by hand at CONTRACT_FULFILL) owes nothing but the fulfil call, and
+    // the market leg would loop forever buying and delivering 0 units.
+    // shortcut: the owed units are as of this tick's discovery read (meta#279), so a hand
+    // delivery between that read and the claim still over-delivers. Upgrade: the
+    // reconciled copy of contracts (meta#297).
     phase: contract.unitsRequired <= 0 ? "CONTRACT_FULFILL" : sells ? "CONTRACT_TRAVEL_TO_SELL" : "CONTRACT_TRAVEL_TO_MARKET",
     tradeSymbol: contract.tradeSymbol,
     // The selling legs keep their sell market here, and none is picked yet.

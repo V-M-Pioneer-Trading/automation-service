@@ -429,7 +429,9 @@ stateDiagram-v2
     CONTRACT_TRAVEL_TO_SELL --> CONTRACT_SELL: arrived
     CONTRACT_SELL --> CONTRACT_TRAVEL_TO_SELL: this market buys none of the rest
     CONTRACT_SELL --> CONTRACT_TRAVEL_TO_MARKET: other goods sold
-    CONTRACT_TRAVEL_TO_SELL --> CONTRACT_TRAVEL_TO_MARKET: no buyer, room left
+    CONTRACT_TRAVEL_TO_SELL --> CONTRACT_TRAVEL_TO_MARKET: no sale possible, room left
+    CONTRACT_SELL --> CONTRACT_TRAVEL_TO_MARKET: sale failed, room left
+    CONTRACT_PURCHASE --> [*]: deadline passed, contract released
     CONTRACT_TRAVEL_TO_SELL --> [*]: no buyer, hold full, contract released
     CONTRACT_PURCHASE --> CONTRACT_TRAVEL_TO_SELL: other goods fill the hold
     CONTRACT_TRAVEL_TO_MARKET --> CONTRACT_PURCHASE: arrived
@@ -463,8 +465,10 @@ A discovery failure is logged and ignored rather than blocking mining;
 contracts are additive, never a dependency.
 
 A ship that takes a contract with other goods aboard sells them first (meta#452), at the market mining would choose.
-It never sells the contract's good, also not above what is owed. Where no market buys the rest, it works with the room
-left. With no room the contract is released, and the ship takes none while its hold is full. Nothing is jettisoned.
+It never sells the contract's good, also not above what is owed. Only a buyer it can leave again counts. While it has
+room, or some of the good to deliver, no trouble with a sale holds it up: it keeps the rest and works the contract.
+With neither and no buyer, the contract is released, and for an hour the ship takes none while the same goods fill its
+hold. Nothing is jettisoned. A contract whose deadline has passed is given back, not bought for.
 
 Each trip buys as much of the contract's good as the hold has room for,
 counting only that good toward what's still owed, and loops back to the market

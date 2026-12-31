@@ -883,7 +883,7 @@
           "marketWaypoint": {
             "type": "string",
             "nullable": true,
-            "description": "Mining: the sell market. Contract: the procurement market."
+            "description": "Mining: the sell market. Contract: the procurement market; on the selling phases the sell market, or null before one is picked."
           },
           "asteroidWaypoint": {
             "type": "string",
@@ -1065,7 +1065,7 @@
           "marketWaypoint": {
             "type": "string",
             "nullable": true,
-            "description": "Mining: the sell market. Contract: the procurement market."
+            "description": "Mining: the sell market. Contract: the procurement market; on the selling phases the sell market, or null before one is picked."
           },
           "asteroidWaypoint": {
             "type": "string",

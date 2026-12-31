@@ -634,7 +634,7 @@ export class FleetScheduler {
       // itself still lets that accept finish. Usually before the walk's planner read, so that read sees what discovery
       // accepted; an earlier idle ship that cannot take a contract may have opened the walk first (then the balance
       // read predates the accept: it misses the onAccepted payment, the safe side).
-      if (!walk.discovered && cannotDo(ship, "contract") === null && (await this.deps.planner.canGetAway(ship, walk.systems))) {
+      if (!walk.discovered && cannotDo(ship, "contract") === null && (await this.deps.planner.canGetAway(ship, walk.systems, this.deps.clock.now()))) {
         const fresh = await tasks.get(shipSymbol);
         if (fresh !== null && mayDiscoverWith(fresh, ship)) {
           walk.discovered = true;
@@ -741,7 +741,7 @@ export class FleetScheduler {
 
     if (result.giveBack === true) {
       this.dwell.drop(shipSymbol);
-      await this.giveContractBack(task, result);
+      await this.giveContractBack(task, ship, result);
       return;
     }
 
@@ -805,18 +805,20 @@ export class FleetScheduler {
   /**
    * The ship cannot fly to its contract's delivery point (meta#490): nothing was bought, so the contract goes back and
    * the ship is free at once, with no retry to spend on an answer that stored data already gave. The planner holds it
-   * from this ship for a while, as after an abandon (meta#457), and a confirmed cycle ends as `out-of-range`.
+   * from this ship for a while, as after an abandon (meta#457), and a confirmed cycle ends as `out-of-range`. A hold no
+   * market takes and a passed deadline (meta#452) come back the same way and end as `failed`; the first bars the ship
+   * while it is full of those goods, not the contract.
    */
-  private async giveContractBack(task: ShipTask, result: TickResult): Promise<void> {
+  private async giveContractBack(task: ShipTask, ship: ShipSnapshot, result: TickResult): Promise<void> {
     const { pool, clock, events, planner } = this.deps;
     const { shipSymbol, contractId } = task;
     await withTransaction(pool, async (client) => {
       if (contractId !== null) await new ContractRepo(client, clock).release(contractId, task.unitsDelivered);
       await new ShipTaskRepo(client, clock).save(idleTask(task));
-      await endConfirmedCycle(client, clock, shipSymbol, result.unsellable === true ? "failed" : "out-of-range");
+      await endConfirmedCycle(client, clock, shipSymbol, result.unsellable === true || result.expired === true ? "failed" : "out-of-range");
     });
     // An unsellable hold (meta#452) bars the ship while it is full, not the contract for a while.
-    if (result.unsellable === true) planner.holdUnsellable(shipSymbol);
+    if (result.unsellable === true) planner.holdUnsellable(ship, clock.now());
     else if (contractId !== null) planner.holdRefused(shipSymbol, contractId, clock.now());
     await events.append(result.event, result.detail);
   }
@@ -993,7 +995,7 @@ export class FleetScheduler {
     // Nor one that stands where it cannot get away (meta#456): the next that may and can takes the pass.
     let taker: (typeof plannable)[number] | undefined;
     for (const candidate of plannable) {
-      if (mayDiscoverWith(candidate.task, candidate.ship) && (await this.deps.planner.canGetAway(candidate.ship, walk.systems))) {
+      if (mayDiscoverWith(candidate.task, candidate.ship) && (await this.deps.planner.canGetAway(candidate.ship, walk.systems, this.deps.clock.now()))) {
         taker = candidate;
         break;
       }

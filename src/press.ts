@@ -144,13 +144,6 @@ export function createPress(deps: PressDeps): Press {
       : names(evaluation.proposal) || [...evaluation.options, ...(evaluation.offOptions ?? [])].some(names);
     if (!offered) throw new PressRefusal("not-offered");
 
-    // One load per cycle: a new contract needs room for the good, or nothing would be bought. A continuation has this in the evaluation.
-    if (!continued && request.kind === "contract") {
-      const delivery = stored.get(request.target)?.terms.deliver.at(0);
-      const good = delivery?.tradeSymbol ?? null;
-      const owed = delivery === undefined ? 0 : delivery.unitsRequired - delivery.unitsFulfilled;
-      if (owed > 0 && heldOf(ship, good) === 0 && ship.cargo.capacity <= ship.cargo.units) throw new PressRefusal("not-offered");
-    }
     return decision;
   }
 
