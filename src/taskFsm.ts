@@ -284,6 +284,9 @@ async function tripOnward(
   throw unread.at(0) ?? (exit === "required" ? new NoWayOutError(`${failed.message} that leaves a way out`) : failed);
 }
 
+/** Standing at `waypoint`, not on the way there or from it. */
+export const isAt = ({ nav }: ShipSnapshot, waypoint: string | null): boolean => nav.waypointSymbol === waypoint && nav.status !== "IN_TRANSIT";
+
 /**
  * Moves the ship toward `destination` one action at a time: orbit if docked, then navigate, then wait for arrival.
  * A destination further than the fuel reaches is flown in hops over refuel points (meta#457), one action at a time
@@ -300,7 +303,7 @@ export async function travelTo(
   { onward = [], needed = onward, exit = "preferred" }: { onward?: string[]; needed?: string[]; exit?: Exit } = {}
 ): Promise<TickResult | null> {
   const { task, ship, clients, clock} = ctx;
-  if (ship.nav.waypointSymbol === destination && ship.nav.status !== "IN_TRANSIT") {
+  if (isAt(ship, destination)) {
     return {
       task: withPhase(task, arrivedPhase),
       event: `${prefix}_arrived`,

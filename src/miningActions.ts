@@ -11,6 +11,7 @@ import {
   dockIfNeeded,
   fliesStops,
   hasPrices,
+  isAt,
   NoWayOutError,
   readMarketHere,
   refuelIfNeeded,
@@ -60,7 +61,9 @@ async function toField(ctx: TaskContext, asteroid: string, arrivedPhase: TaskPha
 
 export function assignedField(ctx: MiningContext): Place {
   const asteroid = fieldOf(ctx);
-  return { waypoint: asteroid, leg: (arrivedPhase) => toField(ctx, asteroid, arrivedPhase) };
+  // Docked at the field it has still to orbit (`toField`).
+  const there = isAt(ctx.ship, asteroid) && ctx.ship.nav.status !== "DOCKED";
+  return { waypoint: asteroid, there, leg: (arrivedPhase) => toField(ctx, asteroid, arrivedPhase) };
 }
 
 /** The sell market of the task, or, while it has none, a tick that picks one. */

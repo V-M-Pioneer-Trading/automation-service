@@ -5,7 +5,7 @@ import type { ContractPhase, MiningPhase, ScoutPhase, ShipTask, TaskKind, TaskPh
 import { idleTask } from "./shipTaskRepo";
 import type { PurchaseGuard, TaskContext, TickResult } from "./taskFsm";
 import { sellsFuel, storedSellsFuel } from "./refuelPoints";
-import { backToTravel, dockIfNeeded, hasPrices, PHASE_AFTER_WAIT, readMarketHere, refuelShip, requireTarget, resolveWaitIfElapsed, tankIsFull, travelTo, withPhase } from "./taskFsm";
+import { backToTravel, dockIfNeeded, hasPrices, isAt, PHASE_AFTER_WAIT, readMarketHere, refuelShip, requireTarget, resolveWaitIfElapsed, tankIsFull, travelTo, withPhase } from "./taskFsm";
 
 /**
  * The routine interpreter (meta#425): a routine is a flat list of named tasks, run one game action per tick.
@@ -48,11 +48,13 @@ export type RoutineContext<K extends TaskKind> = K extends "contract"
 
 /**
  * Where a `goTo` flies, and what travel is told to plan for past it (`travelTo`). `leg` flies it in place of a plain
- * `travelTo`: the mining places, whose flight has rules of its own, or that have no waypoint yet.
+ * `travelTo`: the mining places, whose flight has rules of its own, or that have no waypoint yet. `there`: the ship
+ * has arrived, where standing at the waypoint is not enough.
  */
 export interface Place {
   waypoint: string | null;
   leg?: (arrivedPhase: TaskPhase) => Promise<TickResult | null>;
+  there?: boolean;
   onward?: string[];
   needed?: string[];
   exit?: "required" | "preferred";
@@ -103,10 +105,10 @@ const BACK_TO_MARKET: Record<TaskKind, TaskPhase> = {
 };
 
 const goTo: Run = async (ctx, kind, place) => {
-  const { waypoint, leg, ...options } = at(place);
+  const { waypoint, leg, there = isAt(ctx.ship, waypoint), ...options } = at(place);
   const arrived = ctx.task.phase;
   const result = await (leg ? leg(arrived) : travelTo(ctx, requireTarget(waypoint, "place"), arrived, kind, options));
-  return result === null ? null : { result, finished: result.event === `${kind}_arrived` };
+  return result === null ? null : { result, finished: there };
 };
 
 const readMarket: Run = async (ctx, kind, target) => {
@@ -159,6 +161,7 @@ const ACTIONS = {
 
 const PLACES = {
   assignedMarket: {
+    only: "scout",
     of: (ctx: ActionContext, kind: TaskKind): Place => ({
       waypoint: requireTarget(ctx.task.asteroidWaypoint, `${kind} target`),
       exit: "required",
