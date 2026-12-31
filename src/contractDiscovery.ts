@@ -99,6 +99,7 @@ export async function discoverAndEvaluateContracts(deps: {
     if (!isArmedLive()) return;
     const evaluation = evaluate(contract);
     const profitable = evaluation.procurementMarket !== null && evaluation.expectedProfit > minProfitThreshold;
+    const { ownMode } = evaluation;
     const record = toRecord(contract, evaluation, "accepted");
     const { onAccepted } = contract.terms.payment;
     // The advance lands before anything is bought, so it counts toward the floor.
@@ -109,6 +110,25 @@ export async function discoverAndEvaluateContracts(deps: {
         currentCredits: credits + onAccepted - committed,
         reserveFloor: context.knobs["credit.reserveFloor"],
       });
+    // meta#545: what this ship cannot fly, or not at a profit in its mode, is not declined: a flight mode is the ship's
+    // state and a decline is permanent. The offer stays unseen, for another ship or a later pass.
+    const notInThisMode =
+      profitable &&
+      !breaches &&
+      ownMode !== undefined &&
+      (ownMode === null ||
+        ownMode.expectedProfit <= minProfitThreshold ||
+        contractBreachesReserveFloor({
+          contract: { ...record, expectedProfit: ownMode.expectedProfit },
+          currentCredits: credits + onAccepted - committed,
+          reserveFloor: context.knobs["credit.reserveFloor"],
+        }));
+    if (notInThisMode) {
+      if (planner.firstNotFlown(ship, contract.id)) {
+        await events.append("contract_not_flyable", { shipSymbol: ship.symbol, contractId: contract.id, flightMode: ship.nav.flightMode });
+      }
+      continue;
+    }
     const accept = profitable && !breaches;
     await events.append("contract_evaluated", { accepted: accept, ...evaluation.detail, ...(breaches ? { reason: "reserve-floor" } : {}) });
 

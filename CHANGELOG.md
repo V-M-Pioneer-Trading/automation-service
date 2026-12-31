@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Ships outside CRUISE do not strand (meta#545)
+
+- Every flight mode refuels before departure where the trip needs it, needs a way out, and has its fuel priced at what it burns. A contract is not accepted by a ship that cannot fly it in its mode, and nothing is bought for a load that would arrive after the deadline.
+
 ## Markets come from market-service (meta#480)
 
 - Every market read and refresh goes to market-service (`MARKET_SERVICE_URL`, default `http://market-service:3006/api/market/v1`); a system's markets are one read. A docked ship takes stored prices less than 60 s old, else reads live. `contract_evaluated` carries `procurementPriceReadAt`.

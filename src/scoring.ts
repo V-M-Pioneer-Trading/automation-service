@@ -16,6 +16,8 @@
  *     understand what the autopilot actually optimizes for.
  */
 
+import { hopFuel, legFuel } from "./routeCost";
+
 /** Hours one round trip to a target and back takes, plus fixed on-station time. */
 export function cycleHours(params: {
   /** Total distance flown in one cycle, in waypoint coordinate units. */
@@ -216,6 +218,8 @@ export interface SellModel {
   /** Ship fuel burnt per unit of distance in the ship's flight mode. */
   fuelPerDistance: number;
   fuelRateSource: "ship" | "mode" | "assumed";
+  /** The ship's mode, for the rate while no flight in it has been measured. */
+  flightMode?: string;
 }
 
 export interface SellBuyer {
@@ -258,7 +262,9 @@ export function rankSellMarkets(params: {
     const fuelUnits =
       buyer.waypoint === from.waypoint || fuel.capacity === 0
         ? 0
-        : Math.ceil(model.fuelPerDistance * Math.max(1, Math.round(distance)));
+        : model.fuelRateSource === "assumed" || model.flightMode === "DRIFT"
+          ? legFuel(model.flightMode, hopFuel(distance))
+          : Math.ceil(model.fuelPerDistance * hopFuel(distance));
     if (fuel.capacity !== 0 && buyer.plannedDistance === undefined && fuelUnits > fuel.current) return [];
     const fuelCost = fuelUnits * model.fuelCreditsPerUnitDistance;
     const net = buyer.unitPrice * units - fuelCost;

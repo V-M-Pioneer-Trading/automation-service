@@ -268,9 +268,10 @@ describe("contract purchase", () => {
       expect(result).toMatchObject({ event: "delivery_out_of_range", giveBack: true, detail: { contractId: "C-1", destination: "X1-DEST" } });
     });
 
+    // meta#545: with the way out, the market and its FUEL again, inside the tank too.
     it("buys in BURN when the delivery is within the tank at the BURN rate", async () => {
       const purchase = bought();
-      expect(await attempt(burning(), 50, purchase)).toMatchObject({ event: "contract_purchase" });
+      expect(await attempt(burning(), 25, purchase)).toMatchObject({ event: "contract_purchase" });
       expect(purchase).toHaveBeenCalledTimes(1);
     });
 

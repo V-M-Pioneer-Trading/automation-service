@@ -377,7 +377,8 @@ describe("contract purchase", () => {
     const { result, calls } = await tick(at, ship({ flightMode: "BURN" }));
 
     expect(result).toEqual({ task: at, event: "delivery_out_of_range", detail: { ...C, destination: "X1-DEST" }, giveBack: true });
-    expect(names(calls)).toEqual(["getSystemWaypoints"]);
+    // meta#545: the stored rows say whether the ship could leave the delivery point again.
+    expect(names(calls)).toEqual(["getSystemWaypoints", "getStoredMarkets"]);
   });
 
   it("keeps goods aboard when the delivery point is out of range", async () => {
@@ -388,7 +389,8 @@ describe("contract purchase", () => {
       event: "contract_purchase_skipped",
       detail: { ...C, destination: "X1-DEST", reason: "delivery out of range; keeping the goods aboard" },
     });
-    expect(names(calls)).toEqual(["getSystemWaypoints"]);
+    // meta#545: the stored rows say whether the ship could leave the delivery point again.
+    expect(names(calls)).toEqual(["getSystemWaypoints", "getStoredMarkets"]);
   });
 });
 

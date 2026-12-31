@@ -1,6 +1,7 @@
 import { decideHandWork } from "./contractHandWork";
 import type { ContractRecord } from "./contractRepo";
 import { logFailure } from "./failureDetail";
+import { travelSeconds } from "./routeCost";
 import { batchUnits, tradeVolumeOf } from "./tradeBatch";
 import { goneContract } from "./goneContract";
 import { selectMarket, sellGoods, type MiningContext } from "./miningActions";
@@ -219,8 +220,9 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   }
   // Buy only what this ship can fly to the delivery point in its own flight mode (meta#394), with a full tank too
   // (meta#490), or the goods are stuck aboard. A failed read throws as it is and asks again.
+  let delivery: number;
   try {
-    await plannedTrip(ctx, [contract.destinationWaypoint]);
+    ({ distance: delivery } = await plannedTrip(ctx, [contract.destinationWaypoint]));
   } catch (err) {
     if (!(err instanceof NoRouteError)) throw err;
     const detail = { shipSymbol: task.shipSymbol, contractId: contract.contractId, destination: contract.destinationWaypoint };
@@ -257,6 +259,21 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
       giveBack: true,
       expired: true,
     });
+  }
+  // Nor for a load that would arrive too late, flown in the ship's own mode (meta#545). An engine whose speed the stored
+  // ship does not say cannot be judged, and only the deadline itself counts.
+  const speed = ship.engine?.speed;
+  if (game !== undefined && speed !== undefined && speed > 0) {
+    const arrival = new Date(ctx.clock.now().getTime() + travelSeconds(ship.nav.flightMode, delivery, speed) * 1000);
+    if (arrival.getTime() >= Date.parse(game.terms.deadline)) {
+      return stay({
+        task,
+        event: "contract_deadline_unreachable",
+        detail: { shipSymbol: task.shipSymbol, contractId: contract.contractId, arrival: arrival.toISOString(), deadline: game.terms.deadline },
+        giveBack: true,
+        expired: true,
+      });
+    }
   }
   // At most the trade volume at once (meta#472); the step stays until the load is aboard. The market of the task.
   const market = await marketToBuyAt(ctx, requireTarget(contract.procurementMarket, "procurementMarket"));

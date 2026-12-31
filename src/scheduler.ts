@@ -905,6 +905,7 @@ export class FleetScheduler {
       overheadHours: priors.transactOverheadHoursPrior,
       fuelPerDistance: fuel.rate,
       fuelRateSource: fuel.source,
+      flightMode: ship.nav.flightMode,
     };
   }
 
