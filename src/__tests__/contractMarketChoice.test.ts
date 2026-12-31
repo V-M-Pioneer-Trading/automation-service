@@ -62,6 +62,11 @@ class Game {
       const data = Object.entries(this.sites).map(([symbol, { x }]) => ({ symbol, type: "PLANET", x, y: 0, traits: [{ symbol: "MARKETPLACE" }] }));
       return { status: 200, body: { data } };
     }
+    if (url === "/systems/X1-TEST/markets") {
+      const rows = Object.keys(this.sites).map((s) => this.answer({ ...req, url: `/waypoints/${s}/market` }) as { status: number; body: unknown });
+      const failed = rows.find((r) => r.status === 500);
+      return failed ?? { status: 200, body: { markets: rows.filter((r) => r.status === 200).map((r) => r.body) } };
+    }
     const symbol = /^\/waypoints\/([^/]+)\/market$/.exec(url)?.[1];
     if (symbol === undefined) return this.world.answer(req);
     if (req.headers.authorization === undefined) {
@@ -103,6 +108,7 @@ describe("contract discovery and the markets (meta#462, meta#500)", () => {
       agentServiceUrl: stub.url,
       fleetServiceUrl: stub.url,
       navigationServiceUrl: stub.url,
+      marketServiceUrl: stub.url,
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 100_000_000,
     });
@@ -225,15 +231,14 @@ describe("contract discovery and the markets (meta#462, meta#500)", () => {
     expect(sent("accept")).toHaveLength(1);
   });
 
-  it("holds a stuck ship although a stored market read fails, with no live read (meta#480, meta#500)", async () => {
+  it("decides nothing while the system's stored markets cannot be read, with no live read (meta#480)", async () => {
     stuckOnLive();
-    game.failing.add(NEAR);
+    game.failing.add(NEAR); // one failure fails the whole read: there are no rows to judge the ship by
     await arm("arm");
 
     await run(20);
 
-    const errors = await pool.query("SELECT 1 FROM event_log WHERE type = 'contract_discovery_error'");
-    expect(errors.rowCount).toBe(1);
+    expect((await pool.query("SELECT 1 FROM event_log WHERE type IN ('planner_assignment', 'contract_evaluated')")).rowCount).toBe(0);
     expect(sent("accept")).toEqual([]);
     expect(await offer()).toBeNull();
     expect(liveReads()).toEqual([]);
@@ -258,7 +263,7 @@ describe("contract discovery and the markets (meta#462, meta#500)", () => {
       getAgent: () => Promise.resolve({ credits: 1_000_000 }),
       getShips: () => Promise.resolve([shipIn("X1")]),
       getStoredMarket: () => Promise.resolve(null),
-      getMarket: (symbol: string) =>
+      getFreshMarket: (symbol: string) =>
         symbol === OTHER.symbol ? Promise.reject(new UpstreamCallError("down", "unavailable")) : Promise.resolve({ symbol }),
     });
     let marketsRead = 0;

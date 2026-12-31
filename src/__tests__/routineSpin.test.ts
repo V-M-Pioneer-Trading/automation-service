@@ -104,6 +104,7 @@ describe("a routine that never reaches an action", () => {
         agentServiceUrl: "http://127.0.0.1:1",
         fleetServiceUrl: "http://127.0.0.1:1",
         navigationServiceUrl: "http://127.0.0.1:1",
+        marketServiceUrl: "http://127.0.0.1:1",
         schedulerIntervalMs: 100_000,
         replanIntervalMs: 300_000,
       });

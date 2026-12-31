@@ -103,6 +103,7 @@ describe("automation-service shadow mode (meta#21)", () => {
 
     nav = startStubServer((req, _body, res) => {
       if (req.url === "/systems") { respondJson(res, 200, { data: [{ symbol: "X1-TEST", charted: true }], total: 1 }); return; } // meta#198: the planner plans only in a charted system
+      if (req.url === "/systems/X1-TEST/markets") { respondJson(res, 200, { markets: [] }); return; }
       if (req.url === "/systems/X1-TEST/waypoints") {
         respondJson(res, 200, {
           data: [
@@ -142,6 +143,7 @@ describe("automation-service shadow mode (meta#21)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
+      marketServiceUrl: navUrl,
       schedulerIntervalMs: 100_000, // never fires on its own; forceFleetTick drives every tick
       replanIntervalMs: 300_000,
     });

@@ -162,6 +162,8 @@ describe("automation-service planner (meta#10)", () => {
             { symbol: "X1-TEST-BELT-UNREACHABLE", type: "ASTEROID_FIELD", x: 500, y: 0, traits: [] },
           ],
         });
+      } else if (req.url === "/systems/X1-TEST/markets") {
+        respondJson(res, 200, { markets: ["X1-TEST-MARKET", "X1-TEST-DEPOT"].map((symbol) => ({ symbol, exchange: [{ symbol: "FUEL" }] })) });
       } else if (/^\/waypoints\/X1-TEST-(MARKET|DEPOT)\/market$/.test(req.url ?? "")) {
         respondJson(res, 200, { symbol: "X1-TEST-DEPOT", exchange: [{ symbol: "FUEL" }] });
       } else {
@@ -196,6 +198,7 @@ describe("automation-service planner (meta#10)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
+      marketServiceUrl: navUrl,
       schedulerIntervalMs: 100_000, // never fires on its own; forceFleetTick drives every tick
       replanIntervalMs: 300_000,
     });

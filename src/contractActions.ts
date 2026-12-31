@@ -171,9 +171,8 @@ async function marketToBuyAt(ctx: ContractContext, waypoint: string): Promise<Ma
   try {
     if (task.failureCount > 0) return await clients.getFreshMarket(waypoint);
     const stored = await clients.getStoredMarket(waypoint);
-    if (stored === null) return await clients.getMarket(waypoint);
-    // A stored row without prices would be served to a plain read for 60 s too (meta#460).
-    return hasPrices(stored) ? stored : await clients.getFreshMarket(waypoint);
+    // Nothing stored, or a row without prices (meta#460).
+    return stored !== null && hasPrices(stored) ? stored : await clients.getFreshMarket(waypoint);
   } catch (err) {
     // Unread is unknown, as with the stored copy below: the ship buys as before. Not after a purchase nobody saw the
     // answer of, which this read has to judge.

@@ -292,6 +292,7 @@ describe("the scheduler branches on the verdict, not the status code", () => {
       agentService = await startStub(() => ({ status: 403, body: PRODUCTION_403 }));
       const clients = createGameClients({
         navigationServiceUrl: agentService.url,
+        marketServiceUrl: agentService.url,
         agentServiceUrl: agentService.url,
         fleetServiceUrl: agentService.url,
         authTokenSource: { getToken: () => Promise.resolve("machine-token") },

@@ -1,7 +1,7 @@
 import type { Pool } from "pg";
 import { ContractRepo } from "../contractRepo";
 import { createPool, migrate } from "../db";
-import { UpstreamCallError, type MarketData, type ShipSnapshot, type WaypointSummary } from "../gameClients";
+import type { MarketData, ShipSnapshot, WaypointSummary } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
 import { ObservationRepo } from "../observations";
@@ -83,7 +83,7 @@ describe("mining where the asteroids are not fields (meta#532)", () => {
         storedReads.push(symbol);
         const row = rows[symbol];
         return row === "unread"
-          ? Promise.reject(new UpstreamCallError("stored market unread", "unavailable"))
+          ? Promise.resolve(null)
           : Promise.resolve(row ?? null);
       },
     });
@@ -127,7 +127,7 @@ describe("mining where the asteroids are not fields (meta#532)", () => {
   });
 
   it.each<[string, () => void]>([
-    ["a market's row cannot be read and no read one buys", () => (rows[B7.symbol] = "unread")],
+    ["a market has no stored row and no read one buys", () => (rows[B7.symbol] = "unread")],
     ["the asteroid has no deposit trait", () => (waypoints = [A1, ED5C, H57, { ...B39, traits: [] }, B7])],
   ])("counts the way back as long as the way out when %s", async (_name, change) => {
     change();

@@ -258,9 +258,16 @@ describe("automation-service mining loop", () => {
           });
         }
         respondJson(res, 200, { data: waypoints });
-      } else if (req.url === "/waypoints/X1-TEST-MARKET/market") {
+      } else if (req.url === "/systems/X1-TEST/markets") {
+        respondJson(res, 200, {
+          markets: [
+            { symbol: "X1-TEST-MARKET", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 50 }] },
+            { symbol: "X1-TEST-MARKET-2", tradeGoods: [{ symbol: "COPPER_ORE", sellPrice: 40 }] },
+          ],
+        });
+      } else if (req.url?.split("?")[0] === "/waypoints/X1-TEST-MARKET/market") {
         respondJson(res, 200, { symbol: "X1-TEST-MARKET", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 50 }] });
-      } else if (req.url === "/waypoints/X1-TEST-MARKET-2/market") {
+      } else if (req.url?.split("?")[0] === "/waypoints/X1-TEST-MARKET-2/market") {
         respondJson(res, 200, { symbol: "X1-TEST-MARKET-2", tradeGoods: [{ symbol: "COPPER_ORE", sellPrice: 40 }] });
       } else {
         respondJson(res, 404, { error: "unhandled: " + String(req.url) });
@@ -297,6 +304,7 @@ describe("automation-service mining loop", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
+      marketServiceUrl: navUrl,
       schedulerIntervalMs: 100_000, // never fires on its own; forceFleetTick drives every tick
       replanIntervalMs: 300_000,
     });

@@ -345,6 +345,7 @@ describe("introspection wiring", () => {
         auth: createExpressAuth({ url: `${center.url}/auth/v1/introspect`, secret: STUB_SECRET }),
         mining: {
           navigationServiceUrl: "http://127.0.0.1:1",
+          marketServiceUrl: "http://127.0.0.1:1",
           agentServiceUrl: "http://127.0.0.1:1",
           fleetServiceUrl: "http://127.0.0.1:1",
           schedulerIntervalMs: 3_600_000,

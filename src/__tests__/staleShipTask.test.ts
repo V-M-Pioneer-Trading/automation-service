@@ -179,6 +179,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     stub = await startStub(() => ({ status: 403, body: "Agent does not own or cannot access ship X." }));
     const clients = createGameClients({
       navigationServiceUrl: stub.url,
+      marketServiceUrl: stub.url,
       agentServiceUrl: stub.url,
       fleetServiceUrl: stub.url,
       authTokenSource: { getToken: () => Promise.resolve("machine-token") },

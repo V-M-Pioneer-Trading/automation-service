@@ -78,6 +78,7 @@ describe("the press (meta#484)", () => {
       agentServiceUrl: stub.url,
       fleetServiceUrl: stub.url,
       navigationServiceUrl: stub.url,
+      marketServiceUrl: stub.url,
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 100_000_000,
     });

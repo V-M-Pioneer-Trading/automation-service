@@ -59,6 +59,7 @@ describe("task reads carry unable", () => {
       agentServiceUrl: url,
       fleetServiceUrl: upstream.url,
       navigationServiceUrl: upstream.url,
+      marketServiceUrl: upstream.url,
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 300_000,
     });

@@ -47,6 +47,10 @@ class Game {
   answer = (req: Recorded): Answer => {
     const [url] = req.url.split("?");
     if (url === "/copy/agent") return { status: 200, body: { credits: this.credits } };
+    if (url === "/systems/X1-TEST/markets") {
+      const row = this.answer({ ...req, url: `/waypoints/${MARKET}/market` }) as { body: unknown };
+      return { status: 200, body: { markets: [row.body] } };
+    }
     if (url.startsWith("/waypoints/")) {
       // A forced read is stored, as navigation-service does.
       if (req.url.includes("?") && this.liveVolume !== null) this.volume = this.liveVolume;
@@ -126,6 +130,7 @@ describe("trade volume (meta#472)", () => {
       agentServiceUrl: stub.url,
       fleetServiceUrl: stub.url,
       navigationServiceUrl: stub.url,
+      marketServiceUrl: stub.url,
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 100_000_000,
     });

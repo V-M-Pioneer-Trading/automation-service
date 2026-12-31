@@ -80,7 +80,7 @@ describe("the refuel step (meta#394)", () => {
       await rig.tick();
       expect(rig.game.count("getStoredMarket")).toBeGreaterThan(0);
       expect(rig.game.count("refuel")).toBe(0);
-      expect(rig.game.count("getMarket")).toBe(1);
+      expect(rig.game.count("getFreshMarket")).toBe(1);
       expect(await rig.events("scout_market_refresh")).toHaveLength(1);
       expect(await counts()).toEqual({ failureCount: 0, unrelatedFailureCount: 0 });
     });
@@ -107,8 +107,8 @@ describe("the refuel step (meta#394)", () => {
     const firstVisit = () => {
       halfTank();
       rig.game.stored = null;
-      const read = rig.game.clients.getMarket;
-      rig.game.clients.getMarket = async (w) => ({ ...(await read(w)), exchange: [{ symbol: "FUEL" }] });
+      const read = rig.game.clients.getFreshMarket;
+      rig.game.clients.getFreshMarket = async (w) => ({ ...(await read(w)), exchange: [{ symbol: "FUEL" }] });
     };
 
     it("scout: one market read, then the refuel in the same tick, as one event", async () => {
@@ -119,7 +119,7 @@ describe("the refuel step (meta#394)", () => {
       };
       await start(scoutTask);
       await rig.tick();
-      expect(rig.game.calls.filter((c) => c === "getMarket" || c === "refuel")).toEqual(["getMarket", "refuel"]);
+      expect(rig.game.calls.filter((c) => c === "getFreshMarket" || c === "refuel")).toEqual(["getFreshMarket", "refuel"]);
       const events = await rig.events("scout_market_refresh");
       expect(events.map((e) => e.detail)).toEqual([expect.objectContaining({ fuelUnits: 50, fuelCredits: 100 })]);
       expect(await rig.events("scout_refuel")).toHaveLength(0);
@@ -141,7 +141,7 @@ describe("the refuel step (meta#394)", () => {
       await rig.tick();
       expect(rig.game.count("refuel")).toBe(2);
       expect(await rig.events("scout_refuel")).toHaveLength(1);
-      expect(rig.game.count("getMarket")).toBe(1);
+      expect(rig.game.count("getFreshMarket")).toBe(1);
     });
 
     it("mining: the sell reads the market, the next tick refuels", async () => {

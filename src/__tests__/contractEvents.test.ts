@@ -2,7 +2,7 @@ import { advanceContractTask } from "../contractTask";
 import type { ContractRecord } from "../contractRepo";
 import { UpstreamCallError, type Contract, type ShipSnapshot } from "../gameClients";
 import type { ShipTask } from "../shipTaskRepo";
-import { fakeGameClients } from "../testSupport/fakeGameClients";
+import { fakeGameClients, storedMarketsOf } from "../testSupport/fakeGameClients";
 
 /**
  * Every tick a contract task can have, whole: the next task, the event, its detail and every client call in order,
@@ -133,8 +133,12 @@ interface Options {
 /** One tick, and every client call it made: `[name, ...args]`. `beforePurchase` is listed where it ran. */
 async function tick(t: ShipTask, s: ShipSnapshot, options: Options = {}) {
   const calls: unknown[][] = [];
+  // The system read lists what the case's per-waypoint rows hold, and fails as they do.
+  const merged: Stubs = { ...stubs, ...options.clients };
+  merged.getStoredMarkets = async () =>
+    storedMarketsOf(merged.getStoredMarket as never, (await merged.getSystemWaypoints()) as { symbol: string }[])();
   const recorded = Object.fromEntries(
-    Object.entries({ ...stubs, ...options.clients }).map(([name, stub]) => [
+    Object.entries(merged).map(([name, stub]) => [
       name,
       (...args: unknown[]) => {
         calls.push([name, ...args]);

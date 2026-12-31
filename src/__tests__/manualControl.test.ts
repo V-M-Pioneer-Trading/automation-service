@@ -48,6 +48,7 @@ describe("manual control routes", () => {
       agentServiceUrl: upstream.url,
       fleetServiceUrl: upstream.url,
       navigationServiceUrl: upstream.url,
+      marketServiceUrl: upstream.url,
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 300_000,
     });
@@ -276,6 +277,7 @@ describe("manual control routes", () => {
           agentServiceUrl: url,
           fleetServiceUrl: url,
           navigationServiceUrl: url,
+          marketServiceUrl: url,
           schedulerIntervalMs: 100_000,
           replanIntervalMs: 300_000,
         });
@@ -462,6 +464,7 @@ describe("manual control routes", () => {
           agentServiceUrl: url,
           fleetServiceUrl: url,
           navigationServiceUrl: url,
+          marketServiceUrl: url,
           schedulerIntervalMs: 100_000,
           replanIntervalMs: 300_000,
         });

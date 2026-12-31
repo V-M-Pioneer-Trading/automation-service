@@ -1,6 +1,6 @@
 import type { ContractRecord, ContractRepo, ContractStatus } from "./contractRepo";
 import type { EventLog } from "./eventLog";
-import { type Contract, type MarketData, type ShipSnapshot, type UnlabelledClients } from "./gameClients";
+import { type Contract, type ShipSnapshot, type UnlabelledClients } from "./gameClients";
 import { acceptLabel } from "./workLabel";
 import { contextOf, type ContractEvaluation, type Planner } from "./planner";
 import { isMarketplace, sellsFuel } from "./refuelPoints";
@@ -61,27 +61,17 @@ export async function discoverAndEvaluateContracts(deps: {
   const system = ship.nav.systemSymbol;
   const [waypoints, shared] = await Promise.all([clients.getSystemWaypoints(system), clients.getShips().then((fleet) => planner.loadShared(fleet))]);
   const marketplaces = waypoints.filter(isMarketplace);
-  // Stored rows first, at any age (meta#480): a live read from afar carries no prices and replaces the scouted ones.
-  // Only a market nobody has stored is read live.
-  const reads = await Promise.allSettled(marketplaces.map((w) => clients.getStoredMarket(w.symbol)));
-  const stored = reads.map((read) => (read.status === "fulfilled" ? read.value : null));
-  // The refuel points come from the markets in hand, the live reads included: on a cold store this pass is what fills
-  // it, and a decline is permanent (meta#394). None is counted as unread (meta#456).
-  const contextFrom = (markets: (MarketData | null)[]) => {
-    const refuelPoints = new Set(marketplaces.filter((_, i) => sellsFuel(markets[i])).map((w) => w.symbol));
-    return contextOf(system, { waypoints, refuelPoints, unreadMarkets: new Set(), sites: new Map() }, shared);
-  };
-  // A failed stored read ends the pass with no live read. A ship the rows that did answer show cannot get away is held
-  // first (meta#500): otherwise it stays the discoverer and every idle tick fails the same way.
-  const failed = reads.find((read) => read.status === "rejected");
-  if (failed !== undefined) {
-    planner.holdIfStuck(ship, contextFrom(stored).routeWaypoints, now);
-    throw failed.reason;
-  }
-  const markets = await Promise.all(marketplaces.map(async (w, i) => stored[i] ?? (await clients.getMarket(w.symbol)))).finally(() => {
+  // Stored rows first, at any age (meta#480), in one read of the system: only a market nobody has stored is read live.
+  // A failed read ends the pass with no live read and no decision.
+  const bySymbol = new Map((await clients.getStoredMarkets(system)).map((market) => [market.symbol, market]));
+  const stored = marketplaces.map((w) => bySymbol.get(w.symbol) ?? null);
+  const markets = await Promise.all(marketplaces.map(async (w, i) => stored[i] ?? (await clients.getFreshMarket(w.symbol)))).finally(() => {
     if (stored.includes(null)) onMarketsRead?.();
   });
-  const context = contextFrom(markets);
+  // The refuel points come from the markets in hand, the live reads included: on a cold store this pass is what fills
+  // it, and a decline is permanent (meta#394). None is counted as unread (meta#456).
+  const refuelPoints = new Set(marketplaces.filter((_, i) => sellsFuel(markets[i])).map((w) => w.symbol));
+  const context = contextOf(system, { waypoints, refuelPoints, unreadMarkets: new Set(), sites: new Map() }, shared);
   const evaluate = (contract: Contract) => planner.evaluateContract({ contract, ship, context, markets });
 
   for (const contract of orphanedAccepted) {

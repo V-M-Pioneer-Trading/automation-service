@@ -195,7 +195,9 @@ describe("automation-service contract loop (meta#11)", () => {
           waypoints.push({ symbol: "X1-TEST-BELT", type: "ASTEROID_FIELD", x: 5, y: 0, traits: [] });
         }
         respondJson(res, 200, { data: waypoints });
-      } else if (req.url === "/waypoints/X1-TEST-MARKET/market") {
+      } else if (req.url === "/systems/X1-TEST/markets") {
+        respondJson(res, 200, { markets: [{ symbol: "X1-TEST-MARKET", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice }] }] });
+      } else if (req.url?.split("?")[0] === "/waypoints/X1-TEST-MARKET/market") {
         respondJson(res, 200, { symbol: "X1-TEST-MARKET", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice }] });
       } else {
         respondJson(res, 404, { error: "unhandled: " + String(req.url) });
@@ -228,6 +230,7 @@ describe("automation-service contract loop (meta#11)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
+      marketServiceUrl: navUrl,
       schedulerIntervalMs: 100_000, // never fires on its own; forceFleetTick drives every tick
       replanIntervalMs: 300_000,
     });
@@ -458,6 +461,7 @@ describe("automation-service contract loop (meta#11)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
+      marketServiceUrl: navUrl,
       schedulerIntervalMs: 100_000, // never fires on its own; forceFleetTick drives every tick
       replanIntervalMs: 300_000,
     });
@@ -516,6 +520,7 @@ describe("automation-service contract loop (meta#11)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
+      marketServiceUrl: navUrl,
       schedulerIntervalMs: 100_000, // never fires on its own; forceFleetTick drives every tick
       replanIntervalMs: 300_000,
     });
@@ -556,6 +561,7 @@ describe("automation-service contract loop (meta#11)", () => {
       agentServiceUrl: agentUrl,
       fleetServiceUrl: fleetUrl,
       navigationServiceUrl: navUrl,
+      marketServiceUrl: navUrl,
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 300_000,
     });
@@ -948,4 +954,4 @@ describe("automation-service contract loop (meta#11)", () => {
 });
 
 /** What one idle tick with nothing new to discover requests, pinned on main before meta#279: the refresh adds none. */
-const EXPECTED_IDLE_TICK_REQUESTS = ["agent GET /copy/agent", "agent GET /copy/contracts", "agent GET /copy/contracts", "agent GET /copy/contracts", "agent GET /copy/ships", "nav GET /systems", "nav GET /systems/X1-TEST/waypoints", "nav GET /waypoints/X1-TEST-MARKET/market"]; // meta#198: the store-only known-systems read; meta#394: one stored market row per marketplace, no token
+const EXPECTED_IDLE_TICK_REQUESTS = ["agent GET /copy/agent", "agent GET /copy/contracts", "agent GET /copy/contracts", "agent GET /copy/contracts", "agent GET /copy/ships", "nav GET /systems", "nav GET /systems/X1-TEST/markets", "nav GET /systems/X1-TEST/waypoints"]; // meta#198: the store-only known-systems read; meta#480: one stored market read per system, no token

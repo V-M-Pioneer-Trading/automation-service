@@ -98,7 +98,7 @@ describe("measured dock time (meta#132)", () => {
     await rig.tick();
 
     expect((await rig.one()).asteroidWaypoint).toBeNull();
-    expect(rig.game.calls.slice(before)).toEqual(["getShips", "getStoredMarket", "getMarket", "finishCycle"]); // the last one reaches no game (meta#492)
+    expect(rig.game.calls.slice(before)).toEqual(["getShips", "getStoredMarket", "getFreshMarket", "finishCycle"]); // the last one reaches no game (meta#492)
     expect(await samples()).toEqual([{ task_kind: "scout", task_hours: 0.01, travel_distance: 0 }]);
     expect((await model()).model).toMatchObject({ transactOverheadHours: 0.01, provenance: { transactOverhead: "measured", dwellSampleCount: 1 } });
   });
@@ -152,6 +152,7 @@ describe("measured dock time (meta#132)", () => {
         agentServiceUrl: "http://127.0.0.1:1",
         fleetServiceUrl: "http://127.0.0.1:1",
         navigationServiceUrl: "http://127.0.0.1:1",
+        marketServiceUrl: "http://127.0.0.1:1",
         schedulerIntervalMs: 100_000,
         replanIntervalMs: 300_000,
       });
@@ -165,10 +166,10 @@ describe("measured dock time (meta#132)", () => {
       rig.game.clients.getShips = read;
     }],
     ["a failed action", async () => {
-      const read = rig.game.clients.getMarket;
-      rig.game.clients.getMarket = () => Promise.reject(new UpstreamCallError("down", "unavailable"));
+      const read = rig.game.clients.getFreshMarket;
+      rig.game.clients.getFreshMarket = () => Promise.reject(new UpstreamCallError("down", "unavailable"));
       await rig.tick(2);
-      rig.game.clients.getMarket = read;
+      rig.game.clients.getFreshMarket = read;
     }],
     ["a failed save", async () => {
       jest.spyOn(ShipTaskRepo.prototype, "save").mockRejectedValueOnce(new Error("db"));
@@ -197,7 +198,7 @@ describe("measured dock time (meta#132)", () => {
   it("gives no sample for an abandoned task", async () => {
     await rig.pool.query("UPDATE knob SET value = 1 WHERE name = 'mine.failureRetryLimit'");
     await assignScout();
-    rig.game.clients.getMarket = () => Promise.reject(new UpstreamCallError("no", "rejected"));
+    rig.game.clients.getFreshMarket = () => Promise.reject(new UpstreamCallError("no", "rejected"));
     await finishScout();
     expect((await rig.one()).asteroidWaypoint).toBeNull();
     expect(await rig.events("mining_task_failed")).toHaveLength(1);

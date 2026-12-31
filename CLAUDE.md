@@ -38,7 +38,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `scoring.ts` | The credits-per-hour arithmetic. Pure, no imports from the rest of `src` | nothing |
 | `routeCost.ts` | `fuelAwareRoute`: Dijkstra over waypoints with fuel constraints (a hop costs the rounded distance, at least 1), and the one fuel-free rule (tank capacity 0: no range limit, `fuelUsed` 0, meta#198). `planTrip`: a route through several targets, its next hop and the fuel needed to the next refuel point; the planner and travel both judge with it (meta#457). Pure | gameClients (types) |
 | `miningSites.ts` | Which waypoints are mined and the way from each to a market that lists its ores (meta#532), from waypoints and stored rows; worked out once per system in `Planner.loadSystem` | refuelPoints, gameClients |
-| `refuelPoints.ts` | Where a ship can refuel (meta#394): the market sells FUEL. `storedRefuelPoints` reads one stored market row per marketplace, no game call | gameClients |
+| `refuelPoints.ts` | Where a ship can refuel (meta#394): the market sells FUEL. `storedRefuelPoints` reads a system's stored markets in one call to market-service (meta#480), no game call | gameClients |
 | `contractDiscovery.ts` | See/evaluate/accept contracts, called inline by the scheduler before each assignment | planner, contractRepo, scoring |
 | `nextContract.ts` | Asking for a contract when the game holds none (meta#511): the one rule over stored data for tick, decisions read and press, the `contract_request` row, the send. See "Asking for a contract" | confirmedCycles, contractRepo, contractDecisions (`isAcceptBlocked`), eventLog, gameClients, knobs, planner (`nearestScout`), refuelPoints, shipCapability, shipTaskRepo, workLabel |
 | `goneContract.ts` | `goneContract(game, now)` / `deliverableRows`: the one rule for a contract the stored copy no longer lists, shows fulfilled or past its deadline (meta#372, meta#465, meta#473). Pure | contractRepo, gameClients |
@@ -130,7 +130,7 @@ for callers who look there first.
   the fleet read; the replan keeps one run. `repeated_denied_tripped` carries `shipSymbol` when one is known and no
   `configuredShipSymbol`. **Shared reads per walk** (W6): `getKnownSystems` once, `Planner.openWalk` (balance, knobs,
   calibration) once, each system's waypoints and refuel points once (`Planner.loadSystem`: `getSystemWaypoints`,
-  then one stored market read per marketplace, meta#394), each on first use; a failed `openWalk` is one
+  then one read of its stored markets, meta#394/#480), each on first use; a failed `openWalk` is one
   `mining_tick_error` (no ship) and no planning for the rest of the walk, working ships still advance. The committed
   spend is still read per decision, over the copy fleet. **`settled()` waits for one unit** (W3): the unit in flight
   is one ship's step (with the discovery pass when that ship is the taker) or a replan, not the whole walk, so take,
@@ -278,9 +278,8 @@ for callers who look there first.
   state has moved on while the ship sat there. Fleet-wide, on the same tick.
 
   The multiplier is a number rather than "never give up" on purpose. A ship
-  pinned to a permanently broken upstream answer is real — navigation-service
-  serves a deterministic 500 for a market whose cached row it cannot parse, and
-  the one forced refresh here (`readMarketHere`) needs a stored row it can read — and a scout has no cargo at stake to
+  pinned to a permanently broken upstream answer is real — a market whose read
+  always fails — and a scout has no cargo at stake to
   justify retrying forever. It is a tick count, not a duration: dropped timer
   fires and the 15s call timeout make 300 ticks anywhere from 25 minutes to a
   few hours, all of which outlast a deploy.
@@ -438,10 +437,10 @@ for callers who look there first.
   `getShips` (`/copy/ships`), `getAgent`, `getKnownSystems` (navigation-service `/systems`, answered from its store)
   once per request and `getSystemWaypoints` once per system that list shows as `charted: true` (served from its
   cache; an uncharted system would make it walk SpaceTraders, so a ship there answers `system-not-charted` and costs
-  no read), one `getStoredMarket` per marketplace of such a system (meta#394, the stored row, no game call), plus
+  no read), one `getStoredMarkets` per such system (meta#394/#480, stored only, no game call), plus
   Postgres reads, plus one `getContracts` (the copy) only while a contract is accepted or an asked ship has an interrupted contract task (meta#484): `proposal`,
   `options` and `offOptions` leave out one `goneContract` does not call `live`; a failed read filters nothing, and
-  `assignTarget` drops the same ones by the same rule (`deliverableRows`, `goneContract.ts`, meta#473; one `GET /copy/contracts` per decision while a row is `accepted`; a failed read assigns no contract in that decision, mining and scouting go on). It never calls `getMarket`, `getShip`, `reconcileCopy`,
+  `assignTarget` drops the same ones by the same rule (`deliverableRows`, `goneContract.ts`, meta#473; one `GET /copy/contracts` per decision while a row is `accepted`; a failed read assigns no contract in that decision, mining and scouting go on). It never calls `getFreshMarket`, `getShip`, `reconcileCopy`,
   `getCopyStatus` or any action, and writes no task, pin or event; `evaluation.test.ts` pins the exact calls over the
   real client and the stub. It is public (`ignoreCredentials()`, meta#199: a signed-out visitor sees what the
   fleet is doing): it uses this service's own machine token, never the caller's header, so a visitor causes exactly the
@@ -815,15 +814,15 @@ docked there and got prices". It is written from
 `TickObservations.marketsRefreshed`: the scout's `readMarket` and the mining
 `SELL` step (both the sell and the reselect branch). Both read through
 `readMarketHere` (meta#460): for a ship at the market whose stored row has no
-prices the read is forced (`getFreshMarket`, one game call), else the plain
-`getMarket`, which would serve a row left by a read from afar. A read without
+prices read less than 60 s ago (`readAt`; an answer without prices moves neither,
+meta#480) the read is forced (`getFreshMarket`, one game call). A read without
 prices refreshes nothing. When a scout is there and gets none,
 `marketsUnpriced` holds the market out of scouting for `UNPRICED_HOLD_MS` (1 h,
 `MarketIntelRepo.unpricedAt`, in memory), after which it ages from the attempt.
 Scouts also skip the markets other ships' scout tasks target (`claimedMarkets`,
 meta#458), derived from the stored rows on every decision. `findBuyers` reads
 stored rows only (meta#532): a signed-in read of a market no ship is at gets no
-prices and overwrites the scouted ones. Its reads are **not** refreshes;
+prices. Its reads are **not** refreshes;
 they only feed `mining_market_selected.detail.marketsChecked`, which is what
 `market_stale` uses to define "in active use" (24h lookback, hard-coded).
 Both the planner's scout scoring and the `market_stale` check read
@@ -1081,8 +1080,8 @@ any `detail.actor` in the body.
   sender of `POST /copy/reconcile`, from its own 60 s check and never from a
   rejection, error or anomaly; ship movement and mining actions
   go to **fleet-service** (`/ships/:s/orbit|dock|navigate|survey|extract/survey|refuel`,
-  `/contracts/:id/deliver`); waypoints and markets go to
-  **navigation-service**.
+  `/contracts/:id/deliver`); waypoints go to **navigation-service**, markets to
+  **market-service** (`marketServiceUrl`, meta#480).
 - **One credential header on every outbound call** (auth-design.md decisions 5/22; actions add the work label, meta#476).
   `Authorization: Bearer <M2M token>` is *this service's own* machine
   token, minted by auth-service, cached by the package's
@@ -1101,13 +1100,15 @@ any `detail.actor` in the body.
   real source against a local HTTP center. `createApp` falls back to a token
   no center recognises when `mining` is set without `authTokenSource`; that
   fails safe. Test stub servers don't verify either header.
-- `getMarket` returns `tradeGoods` only when one of our ships is at the
-  waypoint; otherwise navigation-service serves whatever it has cached.
+- A live market read carries `tradeGoods` only when one of our ships is at the
+  waypoint. market-service keeps the stored prices and their `readAt` otherwise, so
+  stored prices say nothing about "just read" without `readAt`.
 - **FUEL is sold where the market row says so** (meta#394, `refuelPoints.ts`): `exchange` or `exports` lists it
-  (`imports` means the market buys it). The planner reads stored rows only (`getStoredMarket`, sent without
-  `Authorization` so navigation-service cannot call the game; no row or a failed read is no refuel stop, but a possible exit, meta#456); contract discovery reads the same
-  rows and asks the game only for a marketplace with none, at any age and with no knob (meta#480: a live read from afar
-  replaces scouted prices with none); a failed stored read ends its pass, after a stuck ship is held (meta#500). `refuelIfNeeded` lets a failed stored read throw, so a ship does not leave dry; so does travel when a failed read
+  (`imports` means the market buys it). The planner reads stored rows only (`getStoredMarkets`, sent without
+  `Authorization` so market-service cannot call the game; no row is no refuel stop, but a possible exit, meta#456; where the
+  read fails nothing is planned: `mapOf` throws); contract discovery reads the same
+  rows and asks the game only for a marketplace with none, at any age and with no knob (meta#480); a failed
+  stored read ends its pass with no live read and no decision. `refuelIfNeeded` lets a failed stored read throw, so a ship does not leave dry; so does travel when a failed read
   leaves no route (`plannedTrip`, `tripOnward`), so an outage is not counted against the target; the scout's
   `readMarket` does not, its market read decides.
 - A ship `IN_TRANSIT` flips to `IN_ORBIT` by itself once `route.arrival`
@@ -1147,7 +1148,7 @@ any `detail.actor` in the body.
   another waypoint, because a wait would move the phase on at the wrong place. Once it lands, the usual orbit/navigate
   branches send it on. Assumes `nav.waypointSymbol` is the destination while in transit, as the game reports it.
 - `navigate` requires `IN_ORBIT` (so `travelTo` orbits first); `sell`,
-  `purchase`, `refuel`, `deliver`, `getMarket`-as-refresh require `DOCKED`.
+  `purchase`, `refuel`, `deliver`, a market price read require `DOCKED`.
 - Refuel responses may or may not include `transaction.units`/`totalPrice`
   (`units` are market units of 100 fuel each, not fuel);
   absence means no fuel observation, never an error.

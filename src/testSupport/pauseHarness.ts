@@ -32,7 +32,7 @@ export const T0 = new Date("2026-01-01T00:00:00Z");
 export const BASE = "/api/automation/v1/autopilot";
 
 /** Every GameClients method that reads and nothing else; the rest of a call log is a dispatch. */
-const READS = new Set(["getShip", "getShips", "getKnownSystems", "getContracts", "getMarket", "getFreshMarket", "getStoredMarket", "getStoredWaypoints", "getStoredConstruction", "getSystemWaypoints", "getAgent", "getCopyStatus", "getCopyDifferences", "getEarnings"]);
+const READS = new Set(["getShip", "getShips", "getKnownSystems", "getContracts", "getFreshMarket", "getStoredMarket", "getStoredMarkets", "getStoredWaypoints", "getStoredConstruction", "getSystemWaypoints", "getAgent", "getCopyStatus", "getCopyDifferences", "getEarnings"]);
 
 export const contractOf = (id: string): Contract => ({
   id,
@@ -70,7 +70,7 @@ export class FakeGame {
     cargo: { units: 0, capacity: 10, inventory: [] },
   };
   offered: Contract[] = [];
-  /** navigation-service's stored row of a market (meta#394): null is no row (401), "failed" a read that fails. */
+  /** market-service's stored row of a market (meta#394): null is no row (401), "failed" a read that fails. */
   stored: MarketData | null | "failed" = { symbol: MARKET, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 3, purchasePrice: 5 }] };
   /** What navigate answers as arrival, and what survey/extract answer as cooldown expiration. */
   arrival = new Date(T0.getTime() + 600_000);
@@ -146,10 +146,6 @@ export class FakeGame {
         { symbol: DEST, type: "PLANET", x: 20, y: 0, traits: [] },
         { symbol: BELT, type: "PLANET", x: 10, y: 0, traits: [] }, // a position for the sell ranking (meta#393), not a field the planner may mine
       ]),
-      getMarket: (async (waypoint: string) => {
-        await this.record("getMarket");
-        return this.liveMarket(waypoint);
-      }),
       getFreshMarket: async (waypoint: string) => {
         await this.record("getFreshMarket");
         return this.liveMarket(waypoint);
@@ -158,6 +154,11 @@ export class FakeGame {
         await this.record("getStoredMarket");
         if (this.stored === "failed") throw new UpstreamCallError("stored market unread", "unavailable");
         return this.stored;
+      },
+      getStoredMarkets: async () => {
+        await this.record("getStoredMarkets");
+        if (this.stored === "failed") throw new UpstreamCallError("stored markets unread", "unavailable");
+        return this.stored === null ? [] : [this.stored];
       },
       orbit: counted("orbit"),
       dock: counted("dock"),
@@ -242,6 +243,7 @@ export class Rig {
       agentServiceUrl: "http://127.0.0.1:1",
       fleetServiceUrl: "http://127.0.0.1:1",
       navigationServiceUrl: "http://127.0.0.1:1",
+      marketServiceUrl: "http://127.0.0.1:1",
       schedulerIntervalMs: 100_000, // never fires on its own; forceTick drives every tick
       replanIntervalMs: 300_000,
     });

@@ -58,6 +58,7 @@ describe("the construction keeper (meta#588)", () => {
     logs = [];
     const clients = createGameClients({
       navigationServiceUrl: world.url,
+      marketServiceUrl: world.url,
       agentServiceUrl: world.url,
       fleetServiceUrl: world.url,
       authTokenSource: { getToken: () => Promise.resolve(MACHINE_TOKEN) },

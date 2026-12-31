@@ -15,6 +15,7 @@ describe("getStoredMarket", () => {
   const clientsFor = (url: string) =>
     createGameClients({
       navigationServiceUrl: url,
+      marketServiceUrl: url,
       agentServiceUrl: url,
       fleetServiceUrl: url,
       authTokenSource: { getToken: () => Promise.resolve(`token-${String(++tokensAsked)}`) },

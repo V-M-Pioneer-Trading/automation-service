@@ -29,6 +29,7 @@ let live: MarketData | "refused";
 let fetches: number;
 
 const now = () => rig.clock.now().getTime();
+const stored = (): MarketData | null => (row === null ? null : { ...row.data, readAt: new Date(row.at).toISOString() });
 const fetchLive = (): Promise<MarketData> => {
   fetches++;
   if (live === "refused") return Promise.reject(new UpstreamCallError("refused", "rejected"));
@@ -45,8 +46,9 @@ beforeEach(async () => {
   live = PRICED;
   fetches = 0;
   Object.assign(rig.game.clients, {
-    getStoredMarket: (w: string) => Promise.resolve(w === MARKET ? (row?.data ?? null) : null),
-    getMarket: () => (row !== null && now() - row.at < 60_000 ? Promise.resolve(row.data) : fetchLive()),
+    // meta#480: the stored market says when its prices were read; a docked ship takes them under 60 s.
+    getStoredMarket: (w: string) => Promise.resolve(w === MARKET ? stored() : null),
+    getStoredMarkets: () => Promise.resolve(row === null ? [] : [row.data]),
     getFreshMarket: fetchLive,
   });
   at(MARKET);

@@ -160,8 +160,9 @@ describe("the autopilot drives every ship of the stored copy (meta#198)", () => 
         return Promise.resolve(offered);
       },
       getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] }),
-      getMarket: (symbol: string) => {
-        calls.push(`getMarket ${symbol}`);
+      getStoredMarkets: () => Promise.resolve([{ symbol: "X1-MARKET", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] }]),
+      getFreshMarket: (symbol: string) => {
+        calls.push(`getFreshMarket ${symbol}`);
         return Promise.resolve({ symbol, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] });
       },
       orbit: (symbol: string) => act(`orbit ${symbol}`, () => { update(symbol, (s) => ({ ...s, nav: { ...s.nav, status: "IN_ORBIT" } })); }),

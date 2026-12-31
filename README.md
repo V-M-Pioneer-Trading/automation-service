@@ -13,7 +13,8 @@ flowchart LR
     AI[ai-service<br/>AI supervisor] -->|reads digest & policy knobs<br/>writes policy knobs, ai_* events| AS
     AS[automation-service] -->|ship state, agent, contracts,<br/>buy / sell| AG[agent-service]
     AS -->|orbit, dock, navigate,<br/>survey, extract, refuel, deliver| FL[fleet-service]
-    AS -->|waypoints, markets| NAV[navigation-service]
+    AS -->|waypoints| NAV[navigation-service]
+    AS -->|markets| MKT[market-service]
     AS -.->|every outbound call carries<br/>its own machine token, actions also their work label| AG
     AS -.->|what does this caller's bearer carry?<br/>guarded routes only| AUTH[auth-service]
     AS --- DB[(Postgres<br/>tasks, knobs, events,<br/>observations, anomalies)]
@@ -455,7 +456,7 @@ Travel counts every trip the load needs with the ship's hold (meta#465): ship to
 market to destination, then back and forth for each further load. The estimate
 uses the one price the goods have when the contract is evaluated.
 The prices are the stored market rows, at any age (meta#480); only a market
-nobody has stored is read from the game, and the price's age is not logged.
+nobody has stored is read from the game, and `contract_evaluated` says when the price was read.
 
 No purchase and no sale (mining, contract) is larger than the market's trade volume:
 it is split into batches, one a tick, and the rest follows. The reserve floor is checked
@@ -577,8 +578,8 @@ two scouts do not fly to the same one (meta#458).
 about to sell at. SpaceTraders only reports trade goods to a ship that is
 present, so that is the only read that actually refreshes anything; the sell
 leg's comparison of every market from afar is a cache read and doesn't count.
-Where the stored row has no prices (it was read from afar), the docked read asks
-navigation-service for a fresh one instead of being served that row. A scout
+The docked read takes market-service's stored prices where they were read less than
+60 s ago, else it asks for a live one. A scout
 that is there and still gets no prices holds the market out of scouting for an
 hour (in memory, so a restart forgets it), after which it ages from the attempt.
 The planner scouts against this store and the `market_stale` alert reads it
@@ -627,10 +628,9 @@ against a service that hangs rather than refusing (a tick that waits out the
 15s call timeout is still one tick), and hours if the limit is raised. Any of
 those outlasts a deploy, a restart or a credential refresh, which is all it has
 to do. It is a finite number rather than "wait forever" because an upstream can
-be permanently broken in a way that looks transient — navigation-service serves
-a deterministic 500 for a market whose cached row it cannot parse, and the one
-refresh this service forces needs a stored row it can read — and a scout with no cargo aboard would otherwise sit
-on that one waypoint for the rest of the run.
+be permanently broken in a way that looks transient, a market whose read always
+fails for one, and a scout with no cargo aboard would otherwise sit on that one
+waypoint for the rest of the run.
 
 Reassignment resets the ship for a fresh assignment, **unless it's holding
 cargo it hasn't disposed of**, in which case it keeps retrying rather than
@@ -1081,6 +1081,7 @@ Invalid lifecycle transitions return `409` naming the current status.
 | `PORT` | Listen port (default `3003`) |
 | `DATABASE_URL` | Postgres connection string (**required**) |
 | `NAVIGATION_SERVICE_URL` | e.g. `http://navigation-service:8080/api/navigation/v1` (**required**) |
+| `MARKET_SERVICE_URL` | market reads and refreshes (meta#480). Default `http://market-service:3006/api/market/v1`, right in production and in compose; a run outside them sets it |
 | `AGENT_SERVICE_URL` | e.g. `http://agent-service:80/api/agent/v1` (**required**) |
 | `FLEET_SERVICE_URL` | e.g. `http://fleet-service:3001/api/fleet/v1` (**required**) |
 | `SCHEDULER_INTERVAL_MS` | Tick cadence (default `5000`) |
@@ -1303,7 +1304,7 @@ Everything the implementation deliberately doesn't do yet, in one place.
   offered it again for a while; goods already aboard stay aboard, the contract
   stays, and the delivery leg goes on.
 - **Refuel points come from the market rows** (meta#394). The planner counts a
-  marketplace only when navigation-service's stored row for it sells FUEL, so one
+  marketplace only when market-service's stored row for it sells FUEL, so one
   nobody has read yet is not a refuel point, and a target may look out of range
   until then. It does count as a possible way out (meta#456).
 - **The sell ranking prefers one flight** (meta#393, meta#456). A dearer buyer

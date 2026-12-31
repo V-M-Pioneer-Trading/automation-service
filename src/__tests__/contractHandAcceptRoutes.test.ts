@@ -58,6 +58,7 @@ describe("Contracts routes (meta#193)", () => {
           body: { data: [{ symbol: "X1-HOME", type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] }, { symbol: "X1-BELT", type: "ASTEROID_FIELD", x: 20, y: 0, traits: [] }, { symbol: "X1-MARKET", type: "PLANET", x: 10, y: 0, traits: [{ symbol: "MARKETPLACE" }] }, { symbol: "X1-DEST", type: "PLANET", x: 10, y: 0, traits: [] }] },
         };
       }
+      if (req.method === "GET" && path === "/systems/X1/markets") return { status: 200, body: { markets: [] } };
       if (req.method === "POST" && path.endsWith("/accept")) {
         const id = path.split("/")[2];
         if (acceptStatus === 200 && Array.isArray(copyContracts)) {
@@ -84,7 +85,7 @@ describe("Contracts routes (meta#193)", () => {
       pool,
       clock,
       withMining
-        ? { agentServiceUrl: upstream.url, fleetServiceUrl: upstream.url, navigationServiceUrl: upstream.url, schedulerIntervalMs: 100_000, replanIntervalMs: 300_000 }
+        ? { agentServiceUrl: upstream.url, fleetServiceUrl: upstream.url, navigationServiceUrl: upstream.url, marketServiceUrl: upstream.url, schedulerIntervalMs: 100_000, replanIntervalMs: 300_000 }
         : undefined
     );
     apps.push(a);

@@ -109,8 +109,11 @@ describe("ask for a contract when the game holds none (meta#511)", () => {
         ],
       });
     }
+    const marketOf = (symbol: string) => ({ symbol, tradeGoods: [{ symbol: "FOOD", sellPrice: 1, purchasePrice: 2 }] });
     const market = /^\/waypoints\/([^/]+)\/market$/.exec(url)?.[1];
-    if (market !== undefined && game.priced) return ok({ symbol: market, tradeGoods: [{ symbol: "FOOD", sellPrice: 1, purchasePrice: 2 }] });
+    if (market !== undefined && game.priced) return ok(marketOf(market));
+    const listed = /^\/systems\/([^/]+)\/markets$/.exec(url)?.[1];
+    if (listed !== undefined) return ok({ markets: game.priced ? [`${listed}-HQ`, `${listed}-GATE`].map(marketOf) : [] });
     if (/^\/ships\/[^/]+\/orbit$/.test(url)) return ok({ data: { nav: { status: "IN_ORBIT" } } });
     if (NEGOTIATE.test(url)) {
       if (typeof game.negotiate === "number") return { status: game.negotiate, body: { error: { message: "refused" } }, until };
@@ -128,6 +131,7 @@ describe("ask for a contract when the game holds none (meta#511)", () => {
   const build = (on: Pool = pool): Express =>
     createTestApp(on, clock, {
       navigationServiceUrl: stub.url,
+      marketServiceUrl: stub.url,
       agentServiceUrl: stub.url,
       fleetServiceUrl: stub.url,
       schedulerIntervalMs: 3_600_000,

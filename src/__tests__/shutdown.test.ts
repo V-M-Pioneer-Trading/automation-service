@@ -193,6 +193,7 @@ describe("the entrypoint's shutdown against a running app", () => {
         agentServiceUrl: "http://127.0.0.1:9",
         fleetServiceUrl: "http://127.0.0.1:9",
         navigationServiceUrl: "http://127.0.0.1:9",
+        marketServiceUrl: "http://127.0.0.1:9",
         schedulerIntervalMs: 3_600_000,
         replanIntervalMs: 3_600_000,
       },

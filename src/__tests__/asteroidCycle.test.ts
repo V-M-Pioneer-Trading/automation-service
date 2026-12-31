@@ -62,13 +62,8 @@ describe("a mining cycle from an engineered asteroid (meta#532)", () => {
       getSystemWaypoints: () =>
         did("getSystemWaypoints", Object.entries(AT).map(([symbol, w]) => ({ symbol, type: w.type, x: w.x, y: 0, traits: w.traits.map((t) => ({ symbol: t })) }))),
       getStoredMarket: (symbol: string) => did("getStoredMarket", structuredClone(rows[symbol])),
-      // The signed-in read asks the game, which sends prices only where a ship of ours is, and the answer replaces the row.
-      getMarket: (symbol: string) => {
-        const here = ship.nav.waypointSymbol === symbol;
-        const { tradeGoods, ...rest } = rows[symbol];
-        rows[symbol] = here ? { ...rest, tradeGoods: tradeGoods ?? priced(70) } : rest;
-        return did(`getMarket ${symbol}`, structuredClone(rows[symbol]));
-      },
+      getStoredMarkets: () => did("getStoredMarkets", structuredClone(Object.values(rows))),
+      // The signed-in read asks the game, which sends prices only where a ship of ours is.
       getFreshMarket: (symbol: string) => {
         if (ship.nav.waypointSymbol === symbol) rows[symbol] = { ...rows[symbol], tradeGoods: priced(70) };
         return did(`getFreshMarket ${symbol}`, structuredClone(rows[symbol]));
@@ -132,7 +127,7 @@ describe("a mining cycle from an engineered asteroid (meta#532)", () => {
       expect(rig.game.count("sell")).toBe(1);
       expect((await rig.events("mining_cycle_complete"))[0].detail).toMatchObject({ asteroidWaypoint: ED5C, revenue: 700, unitsExtracted: 10 });
       // Only the market the ship docked at was read signed in; the price nobody is standing at survived.
-      expect(calls.filter((c) => c.startsWith("getMarket ")).every((c) => c === `getMarket ${H57}`)).toBe(true);
+      expect(calls.filter((c) => c.startsWith("getFreshMarket ")).every((c) => c === `getFreshMarket ${H57}`)).toBe(true);
       expect(rows[FAR].tradeGoods).toHaveLength(1);
     }
   );

@@ -52,6 +52,7 @@ describe("a visitor cannot write (meta#199)", () => {
         agentServiceUrl: upstream.url,
         fleetServiceUrl: upstream.url,
         navigationServiceUrl: upstream.url,
+        marketServiceUrl: upstream.url,
         schedulerIntervalMs: 100_000,
         replanIntervalMs: 300_000,
       },

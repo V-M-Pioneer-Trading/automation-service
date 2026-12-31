@@ -93,6 +93,7 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
     clients = fakeGameClients({
       getShips: () => Promise.resolve(copyShips),
       getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
+      getStoredMarkets: () => Promise.resolve(["X1-MARKET"].map((symbol) => ({ symbol, exchange: [{ symbol: "FUEL" }] }))),
       getSystemWaypoints: () => Promise.resolve(WAYPOINTS),
       getAgent: () => Promise.resolve({ credits }),
       getContracts: () => Promise.resolve(liveContracts(contract().contractId, "C-A", "C-B")),

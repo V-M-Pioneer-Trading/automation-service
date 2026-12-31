@@ -175,14 +175,14 @@ function afterRefusedExtraction({ task, ship }: TaskContext, err: unknown): Tick
 }
 
 /**
- * The in-system markets that buy `tradeSymbol`, from navigation-service's stored rows (meta#532): a signed-in read of
+ * The in-system markets that buy `tradeSymbol`, from market-service's stored rows (meta#532): a signed-in read of
  * a market no ship is at asks the game, gets no prices and overwrites the scouted ones. `buyers` have a stored price;
  * `listed` only list the good and have no stored price at all, at price 0, so the cheapest flight among them wins.
  */
 async function findBuyers(tradeSymbol: string, { ship, clients }: TaskContext) {
   const waypoints = await clients.getSystemWaypoints(ship.nav.systemSymbol);
   const unreadable: UpstreamCallError[] = [];
-  const { refuelPoints, rows } = await storedRefuelPoints(clients, waypoints, (err) => unreadable.push(err));
+  const { refuelPoints, rows } = await storedRefuelPoints(clients, ship.nav.systemSymbol, waypoints, (err) => unreadable.push(err));
   const buyers: SellBuyer[] = [];
   const listed: SellBuyer[] = [];
   const checked: string[] = [];

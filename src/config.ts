@@ -11,6 +11,7 @@ export interface ServiceConfig {
   port: number;
   databaseUrl: string;
   navigationServiceUrl: string;
+  marketServiceUrl: string;
   agentServiceUrl: string;
   fleetServiceUrl: string;
   // How often the scheduler checks whether a ship's current wait has elapsed.
@@ -196,6 +197,9 @@ export const configFromEnv = (): ServiceConfig => {
     port: positiveNumberEnv("PORT", 3003),
     databaseUrl: requireEnv("DATABASE_URL"),
     navigationServiceUrl: requireEnv("NAVIGATION_SERVICE_URL"),
+    // A default, not a required variable (meta#480): the container's name and port on stnet, the same in compose.
+    // Production's `docker run` sets none.
+    marketServiceUrl: process.env.MARKET_SERVICE_URL ?? "http://market-service:3006/api/market/v1",
     agentServiceUrl: requireEnv("AGENT_SERVICE_URL"),
     fleetServiceUrl: requireEnv("FLEET_SERVICE_URL"),
     // MINING_SHIP_SYMBOL is no longer read (meta#198): the scheduler drives every ship of the stored copy. A value still set is ignored.

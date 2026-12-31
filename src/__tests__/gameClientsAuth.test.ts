@@ -24,6 +24,7 @@ describe("gameClients outbound credential", () => {
   const clientsFor = (authTokenSource: M2MTokenSource, url = "http://127.0.0.1:1") =>
     createGameClients({
       navigationServiceUrl: url,
+      marketServiceUrl: url,
       agentServiceUrl: url,
       fleetServiceUrl: url,
       authTokenSource,
@@ -185,6 +186,7 @@ describe("gameClients call deadlines", () => {
     const timeout = jest.spyOn(AbortSignal, "timeout");
     const clients = createGameClients({
       navigationServiceUrl: upstream.url,
+      marketServiceUrl: upstream.url,
       agentServiceUrl: upstream.url,
       fleetServiceUrl: upstream.url,
       authTokenSource: { getToken: () => Promise.resolve("t") },

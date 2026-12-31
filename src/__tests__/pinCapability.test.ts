@@ -61,6 +61,7 @@ describe("pin capability (meta#320)", () => {
       agentServiceUrl: upstream.url,
       fleetServiceUrl: upstream.url,
       navigationServiceUrl: upstream.url,
+      marketServiceUrl: upstream.url,
       schedulerIntervalMs: 100_000,
       replanIntervalMs: 300_000,
     });
