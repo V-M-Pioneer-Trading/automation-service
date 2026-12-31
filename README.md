@@ -509,6 +509,16 @@ CONTRACT_DELIVER                deliver
 CONTRACT_FULFILL                fulfil, end
 ```
 
+### A contract that can no longer be delivered (meta#601)
+
+When a delivery or a fulfil is refused and the stored copy shows the contract past its deadline, or no longer lists it,
+the contract ends for the ship (`contract_ended_undelivered`: `reason` `deadline-passed` or `missing`, the good and the
+units aboard). The ship is free, and the goods are ordinary cargo that its next work sells. It takes both: a copy that
+is only late never ends a living contract, because nothing ends without the game's refusal, a deadline never moves, and
+the copy holds the game's whole contract list. Any other failure (`429`, `5xx`, timeout, `denied`, a rejected
+credential, a refusal of a living contract, an unreadable copy) is retried as before. An open trade note is settled
+first. Known limit: the planner does not count a selling detour against the deadline.
+
 ### An unclear purchase or sale (meta#606)
 
 Before any purchase or sale is sent, the ship's row notes what is sent: good, units, market, price and time. If the
@@ -658,7 +668,8 @@ be permanently broken in a way that looks transient, a market whose read always
 fails for one, and a scout with no cargo aboard would otherwise sit on that one
 waypoint for the rest of the run.
 
-Reassignment resets the ship for a fresh assignment, **unless it's holding
+A dead contract is the exception to the next rule
+([meta#601](#a-contract-that-can-no-longer-be-delivered-meta601)). Reassignment resets the ship for a fresh assignment, **unless it's holding
 cargo it hasn't disposed of**, in which case it keeps retrying rather than
 stranding it — true whichever verdict applies. An abandoned contract is
 released back to the pool rather than left claimed by a ship that gave up. A

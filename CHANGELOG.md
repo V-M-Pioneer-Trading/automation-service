@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## A dead contract ends (meta#601)
+
+- A refused delivery or fulfil of a contract that is past its deadline or gone from the stored copy ends it (`contract_ended_undelivered`) instead of being retried on every tick; the goods become ordinary cargo.
+
 ## An unclear trade is waited out (meta#606)
 
 - Every purchase and sale is noted on the ship's row before it is sent. After an unclear answer the ship sends nothing until the stored copy shows what happened; after 30 minutes it goes to the operator with the alert `trade_unclear`.

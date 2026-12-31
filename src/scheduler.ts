@@ -866,7 +866,7 @@ export class FleetScheduler {
       // The note could not be written (meta#606): nothing was sent.
       if (trade.unwritten) throw err;
       // A refusal the stored copy explains (meta#304) is applied, not counted.
-      if (await this.reconcileHandWork(task)) return;
+      if (await this.reconcileHandWork(task, ship, err)) return;
       await this.handleTickFailure(task, err);
       return;
     }
@@ -1435,22 +1435,48 @@ export class FleetScheduler {
    * right before it buys (meta#353) and hands the outcome to `applyHandWork`. Reads agent-service's stored copy (no
    * game call). True when the failure was explained and applied; a copy that cannot be read, or shows nothing new, is
    * false and the failure counts as before.
+   *
+   * A contract that can no longer be delivered ends here (meta#601). The game must have refused, and the copy must
+   * show the contract missing or past its deadline: a late copy cannot make either of a living one, since a deadline
+   * never moves and a reconcile writes the game's whole list or nothing.
    */
-  private async reconcileHandWork(task: ShipTask): Promise<boolean> {
+  private async reconcileHandWork(task: ShipTask, ship: ShipSnapshot, err: unknown): Promise<boolean> {
     const { clients, contracts } = this.deps;
     if (task.taskKind !== "contract" || task.contractId === null) return false;
     if (task.phase !== "CONTRACT_DELIVER" && task.phase !== "CONTRACT_FULFILL") return false; // the only phases a hand delivery refuses
     const contractId = task.contractId;
     let outcome: HandWork | null;
+    let dead: "missing" | "deadline-passed" | null = null;
     try {
       const [row, offered] = await Promise.all([contracts.get(contractId), clients.getContracts()]);
       const game = offered.find((c) => c.id === contractId);
+      // Before the hand work's outcomes but `fulfilled`: what is left to deliver of a dead contract never will be.
+      const verdict = verdictOf(err);
+      if ((verdict === "rejected" || verdict === "malformed") && goneContract(game, this.deps.clock.now()) === "dead") {
+        dead = game === undefined ? "missing" : "deadline-passed";
+      }
       outcome = row === null || game === undefined ? null : decideHandWork(task, row, game);
     } catch {
       return false;
     }
+    if (dead !== null) return this.endUndeliverable(task, ship, dead);
     if (outcome === null) return false;
     return this.applyHandWork(task, outcome);
+  }
+
+  /** The contract goes back and the ship is free; what it carries is ordinary cargo for its next work (meta#601). */
+  private async endUndeliverable(task: ShipTask, ship: ShipSnapshot, reason: "missing" | "deadline-passed"): Promise<boolean> {
+    if (!this.keepsResult(task)) return false;
+    const { shipSymbol, contractId, tradeSymbol } = task;
+    const unitsAboard = ship.cargo.inventory.find((i) => i.symbol === tradeSymbol)?.units ?? 0;
+    this.dwell.drop(shipSymbol);
+    await this.giveContractBack(task, ship, {
+      task: idleTask(task),
+      event: "contract_ended_undelivered",
+      detail: { shipSymbol, contractId, reason, tradeSymbol, unitsAboard },
+      expired: true,
+    });
+    return true;
   }
 
   /** Applies what the stored copy showed (meta#304, meta#353); true when the row or the task changed, false when the row moved on. */
