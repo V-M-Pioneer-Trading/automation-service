@@ -7,17 +7,15 @@ import { planTrip, planTripOut, straightTrip, toRouteWaypoints, type TripPlan } 
 import type { ShipTask, TaskPhase } from "./shipTaskRepo";
 
 /**
- * What every task state machine shares.
+ * What every kind of task shares.
  *
- * A task FSM advances one ship by **exactly one atomic action per call** —
- * dispatch a command, or resolve an elapsed wait, never both. That granularity
- * is what lets pause take effect between actions instead of mid-cycle. The
- * FSMs are free of database access: they take a ship and a task and return the
- * next task, and anything worth remembering rides out on the `TickResult` for
- * the scheduler to persist.
+ * A task advances one ship by **exactly one atomic action per call** — dispatch a command, or resolve an elapsed wait,
+ * never both. That granularity is what lets pause take effect between actions instead of mid-cycle. Advancing is free
+ * of database access: it takes a ship and a task and returns the next task, and anything worth remembering rides out on
+ * the `TickResult` for the scheduler to persist.
  *
- * Travelling, docking and refuelling are identical whatever the ship is doing
- * it for, so they live here rather than in any one FSM.
+ * Travelling, docking and refuelling are identical whatever the ship is doing it for, so they live here; the routines
+ * (`routine.ts`) say which step comes after which.
  */
 
 /** Something the fleet learned from this tick, for the scheduler to persist. See observations.ts. */
@@ -61,13 +59,13 @@ export interface TickResult {
   /** Set by the step that navigated. Not an observation: the scheduler writes it even for a discarded result. */
   flight?: FlightRecord;
   /**
-   * Set only by the contract FSM, when the stored copy shows the operator settled the contract by hand before a
+   * Set only by the contract routine, when the stored copy shows the operator settled the contract by hand before a
    * purchase (meta#353). The task is unchanged and nothing was bought; the scheduler applies the outcome instead
    * of saving the task.
    */
   handWork?: HandWork;
   /**
-   * Set only by the contract FSM (meta#490): the ship cannot fly to the delivery point, so nothing was bought. The
+   * Set only by the contract routine (meta#490): the ship cannot fly to the delivery point, so nothing was bought. The
    * scheduler hands the contract back instead of saving the task.
    */
   giveBack?: boolean;
@@ -80,7 +78,7 @@ export interface TickResult {
   finished?: boolean;
 }
 
-/** Everything an FSM needs to advance one ship by one action. */
+/** Everything a task needs to advance one ship by one action. */
 export interface TaskContext {
   task: ShipTask;
   ship: ShipSnapshot;
@@ -101,7 +99,7 @@ export type EventPrefix = "mining" | "contract" | "scout";
 export const withWait = (task: ShipTask, waitingUntil: Date): ShipTask => ({ ...task, waitingUntil });
 export const withPhase = (task: ShipTask, phase: TaskPhase): ShipTask => ({ ...task, phase, waitingUntil: null });
 
-/** A task field the FSM cannot run without. Throwing here turns a corrupt row into a counted failure, not a silent stall. */
+/** A task field a task cannot run without. Throwing here turns a corrupt row into a counted failure, not a silent stall. */
 export function requireTarget<T>(value: T | null, what: string): T {
   if (value === null) throw new Error(`task is missing its ${what}`);
   return value;
@@ -146,7 +144,7 @@ function landedAtStop({ task, ship }: TaskContext, waitedUntil: Date): boolean {
 }
 
 /**
- * The wait check every FSM starts with: null while the wait is still pending
+ * The wait check every task starts with: null while the wait is still pending
  * (nothing to do this tick), otherwise the phase transition the elapsed wait
  * unlocks. Resolving is this tick's one action.
  */

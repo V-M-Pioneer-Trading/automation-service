@@ -295,7 +295,7 @@ never left in a state the write path would reject.
 
 ## The work loops
 
-Each ship runs one task at a time as a resumable state machine. Per-ship
+Each ship runs one task at a time, resumable from its stored step. Per-ship
 progress persists to Postgres after every phase change, so a restart plus a
 live re-arm resumes from the last completed phase.
 
@@ -331,7 +331,7 @@ flowchart TD
 A wait under way (a flight, a cooldown) costs no ship read: the tick returns
 before it asks for the ship, armed or paused alike.
 
-Mining work is a hand-written state machine. Scouting and contract work are
+Mining, scouting and contract work are
 **routines**: flat lists of named steps, written as data and run by one
 interpreter. All three kinds share their travel, docking and refuelling steps, and every
 one of them **tops up where it docks if the market sells FUEL** (meta#394): the
@@ -350,6 +350,18 @@ or with a row unread and no buyer among the rest, the way back counts as long as
 the order of their best possible score until 10 are viable; a decision records the first 10 routed, the chosen one and
 `asteroidsConsidered`. A refused extraction is tried once more; refused again with ore aboard, such as on a used-up
 survey, the ship goes to sell it (`mining_extract_refused`). An outage changes nothing.
+
+Mining is a built-in routine (meta#448), each step named after its phase:
+
+```text
+TRAVEL_TO_ASTEROID  goTo assignedField
+SURVEY              survey
+EXTRACT             extract
+(switch)            cargoFull ? TRAVEL_TO_MARKET : SURVEY
+TRAVEL_TO_MARKET    goTo bestMarket
+SELL                sellHold
+(switch)            holdEmpty ? end : TRAVEL_TO_MARKET
+```
 
 ```mermaid
 stateDiagram-v2

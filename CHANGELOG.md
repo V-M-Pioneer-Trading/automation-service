@@ -8,6 +8,11 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Mining is a routine (meta#448)
+
+- The hand-written mining state machine is gone; the interpreter runs `miningRoutine`. Phases, events, game calls and stored rows are unchanged.
+- No kind of work has a state machine of its own any more.
+
 ## Contract work is a routine (meta#447)
 
 - The hand-written contract state machine is gone; the interpreter runs `contractRoutine`. Phases, events, game calls and stored rows are unchanged.
