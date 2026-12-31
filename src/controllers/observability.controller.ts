@@ -88,6 +88,7 @@ const NOTABLE_EVENT_TYPES = [
   "mining_no_market_found",
   "contract_no_market_found",
   "contract_cargo_unsellable",
+  "contract_ended_undelivered",
   "mining_discarded_after_abort",
   "planner_discarded_after_abort_or_pause",
 

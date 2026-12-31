@@ -74,6 +74,8 @@ export class World {
   /** The stored copy of a ship where it lags the game, until the next reconcile (meta#606). */
   readonly stale = new Map<string, WorldShip>();
   lastReconciledAt: string = T0.toISOString();
+  /** The stored contracts cannot be read (meta#601). */
+  contractsUnread = false;
   /** The market's trade volume for IRON_ORE; unset, the stored row shows none. */
   volume: number | undefined;
   credits = 1_000_000;
@@ -170,6 +172,7 @@ export class World {
     if (url === "/copy/ships") return ok([...this.ships.keys()].map((s) => this.view(s)));
     if (url.startsWith("/copy/ships/")) return ok(this.view(url.slice("/copy/ships/".length)));
     if (url === "/copy/agent") return ok({ credits: this.credits });
+    if (url === "/copy/contracts" && this.contractsUnread) return { status: 503, body: { error: { message: "no copy" } } };
     if (url === "/copy/contracts") return ok([this.contract, ...this.offers]);
     if (url === "/systems") return ok({ data: [{ symbol: "X1-TEST", charted: true }] });
     if (url === "/systems/X1-TEST/waypoints") {
@@ -197,6 +200,10 @@ export class World {
     const ok = (body: unknown) => ({ status: 200, body });
     const contract = [this.contract, ...this.offers].find((c) => c.id === id);
     if (contract === undefined) return { status: 404, body: { error: "not found" } };
+    // The game takes nothing for a contract past its deadline (meta#601).
+    if (action !== "accept" && this.clock.now() >= new Date(contract.terms.deadline)) {
+      return { status: 400, body: { error: { message: "Contract has expired." } } };
+    }
     switch (action) {
       case "deliver": {
         const ship = this.ships.get(sent.shipSymbol ?? SHIP) ?? this.ship;
