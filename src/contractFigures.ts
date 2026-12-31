@@ -42,6 +42,8 @@ export interface JudgedMarket {
 
 export interface ContractToJudge {
   totalPayment: number;
+  /** The part of the payment still to come. Unknown: the whole contract is judged. */
+  onFulfilled?: number;
   goodsSpent: number;
   tradeSymbol: string;
   destinationWaypoint: string;
@@ -78,14 +80,20 @@ export function resultAt({ contract, ship, routeWaypoints, fuelCreditsPerUnitDis
   const targets = roundTrips(market, destinationWaypoint, trips);
   const trip = tripOutOf(ship)(routeWaypoints, ship.nav.waypointSymbol, targets, ship.fuel.current, ship.fuel.capacity);
   const distance = trip?.distance ?? toMarket + (2 * trips - 1) * toDestination;
+  // The rule of meta#607, for the check before a purchase and the choice of a market: change it here. With nothing
+  // bought yet, the whole contract must not be a loss. Once goods were bought, what they cost is gone either way: the
+  // rest must cost less than the contract still pays, the part paid on accepting being received.
+  const { onFulfilled } = contract;
+  const bought = contract.goodsSpent > 0 && onFulfilled !== undefined;
   const result = contractResult({
-    totalPayment: contract.totalPayment,
-    goodsSpent: contract.goodsSpent,
+    totalPayment: bought ? onFulfilled : contract.totalPayment,
+    goodsSpent: bought ? 0 : contract.goodsSpent,
     unitsLeft: Math.max(0, owed - held),
     price,
     fuelCredits: fuelBurnt(ship, targets, distance) * fuelCreditsPerUnitDistance,
   });
-  return { result, distance, flyable: trip !== null, trips };
+  const buys = bought ? result > 0 : result >= 0;
+  return { result, buys, distance, flyable: trip !== null, trips };
 }
 
 /**
@@ -127,7 +135,8 @@ export function judgeMarkets(input: Judging & { markets: Iterable<MarketData>; s
     // An unreadable deadline compares as passed, as in `goneContract`.
     if (!(now.getTime() + seconds * 1000 < Date.parse(contract.deadline))) continue;
 
-    if (at.result > 0) judged.push({ waypoint: market.symbol, price, result: at.result, distance: at.distance });
+    // No ship goes to a market for a contract that only breaks even.
+    if (at.buys && at.result !== 0) judged.push({ waypoint: market.symbol, price, result: at.result, distance: at.distance });
   }
   return judged.sort((a, b) => b.result - a.result);
 }

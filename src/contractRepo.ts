@@ -28,6 +28,8 @@ export interface ContractRecord {
   declineReason?: "reserve-floor";
   /** Every good ever bought for it (meta#607); absent when nothing was. */
   goodsSpent?: number;
+  /** The part of `totalPayment` paid on fulfilling (meta#607); missing on rows from before. */
+  onFulfilled?: number;
   /** Prices seen on the spot, by market (meta#607). */
   seenPrices?: Record<string, SeenPrice>;
   /** Set while the contract is put off: no market made it worth finishing. */
@@ -59,8 +61,8 @@ export class ContractRepo {
     await this.pool.query(
       `INSERT INTO contract
          (contract_id, trade_symbol, destination_waypoint, units_required, total_payment, status,
-          expected_profit, cycle_hours, travel_distance, procurement_market, evaluated_at, operator_accepted, decline_reason)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+          expected_profit, cycle_hours, travel_distance, procurement_market, evaluated_at, operator_accepted, decline_reason, on_fulfilled)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        ON CONFLICT (contract_id) DO NOTHING`,
       [
         record.contractId,
@@ -76,6 +78,7 @@ export class ContractRepo {
         this.clock.now(),
         record.operatorAccepted,
         record.declineReason ?? null,
+        record.onFulfilled ?? null,
       ]
     );
   }
@@ -192,6 +195,11 @@ export class ContractRepo {
       if (contract.accepted && (await this.markOperatorAccepted(contract.id, contract.fulfilled ? "fulfilled" : "accepted"))) {
         promoted.push(contract.id);
       }
+      // A row from before meta#607 learns what is paid on fulfilling.
+      await this.pool.query(`UPDATE contract SET on_fulfilled = $2 WHERE contract_id = $1 AND on_fulfilled IS NULL`, [
+        contract.id,
+        contract.terms.payment.onFulfilled,
+      ]);
       // `.at(0)`, unlike `[0]`, is typed as possibly absent, which an empty `deliver` list is.
       const deliverable = contract.terms.deliver.at(0);
       if (deliverable === undefined) continue;
@@ -322,6 +330,7 @@ interface ContractRow extends QueryResultRow {
   operator_accepted: boolean;
   decline_reason: "reserve-floor" | null;
   goods_spent: string | number;
+  on_fulfilled: string | number | null;
   seen_prices: Record<string, SeenPrice> | null;
   put_off_at: Date | null;
 }
@@ -342,6 +351,7 @@ function rowToRecord(row: ContractRow): ContractRecord {
     ...(row.decline_reason === null ? {} : { declineReason: row.decline_reason }),
     ...(Number(row.goods_spent) === 0 ? {} : { goodsSpent: Number(row.goods_spent) }),
     ...(row.seen_prices === null ? {} : { seenPrices: row.seen_prices }),
+    ...(row.on_fulfilled === null ? {} : { onFulfilled: Number(row.on_fulfilled) }),
     ...(row.put_off_at === null ? {} : { putOffAt: row.put_off_at }),
   };
 }

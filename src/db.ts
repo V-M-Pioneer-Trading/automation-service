@@ -312,6 +312,8 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS seen_prices JSONB`);
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS put_off_at TIMESTAMPTZ`);
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS put_off_loss BIGINT`);
+  // The part of the payment still to come once accepted: what the rest of a half-bought contract is judged against.
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS on_fulfilled BIGINT`);
 
   // Progress of one-off background maintenance (legacyScrub.ts): where a walk
   // over a large table got to, and when it finished. Lets a restart resume

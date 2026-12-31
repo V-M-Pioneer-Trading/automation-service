@@ -228,6 +228,7 @@ async function lossAt(ctx: ContractContext & PurchaseGuard, market: string, pric
       contract: {
         totalPayment: contract.totalPayment,
         goodsSpent: contract.goodsSpent ?? 0,
+        onFulfilled: contract.onFulfilled,
         tradeSymbol: contract.tradeSymbol,
         destinationWaypoint: contract.destinationWaypoint,
         owed: contract.unitsRequired - task.unitsDelivered,
@@ -241,7 +242,7 @@ async function lossAt(ctx: ContractContext & PurchaseGuard, market: string, pric
     price
   );
   if (at === null) throw new Error(`cannot judge ${contract.contractId}: ${market} or ${contract.destinationWaypoint} is not a waypoint of ${system}`);
-  return at.result < 0 ? -at.result : null;
+  return at.buys ? null : -at.result;
 }
 
 export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Outcome> {
@@ -347,7 +348,7 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   const loss = quote.price === null ? null : await lossAt(ctx, waypoint, quote.price);
   if (quote.price === null || loss !== null) {
     return stay({
-      task,
+      task: quote.task,
       event: "contract_too_dear",
       detail: { shipSymbol: task.shipSymbol, contractId: contract.contractId },
       tooDear: { market: waypoint, price: quote.price, loss, ...(quote.readAt === undefined ? {} : { readAt: quote.readAt }) },
