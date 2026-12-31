@@ -69,8 +69,8 @@ These rules apply before any of it matters:
 | **Cash floor** | Work whose estimated cost would drop credits below `credit.reserveFloor` is removed from consideration, not scored against. If everything reachable would breach it, the ship deliberately idles. Running out of money for fuel is not recoverable in SpaceTraders, so the floor defaults to a real reserve rather than zero. Contract discovery applies it before accepting too (meta#465), counting the advance and also holding back accepted contracts no ship works yet. The floor is judged on the balance minus what contracts already assigned to a ship still have to buy (meta#198), so two ships are never given two contracts the balance covers only one at a time. Fuel for mining and scouting already under way is not held back. |
 | **What a ship can do** | A kind of work the stored ship cannot do (no mining laser or surveyor for mining, no cargo hold for contracts) is never assigned to it, pinned or not (meta#198). A ship with no fuel tank (a probe) flies without fuel: no range limit, no fuel cost, never refuels. Contract discovery, which accepts contracts, runs only for an idle ship that may and can work one. |
 | **Charted systems only** | The planner runs only for a ship whose system navigation-service lists as charted (meta#198); a ship anywhere else waits without a task, logged once, until the system is opened on the map. Planning never makes navigation-service walk a system. |
-| **Reachability** | A target the ship can't route to isn't a candidate. Routing is fuel-aware: a leg costing more fuel than the tank is impossible, and an intermediate stop must sell FUEL (meta#394). The ship flies those stops, refuelling at each (meta#457). Outside CRUISE a ship flies no stops, so for a contract each leg must be one flight at that mode's fuel; so too for any target of a BURN ship (meta#490). |
-| **A way out** | A target is a candidate only if the ship can leave it again (meta#456): after its last target it can still fly, on the fuel it then has, to a waypoint that sells FUEL (the target itself counts), or to a marketplace nobody has read. An unread market is never a refuel stop. Accepted risk: a ship can fly to one, find no FUEL and be stuck. A known one is taken first. A ship that stands where no such waypoint is in reach gets no target and is reported (`noExitInReach`), and no contract is discovered or accepted through it. Ships without a tank, and ships in DRIFT or BURN, are not asked. |
+| **Reachability** | A target the ship can't route to isn't a candidate. Routing is fuel-aware: a leg costing more fuel than the tank is impossible, and an intermediate stop must sell FUEL (meta#394). The ship flies those stops, refuelling at each (meta#457). Outside CRUISE a ship flies no stops, so each leg must be one flight at that mode's fuel (meta#490), and it refuels only where it departs from, where FUEL is sold (meta#545). |
+| **A way out** | A target is a candidate only if the ship can leave it again (meta#456): after its last target it can still fly, on the fuel it then has, to a waypoint that sells FUEL (the target itself counts), or to a marketplace nobody has read. An unread market is never a refuel stop. Accepted risk: a ship can fly to one, find no FUEL and be stuck. A known one is taken first. A ship that stands where no such waypoint is in reach gets no target and is reported (`noExitInReach`), and no contract is discovered or accepted through it. This is judged at the fuel of the ship's flight mode (meta#545). Ships without a tank are not asked. |
 
 ```mermaid
 flowchart TD
@@ -395,11 +395,13 @@ selling, the buyer after which the cycle has earned the most per hour (meta#393)
   `cycle.transactOverheadHoursPrior`.
 - Fuel units are the rounded distance (at least 1) times this ship's measured
   fuel per distance in its current flight mode, else every ship's in that mode,
-  else 1. A ship without a tank burns none.
+  else what the game's rule says for the mode (BURN twice, else 1); a DRIFT
+  flight always counts 1 (meta#545). A ship without a tank burns none.
 - Buyers are taken in groups, and the first group with a buyer is ranked
   (meta#456): in one flight on the fuel aboard and can be left; over refuel stops
   and can be left; in one flight; over refuel stops. For a buyer over stops the
-  route length counts. A ship in DRIFT or BURN, or without a tank, takes a
+  route length counts. A mining ship outside CRUISE with a tank takes a buyer
+  it can go on from before any other, where one is in reach (meta#545). A ship outside CRUISE, or without a tank, takes a
   direct flight only.
 - If no buyer comes out above 0, the largest amount wins instead of the best rate.
 - With no priced buyer in reach, a market that only lists the good counts at price 0, so the cheapest flight wins and
@@ -481,7 +483,11 @@ It never sells the contract's good, also not above what is owed. Only a buyer it
 room, or some of the good to deliver, no trouble with a sale holds it up: it keeps the rest and works the contract.
 A sale failing for a passing reason (5xx, timeout, 429, a rejected credential) is tried three times first.
 With neither and no buyer, the contract is released, and for an hour the ship takes none while the same goods fill its
-hold. Nothing is jettisoned. A contract whose deadline has passed is given back, not bought for.
+hold. Nothing is jettisoned. Before every purchase, a contract whose deadline has passed is given back, not bought for
+(`contract_deadline_passed`), and so is one that cannot be delivered in time (`contract_deadline_unreachable`,
+meta#545): the flights of every load still owed (there, and back and there for each further one) in the ship's own mode,
+by the engine speed of the stored ship, for a part of a contract pays nothing. Every mode is judged so, CRUISE too. A
+stored ship without a speed is judged on the deadline alone. Goods aboard stay, as above.
 
 Each trip buys as much of the contract's good as the hold has room for,
 counting only that good toward what's still owed, and loops back to the market
@@ -1294,11 +1300,18 @@ Everything the implementation deliberately doesn't do yet, in one place.
   is always shortest. The search only does interesting work when the direct hop
   is out of fuel range. The stops it finds are flown, one action per tick
   (meta#457), by a ship in CRUISE; in another flight mode it flies straight.
-  The planner offers a contract by the same rule: one flight a leg outside
-  CRUISE, BURN at twice the distance in fuel, DRIFT at 1, STEALTH at the
-  distance (meta#490). BURN mining and scouting reach is judged so too.
+  The planner offers a contract, field or market by the same rule: one flight a
+  leg outside CRUISE, BURN at twice the distance in fuel, DRIFT at 1, STEALTH at
+  the distance (meta#490), the way out included, and the same figure is priced
+  (meta#545). The flight mode is the operator's: the autopilot never changes it.
   Discovery judges the route as in CRUISE, so no flight mode declines a
-  contract. BURN fuel is priced at the CRUISE rate. Before a purchase a
+  contract: a decline rests on the CRUISE figures over every reachable market. A
+  ship in another mode accepts one only from a market it can fly every load (by
+  the room left in its hold) and the way out from, at a profit there; else the
+  offer stays unseen (`contract_not_flyable`, once per mode) and the tick's
+  discovery goes on to the next idle ship, as it does for a stuck one. That ship
+  does not judge the offer again for an hour unless it moved, its fuel, mode or
+  cargo changed. Before a purchase a
   contract ship checks that it can fly to the delivery point in its flight
   mode, with a full tank too. If it cannot, it buys nothing and gives the contract back (`delivery_out_of_range`), and is not
   offered it again for a while; goods already aboard stay aboard, the contract

@@ -126,7 +126,7 @@ describe("contract purchase", () => {
   /** The market at 0, the delivery point 60 away: in range of a tank of 100 in CRUISE, not in BURN (120). */
   const getSystemWaypoints = (x = 60) => () =>
     Promise.resolve([
-      { symbol: "X1-MARKET", type: "PLANET", x: 0, y: 0, traits: [] },
+      { symbol: "X1-MARKET", type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
       { symbol: "X1-DEST", type: "PLANET", x, y: 0, traits: [] },
     ]);
   const clientsWith = (stubs: Parameters<typeof fakeGameClients>[0]) => fakeGameClients({ getSystemWaypoints: getSystemWaypoints(), getStoredMarkets, ...stubs });
@@ -268,9 +268,10 @@ describe("contract purchase", () => {
       expect(result).toMatchObject({ event: "delivery_out_of_range", giveBack: true, detail: { contractId: "C-1", destination: "X1-DEST" } });
     });
 
+    // meta#545: with the way out, the market and its FUEL again, inside the tank too.
     it("buys in BURN when the delivery is within the tank at the BURN rate", async () => {
       const purchase = bought();
-      expect(await attempt(burning(), 50, purchase)).toMatchObject({ event: "contract_purchase" });
+      expect(await attempt(burning(), 25, purchase)).toMatchObject({ event: "contract_purchase" });
       expect(purchase).toHaveBeenCalledTimes(1);
     });
 

@@ -348,14 +348,15 @@ describe("planned refuel stops are flown (meta#457)", () => {
     expect(rig.game.calls).not.toContain("getFreshMarket");
   });
 
-  it("flies straight in a flight mode other than CRUISE, with no waypoint read", async () => {
+  it("flies straight in a flight mode other than CRUISE, over no refuel stop", async () => {
     const game = world(rig, [HOME_PLACE, STOP_PLACE, { symbol: FAR, x: 90, market: true }]);
     rig.game.ship.nav = { ...rig.game.ship.nav, flightMode: "DRIFT" };
     await scoutTo(FAR);
     rig.game.calls.length = 0;
     await rig.tick();
     expect(game.moves).toEqual([`navigate->${FAR} from ${HOME}`]);
-    expect(rig.game.calls).not.toContain("getSystemWaypoints");
+    // meta#545: the waypoints are read in every mode, for the refuel before departure and the way out.
+    expect(rig.game.calls).not.toContain("getFreshMarket");
   });
 
   it("flies a sell leg of 62.4 on 62 fuel, the way the game charges it", async () => {
@@ -877,5 +878,140 @@ describe("only targets a ship can leave (meta#456)", () => {
       await ticks(1);
     }
     expect((await rig.events("planner_no_viable_target")).length).toBeLessThanOrEqual(2);
+  });
+});
+
+/** meta#545: a ship in a flight mode other than CRUISE, through whole runs. The world charges what the mode burns. */
+describe("other flight modes (meta#545)", () => {
+  const rig = new Rig();
+  beforeAll(() => rig.start());
+  afterAll(() => rig.stop());
+  beforeEach(() => rig.reset());
+  afterEach(() => rig.close());
+
+  const fly = async (done: () => boolean | Promise<boolean>, ticks = 60): Promise<void> => {
+    for (let i = 0; i < ticks && !(await done()); i++) {
+      await rig.tick();
+      rig.clock.advance(STEP_MS);
+    }
+  };
+  const fulfilled = async () => (await rig.events("contract_fulfilled")).length > 0;
+  const owing = (units: number, status: "accepted" | null = "accepted", deadline = "2026-06-01T00:00:00Z") => {
+    const contract = contractOf("C-1");
+    contract.terms.deadline = deadline;
+    contract.terms.deliver[0].unitsRequired = units;
+    rig.game.offered = [{ ...contract, accepted: status !== null }];
+    if (status === null) return Promise.resolve();
+    return new ContractRepo(rig.pool, rig.clock).record({
+      contractId: "C-1",
+      tradeSymbol: "IRON_ORE",
+      destinationWaypoint: DEST,
+      unitsRequired: units,
+      totalPayment: 20_000,
+      status,
+      expectedProfit: 15_000,
+      cycleHours: 1,
+      travelDistance: 50,
+      procurementMarket: MARKET,
+      operatorAccepted: false,
+    });
+  };
+  const inMode = (flightMode: string, places: Place[], at = HOME, fuel = 100) => {
+    const game = world(rig, places, fuel);
+    rig.game.ship.nav = { ...rig.game.ship.nav, waypointSymbol: at, flightMode };
+    // Only MARKET trades the good.
+    const stored = rig.game.clients.getStoredMarkets;
+    rig.game.clients.getStoredMarkets = async (system) =>
+      (await stored(system)).map((row) => (row.symbol === MARKET ? row : { ...row, tradeGoods: [] }));
+    return game;
+  };
+  /** HOME sells FUEL, MARKET does not, DEST does: the way back to the market needs a refuel at DEST. */
+  const layout = (market: number, dest: number): Place[] => [HOME_PLACE, { symbol: MARKET, x: market, market: true }, { symbol: DEST, x: dest, fuel: true }];
+
+  it.each([
+    ["BURN", 10, 30],
+    ["STEALTH", 40, 90],
+    ["DRIFT", 40, 90],
+  ])("a %s ship flies both loads of a contract, refuelling where the check counted on it", async (mode, market, dest) => {
+    const game = inMode(mode, layout(market, dest));
+    await owing(20);
+    await rig.arm();
+    await fly(fulfilled);
+    expect(game.refused).toEqual([]);
+    expect(game.moves.filter((m) => m.startsWith("purchase"))).toHaveLength(2);
+    expect(await rig.events("contract_fulfilled")).toHaveLength(1);
+    expect(game.moves.includes(`refuel ${DEST}`)).toBe(mode !== "DRIFT");
+    expect(rig.game.ship.nav.flightMode).toBe(mode);
+  });
+
+  // No FUEL at MARKET or DEST. From MARKET with the fuel given: 10 to DEST, then 10 on to the only FUEL in reach.
+  it.each([
+    ["BURN", 39, false],
+    ["BURN", 40, true],
+    ["STEALTH", 19, false],
+    ["STEALTH", 20, true],
+    ["DRIFT", 1, false],
+    ["DRIFT", 2, true],
+  ])("a %s ship with %i fuel takes an accepted contract only with a way out", async (mode, fuel, taken) => {
+    const game = inMode(mode, [HOME_PLACE, { symbol: MARKET, x: 20, market: true }, { symbol: DEST, x: 30 }, { symbol: "X1-TEST-OUT", x: 40, fuel: true }], MARKET, fuel);
+    await owing(2);
+    await rig.arm();
+    await fly(async () => !taken || (await fulfilled()), taken ? 60 : 1);
+    await rig.tick(3);
+    expect(game.refused).toEqual([]);
+    expect(game.moves.includes(`purchase ${MARKET}`)).toBe(taken);
+    const rows = await rig.pool.query<{ status: string }>("SELECT status FROM contract WHERE contract_id = 'C-1'");
+    expect(rows.rows[0].status).toBe(taken ? "fulfilled" : "accepted");
+  });
+
+  // MARKET to DEST and back and to DEST again, then 10 to the exit, without FUEL on the way: 40 of distance.
+  it.each([
+    ["BURN", 79, 80],
+    ["STEALTH", 39, 40],
+    ["DRIFT", 3, 4],
+  ])("a %s ship does not accept a contract it cannot fly to the end, and does once it can", async (mode, fuel, enough) => {
+    const places = [{ symbol: MARKET, x: 0, market: true }, { symbol: DEST, x: 10 }, { symbol: "X1-TEST-OUT", x: 20, fuel: true }];
+    inMode(mode, [{ symbol: HOME, x: 500, fuel: true }, ...places], MARKET, fuel);
+    const accepted: string[] = [];
+    rig.game.clients.acceptContract = ((id: string) => {
+      accepted.push(id);
+      rig.game.offered = rig.game.offered.map((c) => ({ ...c, accepted: true }));
+      return Promise.resolve({});
+    }) as never;
+    await owing(20, null);
+    await rig.arm();
+    await rig.tick(3);
+    expect(accepted).toEqual([]);
+    expect((await rig.pool.query("SELECT 1 FROM contract")).rows).toEqual([]);
+    expect(await rig.events("contract_not_flyable")).toHaveLength(1);
+    rig.game.ship.fuel = { current: enough, capacity: 100 };
+    await rig.tick();
+    expect(accepted).toEqual(["C-1"]);
+  });
+
+  it.each([
+    ["DRIFT", 200, false],
+    ["DRIFT", 400, true],
+    ["CRUISE", 200, true],
+    ["BURN", 30, false],
+  ])("%s, %i s to the deadline at the market: bought only if it arrives in time", async (mode, seconds, buys) => {
+    // 30 units with an engine of 30: CRUISE 40 s, BURN 28 s plus one more, DRIFT 265 s.
+    const game = inMode(mode, [HOME_PLACE, { symbol: MARKET, x: 0, market: true }, { symbol: DEST, x: 30, fuel: true }], MARKET);
+    rig.game.ship.engine = { speed: mode === "BURN" ? 10 : 30 };
+    await owing(2, "accepted", new Date(rig.clock.now().getTime() + seconds * 1000).toISOString());
+    await rig.arm();
+    await rig.seed({ taskKind: "contract", phase: "CONTRACT_PURCHASE", contractId: "C-1", tradeSymbol: "IRON_ORE", marketWaypoint: MARKET, destinationWaypoint: DEST });
+    rig.game.ship.nav = { ...rig.game.ship.nav, status: "DOCKED" };
+    await rig.tick();
+    expect(game.moves.includes(`purchase ${MARKET}`)).toBe(buys);
+    expect(await rig.events("contract_deadline_unreachable")).toHaveLength(buys ? 0 : 1);
+    if (!buys) expect((await rig.one()).contractId).toBeNull();
+  });
+
+  it("a STEALTH ship is not sent to a field it cannot leave", async () => {
+    const game = inMode("STEALTH", [HOME_PLACE, { symbol: "X1-TEST-BELT", x: 60, type: "ASTEROID_FIELD" }]);
+    await rig.arm();
+    await rig.tick(3);
+    expect(game.moves.filter((m) => m.startsWith("navigate"))).toEqual([]);
   });
 });

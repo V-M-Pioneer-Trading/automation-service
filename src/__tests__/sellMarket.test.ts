@@ -181,7 +181,8 @@ describe("the sell market tick (meta#393)", () => {
       ["the fuel aboard changed", () => (rig.game.ship.fuel.current = 28)],
       ["the ship is elsewhere", () => (rig.game.ship.nav.waypointSymbol = FAR)],
       ["the cargo changed", () => (rig.game.ship.cargo = { units: 2, capacity: 2, inventory: [{ symbol: "IRON_ORE", units: 2 }] })],
-      ["the flight mode changed", () => (rig.game.ship.nav.flightMode = "DRIFT")],
+      // meta#545: not DRIFT, whose flight costs 1 and so reaches the buyer.
+      ["the flight mode changed", () => (rig.game.ship.nav.flightMode = "STEALTH")],
       ["the task row was written again", () => rig.seed({})],
     ])("picks again on the next tick when %s", async (_name, change) => {
       await stalled();

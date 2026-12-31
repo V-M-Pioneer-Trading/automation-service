@@ -1,6 +1,7 @@
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { Clock } from "./clock";
 import type { Contract, ShipSnapshot } from "./gameClients";
+import { legFuel } from "./routeCost";
 import { committedContractSpend } from "./scoring";
 
 export type ContractStatus = "declined" | "accepted" | "assigned" | "fulfilled";
@@ -204,7 +205,10 @@ export class ContractRepo {
    * shortcut: the fuel and refuel spends of mining and scout tasks in flight are not reserved (accepted on meta#198: small,
    * judged per target, no stored per-task cost); upgrade if the floor is ever breached by them.
    */
-  async committedSpend(fleet: readonly Pick<ShipSnapshot, "symbol" | "cargo">[]): Promise<number> {
+  async committedSpend(
+    fleet: readonly (Pick<ShipSnapshot, "symbol" | "cargo"> & { nav?: Pick<ShipSnapshot["nav"], "flightMode"> })[],
+    fuelPrice = 0
+  ): Promise<number> {
     if (fleet.length === 0) return 0;
     const ships = new Map(fleet.map((s) => [s.symbol, s]));
     const { rows } = await this.pool.query<{
@@ -214,8 +218,9 @@ export class ContractRepo {
       expected_profit: string | number;
       units_required: number;
       units_delivered: number;
+      travel_distance: string | number;
     }>(
-      `SELECT t.ship_symbol, c.trade_symbol, c.total_payment, c.expected_profit, c.units_required, t.units_delivered
+      `SELECT t.ship_symbol, c.trade_symbol, c.total_payment, c.expected_profit, c.units_required, t.units_delivered, c.travel_distance
          FROM contract c JOIN ship_task t ON t.contract_id = c.contract_id
         WHERE c.status = 'assigned' AND t.task_kind = 'contract' AND t.phase <> 'CONTRACT_FULFILL' AND t.ship_symbol = ANY($1)`,
       [[...ships.keys()]]
@@ -223,10 +228,14 @@ export class ContractRepo {
     return committedContractSpend(
       rows.map((r) => {
         const owed = r.units_required - r.units_delivered;
-        const held = ships.get(r.ship_symbol)?.cargo.inventory.find((i) => i.symbol === r.trade_symbol)?.units ?? 0;
+        const ship = ships.get(r.ship_symbol);
+        // meta#545: the row is priced at CRUISE; a ship whose mode burns more over the same way reserves that too.
+        const distance = Number(r.travel_distance);
+        const extraFuel = distance > 0 ? Math.max(0, legFuel(ship?.nav?.flightMode, distance) - distance) : 0;
+        const held = ship?.cargo.inventory.find((i) => i.symbol === r.trade_symbol)?.units ?? 0;
         return {
           totalPayment: Number(r.total_payment),
-          expectedProfit: Number(r.expected_profit),
+          expectedProfit: Number(r.expected_profit) - extraFuel * fuelPrice,
           unitsRequired: r.units_required,
           unitsToBuy: owed - Math.min(held, owed),
         };

@@ -2,6 +2,7 @@ import type { ContractRecord, ContractRepo, ContractStatus } from "./contractRep
 import type { EventLog } from "./eventLog";
 import { type Contract, type ShipSnapshot, type UnlabelledClients } from "./gameClients";
 import { acceptLabel } from "./workLabel";
+import { fliesStops } from "./taskFsm";
 import { contextOf, type ContractEvaluation, type Planner } from "./planner";
 import { isMarketplace, sellsFuel } from "./refuelPoints";
 import { deliverableRows } from "./goneContract";
@@ -32,8 +33,10 @@ export async function discoverAndEvaluateContracts(deps: {
   isArmedLive: () => boolean;
   /** Called after markets were read live, also when a read fails: what was read of the stored rows before is out of date. */
   onMarketsRead?: () => void;
+  /** A ship outside CRUISE left an offer for its mode, or is stuck: the pass is the next idle ship's (meta#545). */
+  onPassedOn?: () => void;
 }): Promise<void> {
-  const { contracts, events, clients, planner, ship, now, isArmedLive, onMarketsRead } = deps;
+  const { contracts, events, clients, planner, ship, now, isArmedLive, onMarketsRead, onPassedOn } = deps;
 
   const [offered, known] = await Promise.all([clients.getContracts(), contracts.knownIds()]);
 
@@ -52,7 +55,10 @@ export async function discoverAndEvaluateContracts(deps: {
   // assignable) and recorded as accepted without calling acceptContract
   // again; SpaceTraders already made that decision.
   const orphanedAccepted = offered.filter((c) => c.accepted && !c.fulfilled && !known.has(c.id));
-  const unseen = offered.filter((c) => !c.accepted && !c.fulfilled && !known.has(c.id));
+  const offers = offered.filter((c) => !c.accepted && !c.fulfilled && !known.has(c.id));
+  // meta#545: an offer this ship has left is not judged again while nothing of the ship changed: no market read for it.
+  const unseen = offers.filter((c) => !planner.hasLeft(ship, c.id, now));
+  if (unseen.length < offers.length) onPassedOn?.();
   if (orphanedAccepted.length === 0 && unseen.length === 0) return;
 
   // One context and one read of every market serve every evaluation below.
@@ -82,7 +88,11 @@ export async function discoverAndEvaluateContracts(deps: {
 
   // A ship the live markets show cannot get away accepts nothing (meta#500): the offers stay unseen, for another ship or
   // a later pass.
-  if (planner.holdIfStuck(ship, context.routeWaypoints, now)) return;
+  // A CRUISE ship ends the fleet's pass here, as before; outside it the next ship is asked (meta#545).
+  if (planner.holdIfStuck(ship, context.routeWaypoints, now)) {
+    if (!fliesStops(ship) && ship.fuel.capacity !== 0) onPassedOn?.();
+    return;
+  }
 
   // The reserve floor (meta#465) holds back what assigned contracts, and accepted ones nobody works yet, have still to
   // buy. An accepted row counts only while the game can still be delivered to it: the table keeps expired ones and
@@ -99,6 +109,7 @@ export async function discoverAndEvaluateContracts(deps: {
     if (!isArmedLive()) return;
     const evaluation = evaluate(contract);
     const profitable = evaluation.procurementMarket !== null && evaluation.expectedProfit > minProfitThreshold;
+    const { ownMode } = evaluation;
     const record = toRecord(contract, evaluation, "accepted");
     const { onAccepted } = contract.terms.payment;
     // The advance lands before anything is bought, so it counts toward the floor.
@@ -109,8 +120,30 @@ export async function discoverAndEvaluateContracts(deps: {
         currentCredits: credits + onAccepted - committed,
         reserveFloor: context.knobs["credit.reserveFloor"],
       });
+    // meta#545: what this ship cannot fly, or not at a profit in its mode, is not declined: a flight mode is the ship's
+    // state and a decline is permanent. The offer stays unseen, for another ship or a later pass.
+    const notInThisMode =
+      profitable &&
+      !breaches &&
+      ownMode !== undefined &&
+      (ownMode === null ||
+        ownMode.expectedProfit <= minProfitThreshold ||
+        contractBreachesReserveFloor({
+          contract: { ...toRecord(contract, ownMode.evaluation, "accepted"), expectedProfit: ownMode.expectedProfit },
+          currentCredits: credits + onAccepted - committed,
+          reserveFloor: context.knobs["credit.reserveFloor"],
+        }));
+    if (notInThisMode) {
+      onPassedOn?.();
+      if (planner.leave(ship, contract.id, now)) {
+        await events.append("contract_not_flyable", { shipSymbol: ship.symbol, contractId: contract.id, flightMode: ship.nav.flightMode });
+      }
+      continue;
+    }
     const accept = profitable && !breaches;
-    await events.append("contract_evaluated", { accepted: accept, ...evaluation.detail, ...(breaches ? { reason: "reserve-floor" } : {}) });
+    // A decline rests on the CRUISE baseline over every reachable market; an accept takes the market this ship can fly.
+    const taken = accept && ownMode != null ? ownMode.evaluation : evaluation;
+    await events.append("contract_evaluated", { accepted: accept, ...taken.detail, ...(breaches ? { reason: "reserve-floor" } : {}) });
 
     if (!accept) {
       await contracts.record({ ...record, status: "declined", ...(breaches ? { declineReason: "reserve-floor" as const } : {}) });
@@ -118,9 +151,10 @@ export async function discoverAndEvaluateContracts(deps: {
     }
     // Checked again right before the spend: the evaluation event above is an await a Pause can land in.
     if (!isArmedLive()) return;
-    await clients.forWork(acceptLabel(record)).acceptContract(contract.id);
-    await contracts.record(record);
-    committed += committedContractSpend([{ ...record, unitsToBuy: record.unitsRequired }]);
+    const chosen = toRecord(contract, taken, "accepted");
+    await clients.forWork(acceptLabel(chosen)).acceptContract(contract.id);
+    await contracts.record(chosen);
+    committed += committedContractSpend([{ ...chosen, unitsToBuy: chosen.unitsRequired }]);
     credits += onAccepted;
     // The advance is real credits arriving now, so it is logged the same way the
     // balance is at fulfilment — see fleetEvents.ts. `expectedProfit` is the
@@ -128,7 +162,7 @@ export async function discoverAndEvaluateContracts(deps: {
     // in for it.
     await events.append("contract_accepted", {
       contractId: contract.id,
-      expectedProfit: evaluation.expectedProfit,
+      expectedProfit: taken.expectedProfit,
       payment: onAccepted,
     });
   }

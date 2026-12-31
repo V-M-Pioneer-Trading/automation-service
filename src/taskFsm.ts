@@ -3,7 +3,7 @@ import type { HandWork } from "./contractHandWork";
 import type { GameClients, MarketData, NavRoute, ShipSnapshot } from "./gameClients";
 import { UpstreamCallError } from "./gameClients";
 import { sellsFuel, storedRefuelPoints } from "./refuelPoints";
-import { planTrip, planTripOut, straightTrip, toRouteWaypoints, type TripPlan } from "./routeCost";
+import { planTrip, planTripOut, straightTrip, straightTripOut, toRouteWaypoints, type TripPlan } from "./routeCost";
 import type { ShipTask, TaskPhase } from "./shipTaskRepo";
 
 /**
@@ -239,19 +239,29 @@ export const fliesStops = ({ fuel, nav }: ShipSnapshot): boolean => fuel.capacit
  */
 export const tripOf = (ship: ShipSnapshot): typeof planTrip => (fliesStops(ship) ? planTrip : straightTrip(ship.nav.flightMode));
 
+/** `tripOf` with a way out after the last target (meta#456), in this ship's flight mode (meta#545). */
+export const tripOutOf = (ship: ShipSnapshot): typeof planTrip => (fliesStops(ship) ? planTripOut : straightTripOut(ship.nav.flightMode));
+
 /**
- * The trip from where the ship is through `targets`, with the refuel stops it takes (meta#457), and no exit asked for:
- * the check before a purchase. Stored reads only: the system's waypoints, and the marketplaces' rows when the fuel
- * aboard alone does not do. No route throws, before any game call; where a row could not be read it throws that read's
- * error, so an outage is not blamed on the target.
+ * The trip from where the ship is through `targets`: the check before a purchase. In CRUISE with the refuel stops it
+ * takes (meta#457) and no exit asked for; in any other mode with a way out, for nothing there would refuel a ship on the
+ * way (meta#545). Stored reads only: the system's waypoints, and the marketplaces' rows. No route throws, before any
+ * game call; where a row could not be read it throws that read's error, so an outage is not blamed on the target.
  */
 export async function plannedTrip({ ship, clients }: TaskContext, targets: string[]): Promise<TripPlan> {
   const waypoints = await clients.getSystemWaypoints(ship.nav.systemSymbol);
   const plan = (refuelPoints: ReadonlySet<string>): TripPlan | null =>
     tripOf(ship)(toRouteWaypoints(waypoints, refuelPoints), ship.nav.waypointSymbol, targets, ship.fuel.current, ship.fuel.capacity);
+  const unread: UpstreamCallError[] = [];
+  if (ship.fuel.capacity !== 0 && !fliesStops(ship)) {
+    const rows = await storedRefuelPoints(clients, ship.nav.systemSymbol, waypoints, (err) => unread.push(err));
+    const map = toRouteWaypoints(waypoints, rows.refuelPoints, rows.unread);
+    const out = tripOutOf(ship)(map, ship.nav.waypointSymbol, targets, ship.fuel.current, ship.fuel.capacity);
+    if (out !== null) return out;
+    throw unread.at(0) ?? noRoute(ship, targets);
+  }
   const direct = plan(new Set());
   if (direct !== null) return direct;
-  const unread: UpstreamCallError[] = [];
   if (fliesStops(ship)) {
     const { refuelPoints } = await storedRefuelPoints(clients, ship.nav.systemSymbol, waypoints, (err) => unread.push(err));
     const viaStops = plan(refuelPoints);
@@ -287,7 +297,7 @@ async function tripOnward(
   const unread: UpstreamCallError[] = [];
   const rows = await storedRefuelPoints(clients, ship.nav.systemSymbol, waypoints, (err) => unread.push(err));
   const map = toRouteWaypoints(waypoints, rows.refuelPoints, rows.unread);
-  const attempts = exit === "required" ? [planTripOut] : [planTripOut, planTrip];
+  const attempts = exit === "required" ? [tripOutOf(ship)] : [tripOutOf(ship), tripOf(ship)];
   for (const attempt of attempts) {
     for (const through of [targets, fallback]) {
       const trip = attempt(map, ship.nav.waypointSymbol, through, ship.fuel.current, ship.fuel.capacity);
@@ -306,7 +316,8 @@ export const isAt = ({ nav }: ShipSnapshot, waypoint: string | null): boolean =>
  * A destination further than the fuel reaches is flown in hops over refuel points (meta#457), one action at a time
  * too: dock, refuel, orbit, navigate to the next one. `onward` is where the ship goes after this flight, so the stops
  * leave it able to; `needed` is the part of it that must be flyable, where all of it is not (meta#465). `exit` says whether the
- * ship must be able to leave again (meta#456). Only CRUISE plans stops: the trip function counts one fuel per distance.
+ * ship must be able to leave again (meta#456). Only CRUISE plans stops; in every mode the ship refuels here first where
+ * the trip needs more than is aboard (meta#545).
  * Null while the ship is in flight to somewhere other than `destination`: nothing to do until it lands.
  */
 export async function travelTo(
@@ -338,7 +349,7 @@ export async function travelTo(
     };
   }
   let hop = destination;
-  if (fliesStops(ship)) {
+  if (ship.fuel.capacity !== 0) {
     const trip = await tripOnward(ctx, [destination, ...onward], [destination, ...needed], exit);
     if (trip.fuelNeeded > ship.fuel.current) return (await dockIfNeeded(ctx, prefix)) ?? refuelShip(ctx, prefix);
     hop = trip.nextHop ?? destination;

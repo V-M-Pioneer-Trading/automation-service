@@ -378,6 +378,20 @@ describe("planner and purchase check agree for every flight mode (meta#490)", ()
     expect(evaluate(mode)).toMatchObject({ procurementMarket: "X1-MARKET", expectedProfit: evaluate("CRUISE").expectedProfit });
   });
 
+  // meta#545: the same trip costs a BURN ship the distance once more in fuel, at the model's price.
+  it("the expected profit of the same trip is lower in BURN by the extra fuel", async () => {
+    destination = 40;
+    const context = await planner.loadContext("X1", []);
+    const worth = (flightMode: string) => {
+      const { options } = planner.evaluateShip({ ship: flying(flightMode), task: null, taskContract: null, context, accepted: [record], marketIntel: [], claimedMarkets: new Set(), now: NOW });
+      return options.find((o) => o.kind === "contract")?.creditsPerHour ?? NaN;
+    };
+    const hours = 40 / context.model.speedUnitsPerHour + context.model.transactOverheadHours;
+    expect((worth("CRUISE") - worth("BURN")) * hours).toBeCloseTo(40 * context.model.fuelCreditsPerUnitDistance, 0);
+    expect(worth("STEALTH")).toBe(worth("CRUISE"));
+    expect(worth("DRIFT")).toBeGreaterThan(worth("CRUISE"));
+  });
+
   it("a BURN ship does not mine a field more than half a tank away", async () => {
     destination = 60;
     const context = await planner.loadContext("X1", []);

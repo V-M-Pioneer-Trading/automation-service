@@ -44,6 +44,26 @@ const legDistance = (a: RouteWaypoint, b: RouteWaypoint): number => Math.hypot(a
 export const hopFuel = (distance: number): number => Math.max(1, Math.round(distance));
 
 /**
+ * What one flight burns in `mode` (meta#545): CRUISE and STEALTH `units`, BURN twice that, DRIFT 1 however far. The one
+ * formula: a flight's charge passes `hopFuel(distance)` (so BURN is at least 2), a price passes the distance itself.
+ * The game's published rule: https://github.com/SpaceTradersAPI/api-docs/wiki/Travel-Fuel-and-Time
+ */
+export const legFuel = (mode: string | undefined, units: number): number => (mode === "DRIFT" ? 1 : (mode === "BURN" ? 2 : 1) * units);
+
+const TIME_MULTIPLIER: Partial<Record<string, number>> = { DRIFT: 250, BURN: 12.5, STEALTH: 30 };
+
+/**
+ * What a trip of `distance` through `targets` burns in `mode` (meta#545), to be priced: DRIFT 1 for every flight, else
+ * by the distance. Only CRUISE flies stops, where the distance is all that counts.
+ */
+export const tripFuel = (mode: string | undefined, from: string, targets: string[], distance: number): number =>
+  mode === "DRIFT" ? targets.filter((target, i) => target !== (targets[i - 1] ?? from)).length : legFuel(mode, distance);
+
+/** Seconds one flight of `distance` takes in `mode` with an engine of `speed`, by the same published rule. */
+export const travelSeconds = (mode: string | undefined, distance: number, speed: number): number =>
+  Math.round((hopFuel(distance) * (TIME_MULTIPLIER[mode ?? "CRUISE"] ?? 25)) / speed + 15);
+
+/**
  * Shortest reachable path between two waypoints, respecting fuel.
  *
  * Worth knowing what this actually does, because the name oversells it: in
@@ -231,14 +251,10 @@ export function planTrip(waypoints: RouteWaypoint[], from: string, targets: stri
 
 /*
  * meta#490: only CRUISE plans refuel stops (`fliesStops`). In every other mode the ship flies each leg straight, on what
- * is aboard, and is full again only where FUEL is sold (`hasFuelStation`).
+ * is aboard, and is full again only where FUEL is sold (`hasFuelStation`), where travel refuels it (meta#545).
  */
 
-/** The fuel one straight flight burns in `mode`: BURN twice the distance, DRIFT 1 however far, else the distance. */
-const straightFuel = (mode: string | undefined, distance: number): number =>
-  mode === "DRIFT" ? 1 : (mode === "BURN" ? 2 : 1) * hopFuel(distance);
-
-/** The one straight flight to `to`, or null. `distance` and `fuelUsed` stay unburnt distance, as the planner prices fuel. */
+/** The one straight flight to `to`, or null. */
 export function straightRoute(mode: string | undefined, waypoints: RouteWaypoint[], from: string, to: string, fuel: number, tank: number): RouteResult | null {
   const origin = waypoints.find((w) => w.symbol === from);
   const target = waypoints.find((w) => w.symbol === to);
@@ -246,8 +262,9 @@ export function straightRoute(mode: string | undefined, waypoints: RouteWaypoint
   const aboard = origin.hasFuelStation ? tank : fuel;
   if (from === to) return { distance: 0, fuelUsed: 0, fuelLeft: aboard, hops: [] };
   const distance = legDistance(origin, target);
-  const burnt = tank === 0 ? 0 : straightFuel(mode, distance);
-  return burnt > aboard ? null : { distance, fuelUsed: tank === 0 ? 0 : distance, fuelLeft: aboard - burnt, hops: [{ symbol: to, fuel: burnt }] };
+  const burnt = tank === 0 ? 0 : legFuel(mode, hopFuel(distance));
+  const fuelUsed = tank === 0 ? 0 : legFuel(mode, distance);
+  return burnt > aboard ? null : { distance, fuelUsed, fuelLeft: aboard - burnt, hops: [{ symbol: to, fuel: burnt }] };
 }
 
 /** `planTrip` for a ship that flies straight in `mode`: `targets` one flight after the other. */
@@ -257,8 +274,37 @@ export const straightTrip =
     const leg: Leg = (a, b, aboard) => straightRoute(mode, waypoints, a, b, aboard, tank);
     const route = walk(from, targets, fuel, leg, leg);
     if (route === null) return null;
-    return { distance: route.distance, nextHop: route.hops.at(0)?.symbol ?? null, fuelNeeded: route.hops.at(0)?.fuel ?? 0 };
+    const { distance, hops } = route;
+    return { distance, nextHop: hops.at(0)?.symbol ?? null, fuelNeeded: fuelToRefuel(waypoints, hops) };
   };
+
+/** `planTripOut` for a ship that flies straight in `mode` (meta#545). */
+export const straightTripOut =
+  (mode: string | undefined): typeof planTrip =>
+  (waypoints, from, targets, fuel, tank) =>
+    withExit(straightTrip(mode), mode, waypoints, from, targets, fuel, tank);
+
+/** `trip` through `targets` and on to an exit; `distance` leaves that flight out, `fuelNeeded` counts it. */
+function withExit(
+  trip: typeof planTrip,
+  mode: string | undefined,
+  waypoints: RouteWaypoint[],
+  from: string,
+  targets: string[],
+  fuel: number,
+  tank: number
+): TripPlan | null {
+  const last = waypoints.find((w) => w.symbol === targets.at(-1));
+  if (last === undefined) return null;
+  if (tank === 0) return trip(waypoints, from, targets, fuel, tank);
+  for (const exit of exitsFrom(waypoints, last, mode)) {
+    if (exit.fuel === 0) return trip(waypoints, from, targets, fuel, tank);
+    const out = trip(waypoints, from, [...targets, exit.symbol], fuel, tank);
+    // The exit is one flight from the last target, so that flight is all it added.
+    if (out !== null) return { ...out, distance: out.distance - exit.distance };
+  }
+  return null;
+}
 
 /** The fuel `hops` burn up to and into the first refuel point, or to their end. */
 function fuelToRefuel(waypoints: RouteWaypoint[], hops: RouteHop[]): number {
@@ -277,12 +323,12 @@ function fuelToRefuel(waypoints: RouteWaypoint[], hops: RouteHop[]): number {
  */
 
 /** The exits to try after `target`: the nearest known one, then the nearest unread marketplace. Fuel 0: `target` itself. */
-function exitsFrom(waypoints: RouteWaypoint[], target: RouteWaypoint): (RouteHop & { distance: number })[] {
+function exitsFrom(waypoints: RouteWaypoint[], target: RouteWaypoint, mode?: string): (RouteHop & { distance: number })[] {
   const nearest = (candidates: RouteWaypoint[]) =>
     candidates
       .map((w) => {
         const distance = legDistance(target, w);
-        return { symbol: w.symbol, distance, fuel: w.symbol === target.symbol ? 0 : hopFuel(distance) };
+        return { symbol: w.symbol, distance, fuel: w.symbol === target.symbol ? 0 : legFuel(mode, hopFuel(distance)) };
       })
       .sort((a, b) => a.distance - b.distance)
       .slice(0, 1);
@@ -332,19 +378,15 @@ export function planTripOut(waypoints: RouteWaypoint[], from: string, targets: s
     if (typeof out === "string") return null;
     return { distance: out.route.distance, nextHop: out.route.hops.at(0)?.symbol ?? null, fuelNeeded: out.fuelNeeded };
   }
-  if (tank === 0) return planTrip(waypoints, from, targets, fuel, tank);
-  for (const exit of exitsFrom(waypoints, last)) {
-    if (exit.fuel === 0) return planTrip(waypoints, from, targets, fuel, tank);
-    const trip = planTrip(waypoints, from, [...targets, exit.symbol], fuel, tank);
-    // The exit is one flight from the last target, so that flight's length is all it added.
-    if (trip !== null) return { ...trip, distance: trip.distance - exit.distance };
-  }
-  return null;
+  return withExit(planTrip, "CRUISE", waypoints, from, targets, fuel, tank);
 }
 
-/** Is any exit one flight from where the ship is, on the fuel aboard? False: it stands where it cannot get away. */
-export function exitInReach(waypoints: RouteWaypoint[], at: string, fuel: number): boolean {
+/**
+ * Can the ship go on from `at` with `fuel` in its `mode`: is any exit one flight away? False: it cannot get away from
+ * there (meta#456, meta#545).
+ */
+export function exitInReach(waypoints: RouteWaypoint[], at: string, fuel: number, mode?: string): boolean {
   const here = waypoints.find((w) => w.symbol === at);
   if (here === undefined) return false;
-  return waypoints.some((w) => (w.hasFuelStation || w.mayHaveFuel) && (w.symbol === at || hopFuel(legDistance(here, w)) <= fuel));
+  return waypoints.some((w) => (w.hasFuelStation || w.mayHaveFuel) && (w.symbol === at || legFuel(mode, hopFuel(legDistance(here, w))) <= fuel));
 }

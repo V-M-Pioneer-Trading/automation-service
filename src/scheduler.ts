@@ -655,8 +655,7 @@ export class FleetScheduler {
       if (!walk.discovered && cannotDo(ship, "contract") === null && (await this.deps.planner.canGetAway(ship, walk.systems, this.deps.clock.now()))) {
         const fresh = await tasks.get(shipSymbol);
         if (fresh !== null && mayDiscoverWith(fresh, ship)) {
-          walk.discovered = true;
-          await this.discoverContracts(ship, walk);
+          walk.discovered = await this.discoverContracts(ship, walk);
         }
       }
       const plannerWalk = await this.plannerWalkOf(walk);
@@ -905,6 +904,7 @@ export class FleetScheduler {
       overheadHours: priors.transactOverheadHoursPrior,
       fuelPerDistance: fuel.rate,
       fuelRateSource: fuel.source,
+      flightMode: ship.nav.flightMode,
     };
   }
 
@@ -1018,20 +1018,14 @@ export class FleetScheduler {
     // all pinned away from contracts, or only probes, must not cause an accept. One pass for the tick, before the walk's
     // planner read when the replan opens the walk, so that read sees what discovery accepted.
     // Nor one that stands where it cannot get away (meta#456): the next that may and can takes the pass.
-    let taker: (typeof plannable)[number] | undefined;
-    for (const candidate of plannable) {
-      if (mayDiscoverWith(candidate.task, candidate.ship) && (await this.deps.planner.canGetAway(candidate.ship, walk.systems, this.deps.clock.now()))) {
-        taker = candidate;
-        break;
-      }
-    }
-    if (taker !== undefined) {
+    // Nor does a ship outside CRUISE that left an offer for its mode use it up (meta#545).
+    for (const { task, ship } of plannable) {
+      if (!mayDiscoverWith(task, ship) || !(await this.deps.planner.canGetAway(ship, walk.systems, this.deps.clock.now()))) continue;
       // The pin is read again right before it.
-      const fresh = await this.deps.tasks.get(taker.task.shipSymbol);
-      if (fresh !== null && mayDiscoverWith(fresh, taker.ship)) {
-        walk.discovered = true;
-        await this.discoverContracts(taker.ship, walk);
-      }
+      const fresh = await this.deps.tasks.get(task.shipSymbol);
+      if (fresh === null || !mayDiscoverWith(fresh, ship)) break;
+      walk.discovered = await this.discoverContracts(ship, walk);
+      if (walk.discovered) break;
     }
     const plannerWalk = plannable.length > 0 ? await this.plannerWalkOf(walk) : null;
     // Greedy in walk order (meta#198 W5): each decision reads the spend the earlier ones committed. Each assignment's
@@ -1137,15 +1131,19 @@ export class FleetScheduler {
    * A failure here must not block mining: contracts are additive, never a
    * dependency.
    */
-  private async discoverContracts(ship: ShipSnapshot, walk: Walk): Promise<void> {
+  /** True when this used up the tick's pass: false only where the next ship is to be asked (meta#545). */
+  private async discoverContracts(ship: ShipSnapshot, walk: Walk): Promise<boolean> {
     const { clients, planner, events, contracts } = this.deps;
     try {
-      await discoverAndEvaluateContracts({ contracts, events, clients, planner, ship, now: this.deps.clock.now(), isArmedLive: () => this.isArmedLive(), onMarketsRead: () => { walk.systems.clear(); } });
+      let passedOn = false;
+      await discoverAndEvaluateContracts({ contracts, events, clients, planner, ship, now: this.deps.clock.now(), isArmedLive: () => this.isArmedLive(), onMarketsRead: () => { walk.systems.clear(); }, onPassedOn: () => { passedOn = true; } });
+      return !passedOn;
     } catch (err) {
       await events.append("contract_discovery_error", {
         request: logFailure("contract_discovery_error", err),
         failureKind: verdictOf(err),
       });
+      return true;
     }
   }
 
