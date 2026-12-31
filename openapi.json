@@ -797,7 +797,7 @@
               }
             ],
             "nullable": true,
-            "description": "Null before the first count was kept."
+            "description": "Null when nobody read the site within the last 6 hours."
           }
         },
         "required": [

@@ -137,7 +137,7 @@ export interface ConstructionMaterial {
   seller: ConstructionSeller | null;
   /** Set when `unknown`: how many markets of the system have no stored prices. */
   unreadMarkets: number | null;
-  /** Null before the first count was kept. */
+  /** Null when nobody read the site within the last 6 hours. */
   supplied: ConstructionSupplied | null;
 }
 
