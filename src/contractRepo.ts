@@ -89,6 +89,13 @@ export class ContractRepo {
     );
   }
 
+  /** Counts what a purchase cost against the contract (meta#607). Only ever adds. */
+  async addGoodsSpent(contractId: string, credits: number): Promise<void> {
+    // An answer without a figure must not fail the save of the purchase it came with.
+    if (!Number.isFinite(credits)) return;
+    await this.pool.query("UPDATE contract SET goods_spent = goods_spent + $2 WHERE contract_id = $1", [contractId, Math.max(0, Math.ceil(credits))]);
+  }
+
   /**
    * Takes an accepted contract for a ship (meta#279) and returns the row as it is
    * now, or null when it is no longer `accepted`. The planner picked it from a

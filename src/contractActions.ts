@@ -321,6 +321,7 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
     task: { ...task, tradeSymbol, ...(volume === null ? {} : { paidUnitPrice: totalPrice / batch }) },
     event: "contract_purchase",
     detail: { shipSymbol: task.shipSymbol, tradeSymbol, units: batch, totalPrice },
+    spent: totalPrice,
     ...(more ? { moreToBuy: true } : {}),
   };
   return more ? stay(result) : done(result);

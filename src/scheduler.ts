@@ -667,6 +667,10 @@ export class FleetScheduler {
       }
       // Nothing bought, or another batch to come: the next purchase may be sent.
       if (open.action === "buy" && (!settled.happened || open.more)) await clearPurchaseMark(client, shipSymbol);
+      // meta#607: the contract's money is spent whatever became of the cycle. The note's price, the answer being lost.
+      if (open.action === "buy" && settled.happened && open.contractId !== null && open.price !== null) {
+        await new ContractRepo(client, clock).addGoodsSpent(open.contractId, settled.units * open.price);
+      }
       await new EventLog(client, clock).append("trade_unclear_settled", {
         shipSymbol,
         action: open.action,
@@ -924,6 +928,10 @@ export class FleetScheduler {
       await withTransaction(this.deps.pool, async (client) => {
         await new ShipTaskRepo(client, this.deps.clock).save(saved);
         await answerTradeNote(client, shipSymbol);
+        // With the answer (meta#607): a note left unanswered is booked by the gate instead, once.
+        if (result.spent !== undefined && task.contractId !== null) {
+          await new ContractRepo(client, this.deps.clock).addGoodsSpent(task.contractId, result.spent);
+        }
       });
     }
     noteDelivered(walk, task, result.task);

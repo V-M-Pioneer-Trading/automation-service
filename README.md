@@ -509,6 +509,10 @@ CONTRACT_DELIVER                deliver
 CONTRACT_FULFILL                fulfil, end
 ```
 
+Every purchase for a contract adds its cost to `contract.goods_spent`: the price the game answered, or, after a lost
+answer, the price on the note once the copy shows the goods (no price on the note: nothing is added). It only grows,
+also when the contract goes back and is taken again, and for one accepted by hand. Nothing acts on it yet (meta#607).
+
 ### A contract that can no longer be delivered (meta#601)
 
 When a delivery or a fulfil is refused and the stored copy shows the contract past its deadline, or no longer lists it,
