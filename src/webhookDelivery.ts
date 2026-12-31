@@ -97,6 +97,13 @@ const SUMMARIES: Record<string, (d: Record<string, unknown>) => string> = {
     const phase = token(d.phase);
     return parts(when(`ship ${String(ship)}`, ship), when(`idle ${String(idle)} min`, idle), when(`threshold ${String(limit)} min`, limit), when(`phase ${String(phase)}`, phase));
   },
+  ship_condition_low: (d) => {
+    const ship = token(d.shipSymbol);
+    const part = token(d.part);
+    const condition = num(d.conditionPercent);
+    const limit = num(d.thresholdPercent);
+    return parts(when(`ship ${String(ship)}`, ship), when(`${String(part)} at ${String(condition)}%`, part, condition), when(`threshold ${String(limit)}%`, limit));
+  },
   earnings_stalled: (d) => {
     const reasons = Array.isArray(d.reasons) ? d.reasons.map(token).filter((r): r is string => r !== null) : [];
     return reasons.length === 0 ? "" : `reasons ${reasons.join(" ")}`;

@@ -50,6 +50,7 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
     request: "GET /api/agent/v1/ships/VMPT-1: 403 (code 4214)",
     consecutiveFailures: 5,
   },
+  ship_condition_low: { shipSymbol: "VMPT-1", part: "engine", conditionPercent: 41, thresholdPercent: 50 },
   autopilot_resumed_in_shadow: {
     message: "autopilot resumed in shadow after restart; was live; re-arm live to continue trading",
     was: { status: "armed", mode: "live" },
@@ -67,6 +68,7 @@ const EXPECTED_SUMMARIES: Record<string, string> = {
   error_rate: "error rate 25.0%, threshold 10.0%, 2 of 8 events, over 5 min",
   market_stale: "market `X1-AB12-C3`, 45 min since read, threshold 30 min",
   repeated_denied: "ship `VMPT-1`, source `tick`, 5 denied in a row",
+  ship_condition_low: "ship `VMPT-1`, `engine` at 41%, threshold 50%",
   autopilot_resumed_in_shadow: "was `armed` `live`, now shadow; re-arm live to continue trading",
 };
 

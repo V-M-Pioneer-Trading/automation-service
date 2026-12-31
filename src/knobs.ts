@@ -279,6 +279,16 @@ export const KNOB_DEFINITIONS = [
     description: "Minutes between full reconciles of the stored copy with the game. 0 switches the timer off.",
   },
   {
+    name: "anomaly.shipConditionPercent",
+    class: "alert",
+    default: 50,
+    min: 0,
+    max: 100,
+    description:
+      "A ship whose frame, reactor or engine condition is under this percentage is a problem (ship_condition_low). " +
+      "0 switches the check off. Nothing is repaired.",
+  },
+  {
     name: "anomaly.dedupeCooldownMinutes",
     class: "alert",
     default: 15,

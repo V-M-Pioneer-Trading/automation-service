@@ -51,9 +51,11 @@ export interface ShipSnapshot {
   fuel: { current: number; capacity: number };
   cargo: { units: number; capacity: number; inventory: { symbol: string; units: number }[] };
   /** Present on a real SpaceTraders ship; absent in older stubs, hence optional. */
-  engine?: { symbol?: string; speed?: number };
+  engine?: { symbol?: string; speed?: number; condition?: number };
   /** Absent in older stubs, hence optional. */
-  frame?: { symbol?: string };
+  frame?: { symbol?: string; condition?: number };
+  /** `condition` of the three parts is a fraction, 0 to 1, as the game sends it (meta#527). */
+  reactor?: { condition?: number };
   /** Absent or null when the copy does not carry mounts: unknown, which `cannotDo` reads as capable. `[]` is a ship with none. */
   mounts?: { symbol: string }[] | null;
 }

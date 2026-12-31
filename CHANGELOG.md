@@ -8,6 +8,12 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## A worn ship is a problem (meta#527)
+
+- New anomaly `ship_condition_low` and knob `anomaly.shipConditionPercent` (default 50, 0 = off), from the stored ship copy.
+- It asks for no replan, unlike the other anomalies: no ship changes its work because of wear.
+- Nothing is repaired. Automatic repair waits for observations of what a low condition costs.
+
 ## The autopilot asks for a new contract (meta#511)
 
 - When the game holds no contract, Live asks for one with a ship already at a faction waypoint. Shadow says that it would, and `POST /autopilot/contracts/negotiate` sends it.
