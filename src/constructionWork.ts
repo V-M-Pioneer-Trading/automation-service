@@ -1,6 +1,6 @@
 /** @file The `ConstructionGuard` of one ship's step (meta#589): stored data and our own tables, never the game. */
 
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { Clock } from "./clock";
 import { blockMaterial, ConstructionRepo } from "./construction";
 import type { ConstructionGuard, SiteFacts } from "./constructionActions";
@@ -23,6 +23,22 @@ export interface ConstructionStep {
 
 /** A waypoint's system: its symbol without the last part. */
 const systemOf = (waypoint: string): string => waypoint.split("-").slice(0, 2).join("-");
+
+/**
+ * The units of a material other ships still mean to bring, or have sent without an answer. The second stay counted after
+ * their ship left the site, until the trade gate settles its note (meta#606): then the count or a block shows them.
+ */
+export async function takenByOthers(db: Pool | PoolClient, waypoint: string, tradeSymbol: string, shipSymbol: string | null): Promise<number> {
+  const { rows } = await db.query<{ taken: string }>(
+    `SELECT COALESCE(SUM(GREATEST(
+       CASE WHEN construction_site = $1 AND trade_symbol = $2 AND task_kind = 'construction' THEN construction_units END,
+       CASE WHEN trade_note->>'action' = 'supply' AND trade_note->>'waypoint' = $1 AND trade_note->>'good' = $2
+         AND NOT (trade_note->>'answered')::boolean THEN (trade_note->>'units')::int END
+     )), 0) AS taken FROM ship_task WHERE ship_symbol IS DISTINCT FROM $3`,
+    [waypoint, tradeSymbol, shipSymbol]
+  );
+  return Number(rows[0].taken);
+}
 
 export function constructionGuard(step: ConstructionStep): ConstructionGuard {
   const { pool, clock, clients, task, ship, fleet } = step;
@@ -80,12 +96,8 @@ export function constructionGuard(step: ConstructionStep): ConstructionGuard {
       return withTransaction(pool, async (client) => {
         // One ship at a time per system, so two can never take the same units.
         await client.query("SELECT 1 FROM construction_setting WHERE system_symbol = $1 FOR UPDATE", [systemOf(waypoint)]);
-        const { rows } = await client.query<{ taken: string }>(
-          `SELECT COALESCE(SUM(construction_units), 0) AS taken FROM ship_task
-            WHERE construction_site = $1 AND trade_symbol = $2 AND task_kind = 'construction' AND ship_symbol <> $3`,
-          [waypoint, tradeSymbol, ship.symbol]
-        );
-        const units = Math.max(0, Math.min(want, remaining - Number(rows[0].taken)));
+        const taken = await takenByOthers(client, waypoint, tradeSymbol, ship.symbol);
+        const units = Math.max(0, Math.min(want, remaining - taken));
         await client.query("UPDATE ship_task SET construction_units = $2, construction_price = $3 WHERE ship_symbol = $1", [
           ship.symbol,
           units,
