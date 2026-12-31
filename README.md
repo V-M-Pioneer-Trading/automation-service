@@ -429,6 +429,8 @@ route through it to the destination, `profit = payment − procurement − trave
 Travel counts every trip the load needs with the ship's hold (meta#465): ship to
 market to destination, then back and forth for each further load. The estimate
 uses the one price the goods have when the contract is evaluated.
+The prices are the stored market rows, at any age (meta#480); only a market
+nobody has stored is read from the game, and the price's age is not logged.
 
 Anything clearing `contract.minProfitThreshold` is accepted on the spot, unless
 its cost would take the credits below `credit.reserveFloor`: the balance plus the

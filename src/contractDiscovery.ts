@@ -30,7 +30,7 @@ export async function discoverAndEvaluateContracts(deps: {
   now: Date;
   /** False once Pause, abort or shadow landed during the awaits: nothing more is accepted (meta#197). */
   isArmedLive: () => boolean;
-  /** Called where markets are read live: what was read of their stored rows before is out of date. */
+  /** Called after a market was read live: what was read of the stored rows before is out of date. */
   onMarketsRead?: () => void;
 }): Promise<void> {
   const { contracts, events, clients, planner, ship, now, isArmedLive, onMarketsRead } = deps;
@@ -61,12 +61,15 @@ export async function discoverAndEvaluateContracts(deps: {
   const system = ship.nav.systemSymbol;
   const [waypoints, shared] = await Promise.all([clients.getSystemWaypoints(system), clients.getShips().then((fleet) => planner.loadShared(fleet))]);
   const marketplaces = waypoints.filter(isMarketplace);
-  const markets = await Promise.all(marketplaces.map((w) => clients.getMarket(w.symbol)));
-  onMarketsRead?.();
-  // The refuel points come from these reads, not the stored rows: on a cold store this pass is what fills it, and a
-  // decline is permanent (meta#394).
+  // Stored rows first, at any age (meta#480): a live read from afar carries no prices and replaces the scouted ones.
+  // Only a market nobody has stored is read live. A failed stored read ends the pass.
+  const stored = await Promise.all(marketplaces.map((w) => clients.getStoredMarket(w.symbol)));
+  const markets = await Promise.all(marketplaces.map(async (w, i) => stored[i] ?? (await clients.getMarket(w.symbol))));
+  if (stored.includes(null)) onMarketsRead?.();
+  // The refuel points come from these markets, the live reads included: on a cold store this pass is what fills it, and
+  // a decline is permanent (meta#394).
   const refuelPoints = new Set(marketplaces.filter((_, i) => sellsFuel(markets[i])).map((w) => w.symbol));
-  // Every market was just read, so none is unread (meta#456).
+  // Every marketplace's market is in hand, so none is unread (meta#456).
   const context = contextOf(system, { waypoints, refuelPoints, unreadMarkets: new Set(), sites: new Map() }, shared);
   const evaluate = (contract: Contract) => planner.evaluateContract({ contract, ship, context, markets });
 

@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## A new contract is judged on the stored market prices (meta#480)
+
+- Contract discovery takes the stored market rows, at any age, and reads live only a market nobody has stored. A live read from afar carries no prices and wiped the scouted ones.
+
 ## The autopilot asks for a new contract (meta#511)
 
 - When the game holds no contract, Live asks for one with a ship already at a faction waypoint. Shadow says that it would, and `POST /autopilot/contracts/negotiate` sends it.
