@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { Clock } from "./clock";
 import type { SurveyData } from "./gameClients";
+import { markAlerted, markTakenByHand } from "./tradeNote";
 
 export type MiningPhase = "TRAVEL_TO_ASTEROID" | "SURVEY" | "EXTRACT" | "TRAVEL_TO_MARKET" | "SELL";
 export type ContractPhase =
@@ -251,7 +252,7 @@ export class ShipTaskRepo {
   async listIdle(shipSymbols: string[]): Promise<ShipTask[]> {
     const { rows } = await this.pool.query<TaskRow>(
       `SELECT ${TASK_COLUMNS} FROM ship_task
-       WHERE asteroid_waypoint IS NULL AND contract_id IS NULL AND NOT manual AND ship_symbol = ANY($1::text[])
+       WHERE asteroid_waypoint IS NULL AND contract_id IS NULL AND NOT manual AND trade_note IS NULL AND ship_symbol = ANY($1::text[])
        ORDER BY ship_symbol`,
       [shipSymbols]
     );
@@ -333,6 +334,8 @@ export class ShipTaskRepo {
        RETURNING ${TASK_COLUMNS}`,
       [shipSymbol, this.clock.now()]
     );
+    // meta#606: every take, the autopilot's own too, so a hand may have moved the hold from here on.
+    await markTakenByHand(this.pool, shipSymbol);
     if (rows.length > 0) return { task: rowToTask(rows[0]), changed: true };
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- the conflict above means the row exists, and nothing deletes ship_task rows
     return { task: (await this.get(shipSymbol))!, changed: false };
@@ -350,7 +353,11 @@ export class ShipTaskRepo {
        RETURNING ${TASK_COLUMNS}`,
       [shipSymbol, this.clock.now()]
     );
-    if (rows.length > 0) return { task: rowToTask(rows[0]), changed: true };
+    if (rows.length > 0) {
+      // meta#606: an open trade note's wait starts again here, not at the alert that took the ship.
+      await markAlerted(this.pool, shipSymbol, this.clock.now());
+      return { task: rowToTask(rows[0]), changed: true };
+    }
     const task = await this.get(shipSymbol);
     return task === null ? null : { task, changed: false };
   }

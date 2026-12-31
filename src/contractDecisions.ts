@@ -1,3 +1,4 @@
+import { isUnreconciled, RECONCILE_SETTLE_MS } from "./reconcileSettle";
 import type { Pool } from "pg";
 import type { Clock } from "./clock";
 import { ContractRepo, type ContractRecord, type ContractStatus } from "./contractRepo";
@@ -20,17 +21,8 @@ import { withTransaction } from "./transaction";
  * retry, a second tab or a replica never makes another: see {@link acceptByHand}.
  */
 
-/** Agent-service waits up to 30 s on the gateway, and the request can run until then, plus the gateway queue. */
-const GATEWAY_SLACK_MS = 30_000;
-/**
- * `lastReconciledAt` is the SETTLE time of agent-service's reconcile, taken after its walks (ships, then contracts: about
- * 30 s for 1,100 contracts) and after the wait on the mutex it shares with actions, so a contract row may have been read
- * up to a whole walk plus that wait earlier, and the two services' clocks may differ: 10 s of this budget is for skew.
- * If the copy ever holds more than about 2,000 contracts the walk outgrows it: raise this.
- */
-const COPY_WALK_BUDGET_MS = 70_000;
-/** A reconcile settled no later than this after the call started may not have seen the game's answer to it (135 s). */
-export const ACCEPT_SETTLE_MS = HAND_ACCEPT_TIMEOUT_MS + GATEWAY_SLACK_MS + COPY_WALK_BUDGET_MS;
+/** The wait of a press's outcome (meta#193): the reconcile's settle time, which the trade notes wait out too (meta#606). */
+export const ACCEPT_SETTLE_MS = RECONCILE_SETTLE_MS;
 
 /**
  * Presses in flight in this process (a fixed bound, not a knob). A press holds a pooled connection for its transaction
@@ -96,7 +88,7 @@ export class ContractDecisionError extends Error {
 
 /** Also the rule for a negotiation whose outcome nobody saw (meta#511). An attempt (marked when its call starts) blocks the contract's press until a reconcile settled later than `attemptedAt` plus `ACCEPT_SETTLE_MS`. */
 export const isAcceptBlocked = (attemptedAt: Date, lastReconciledAt: string | null): boolean =>
-  lastReconciledAt === null || Date.parse(lastReconciledAt) <= attemptedAt.getTime() + ACCEPT_SETTLE_MS;
+  isUnreconciled(attemptedAt, lastReconciledAt);
 
 /** A read of agent-service's stored copy, its failures worded for the caller: no copy yet is 503, anything else 502. */
 async function storeRead<T>(read: () => Promise<T>): Promise<T> {

@@ -354,6 +354,7 @@ describe("trade volume (meta#472)", () => {
     await run(10, () => world.ship.cargo.units === 0);
 
     expect(units("sell")).toEqual([10, 10, 5]);
-    expect((await row()).cycleRevenue).toBe(750);
+    // The lost batch is booked once the hold shows it (meta#606).
+    expect((await row()).cycleRevenue).toBe(1250);
   });
 });

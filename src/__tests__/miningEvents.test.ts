@@ -559,7 +559,7 @@ describe("mining sell", () => {
       detail: { ...ID, tradeSymbol: "COPPER_ORE", units: 2, totalPrice: 500, asteroidWaypoint: "X1-BELT" },
       observations: refreshed,
     });
-    expect(gameCalls(calls)).toEqual([["sell", "SHIP-1", "COPPER_ORE", 2]]);
+    expect(gameCalls(calls)).toEqual([["sell", "SHIP-1", "COPPER_ORE", 2, { price: 50, more: false }]]);
   });
 
   it("keeps the step and counts nothing when the sale is refused", async () => {

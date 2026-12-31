@@ -172,7 +172,7 @@ describe("openapi.json anomaly types", () => {
     components: { schemas: Record<string, { enum: string[]; properties: Record<string, { $ref: string }> }> };
   };
 
-  it("carries the eight emitted types as an enum behind Anomaly.type", () => {
+  it("carries the nine emitted types as an enum behind Anomaly.type", () => {
     expect(spec.components.schemas.Anomaly.properties.type.$ref).toBe("#/components/schemas/AnomalyType");
     expect([...spec.components.schemas.AnomalyType.enum].sort()).toEqual(
       [
@@ -185,6 +185,7 @@ describe("openapi.json anomaly types", () => {
         "repeated_denied",
         "ship_condition_low",
         "ship_idle",
+        "trade_unclear",
       ]
     );
   });

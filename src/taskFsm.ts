@@ -98,11 +98,11 @@ export interface TaskContext {
 export interface PurchaseGuard {
   /** A confirmed cycle already sent its purchase and the row has not moved on: its outcome is unknown, nothing is bought again. */
   alreadySent?: boolean;
-  /** A purchase of this cycle was sent and no answer for it was seen, in any mode (meta#472). */
-  unanswered?: boolean;
+  /** The money of the open purchases of other ships (meta#606), which the balance may not have paid yet. */
+  openBuys?: () => Promise<number>;
   /** `credit.reserveFloor`, read only before a purchase whose price is known (meta#472). */
   reserveFloor?: () => Promise<number>;
-  /** Runs right before the purchase is sent; a throw sends nothing. */
+  /** Runs right before the purchase is handed to the client, which writes its note and sends; a throw sends nothing. */
   beforePurchase?: () => Promise<void>;
 }
 

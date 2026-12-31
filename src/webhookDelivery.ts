@@ -148,6 +148,17 @@ const SUMMARIES: Record<string, (d: Record<string, unknown>) => string> = {
     const count = num(d.consecutiveFailures);
     return parts(when(`ship ${String(ship)}`, ship), when(`source ${String(source)}`, source), when(`${String(count)} denied in a row`, count));
   },
+  trade_unclear: (d) => {
+    const ship = token(d.shipSymbol);
+    const action = token(d.action);
+    const good = token(d.tradeSymbol);
+    const units = num(d.units);
+    return parts(
+      when(`ship ${String(ship)}`, ship),
+      when(`${String(action)} of ${String(units)} ${String(good)} unclear`, action, units, good),
+      "check the ship and hand it back"
+    );
+  },
   autopilot_resumed_in_shadow: (d) => {
     // Not `message` (free text) and not `lastWrittenBy` (a caller identity).
     const was = record(d.was);

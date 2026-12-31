@@ -37,6 +37,18 @@ const contractOwing = (id: string, accepted: boolean) => ({
   deadlineToAccept: "2027-02-01T00:00:00Z",
 });
 
+export interface Fault {
+  action: string;
+  nth?: number;
+  ship?: string;
+  /** The game carried it out although the answer is a failure. */
+  carried?: boolean;
+  /** The stored copy learns of it only on the next reconcile. */
+  late?: boolean;
+  status?: number;
+  body?: unknown;
+}
+
 export interface Answer {
   status: number;
   body: unknown;
@@ -55,6 +67,24 @@ export class World {
   readonly lost = new Set<string>();
   /** Actions the game refuses, with the status it refuses them with. */
   readonly refused = new Map<string, number>();
+  /** One-shot faults of a POST (meta#606), each for the `nth` send of its action. */
+  readonly faults: Fault[] = [];
+  /** Actions that succeed and whose update of the stored copy is dropped. */
+  readonly dropped = new Set<string>();
+  /** The stored copy of a ship where it lags the game, until the next reconcile (meta#606). */
+  readonly stale = new Map<string, WorldShip>();
+  lastReconciledAt: string = T0.toISOString();
+  /** The market's trade volume for IRON_ORE; unset, the stored row shows none. */
+  volume: number | undefined;
+  credits = 1_000_000;
+  /** Set: a purchase the game carries out leaves the balance at once. */
+  chargesPurchases = false;
+  /** Runs after a read was answered, with its path: what happens between two reads. */
+  afterRead: ((url: string) => void) | undefined;
+  /** What the game did, whatever was answered. */
+  unitsBought = 0;
+  unitsSold = 0;
+  private readonly sends = new Map<string, number>();
   private readonly holds = new Map<string, Promise<void>>();
   private readonly releases: (() => void)[] = [];
 
@@ -72,6 +102,17 @@ export class World {
   }
   addOffer(id: string): void {
     this.offers.push(contractOwing(id, false));
+  }
+  reconcile(): void {
+    this.stale.clear();
+    this.lastReconciledAt = this.clock.now().toISOString();
+  }
+  private freeze(symbol: string): void {
+    const ship = this.ships.get(symbol);
+    if (ship !== undefined && !this.stale.has(symbol)) this.stale.set(symbol, structuredClone(ship));
+  }
+  private view(symbol: string): WorldShip | undefined {
+    return this.stale.get(symbol) ?? this.ships.get(symbol);
   }
   load(ship: WorldShip, units: number): void {
     ship.cargo.units = units;
@@ -94,12 +135,29 @@ export class World {
     if (req.method === "POST" && action !== undefined) {
       const until = this.holds.get(action);
       this.holds.delete(action);
+      const nth = (this.sends.get(action) ?? 0) + 1;
+      this.sends.set(action, nth);
+      const symbol = /^\/ships\/([^/]+)\//.exec(url)?.[1] ?? "";
+      const at = this.faults.findIndex((f) => f.action === action && (f.nth === undefined || f.nth === nth) && (f.ship === undefined || f.ship === symbol));
+      if (at >= 0) {
+        const [fault] = this.faults.splice(at, 1);
+        if (fault.carried === true) {
+          if (fault.late === true) this.freeze(symbol);
+          this.play(req, url);
+        }
+        return { status: fault.status ?? 503, body: fault.body ?? { error: { message: "lost" } }, until };
+      }
+      if (this.dropped.has(action)) this.freeze(symbol);
       const status = this.refused.get(action);
       if (status !== undefined) return { status, body: { error: { message: "refused" } }, until };
       if (this.lost.has(action)) return { status: 503, body: { error: { message: "lost" } }, until };
       return { ...this.play(req, url), until };
     }
-    return this.play(req, url);
+    // The answer is a copy of what was true when it was read.
+    const answer = this.play(req, url);
+    const read = { ...answer, body: structuredClone(answer.body) };
+    this.afterRead?.(url);
+    return read;
   };
 
   private play(req: Recorded, url: string): Answer {
@@ -109,9 +167,11 @@ export class World {
       if (nav.status === "IN_TRANSIT" && this.clock.now() >= new Date(nav.route.arrival)) nav.status = "IN_ORBIT";
     }
     if (url === "/earnings/cycles") return { status: 204, body: {} };
-    if (url === "/copy/ships") return ok([...this.ships.values()]);
-    if (url.startsWith("/copy/ships/")) return ok(this.ships.get(url.slice("/copy/ships/".length)));
-    if (url === "/copy/agent") return ok({ credits: 1_000_000 });
+    if (url === "/copy") return ok({ lastReconciledAt: this.lastReconciledAt, latestDifferenceId: 0 });
+    if (url === "/copy/differences") return ok([]);
+    if (url === "/copy/ships") return ok([...this.ships.keys()].map((s) => this.view(s)));
+    if (url.startsWith("/copy/ships/")) return ok(this.view(url.slice("/copy/ships/".length)));
+    if (url === "/copy/agent") return ok({ credits: this.credits });
     if (url === "/copy/contracts") return ok([this.contract, ...this.offers]);
     if (url === "/systems") return ok({ data: [{ symbol: "X1-TEST", charted: true }] });
     if (url === "/systems/X1-TEST/waypoints") {
@@ -123,7 +183,7 @@ export class World {
         ],
       });
     }
-    const market = { symbol: MARKET, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 50, purchasePrice: 10 }] };
+    const market = { symbol: MARKET, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 50, purchasePrice: 10, ...(this.volume === undefined ? {} : { tradeVolume: this.volume }) }] };
     if (url.startsWith("/waypoints/")) return ok(market);
     if (url === "/systems/X1-TEST/markets") return ok({ systemSymbol: "X1-TEST", markets: [market] });
     if (url === "/copy/reconcile") return ok({ lastReconciledAt: T0.toISOString() });
@@ -191,9 +251,12 @@ export class World {
         return ok({ data: { extraction: { yield: { symbol: "IRON_ORE", units: ship.cargo.capacity } }, cooldown: { expiration: soon() } } });
       case "sell":
         this.load(ship, ship.cargo.units - (sent.units ?? 0));
-        return ok({ data: { transaction: { totalPrice: 2000 } } });
+        this.unitsSold += sent.units ?? 0;
+        return ok({ data: { transaction: { totalPrice: (sent.units ?? 0) * 50 } } });
       case "purchase":
         this.load(ship, ship.cargo.units + (sent.units ?? 0));
+        this.unitsBought += sent.units ?? 0;
+        if (this.chargesPurchases) this.credits -= (sent.units ?? 0) * 10;
         return ok({ data: { transaction: { totalPrice: (sent.units ?? 0) * 10 } } });
       default:
         return { status: 404, body: { error: "not found" } };

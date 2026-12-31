@@ -128,8 +128,8 @@ describe("a contract ship with other goods aboard (meta#452)", () => {
   };
   const marketReads = () => stub.calls.filter((c) => c.url.startsWith(`/waypoints/${MARKET}`)).length;
   /** Many ticks and an hour's replans: the contract is fulfilled. */
-  const expectFulfilled = async () => {
-    await run(70);
+  const expectFulfilled = async (before?: () => Promise<unknown>) => {
+    await run(70, before);
     expect(world.contract.fulfilled).toBe(true);
     await expectNoLoop();
   };
@@ -202,6 +202,12 @@ describe("a contract ship with other goods aboard (meta#452)", () => {
       await forceFleetTick(app);
       expect(posts().length - sent).toBeLessThanOrEqual(1);
     }
+  };
+  /** The stored copy moves on between ticks: a reconcile settles after each call (meta#606). */
+  const reconciled = (): Promise<void> => {
+    clock.advance(200_000);
+    world.reconcile();
+    return Promise.resolve();
   };
   /** The mark of the loop: a purchase skipped and a delivery skipped, over and over. */
   const expectNoLoop = async () => {
@@ -291,7 +297,7 @@ describe("a contract ship with other goods aboard (meta#452)", () => {
     await arm();
     await seed();
 
-    await run(14);
+    await run(14, reconciled);
 
     expect(sales()).toEqual(["COPPER", "COPPER", "COPPER"]);
     expect(await events()).toContain("purchase");
@@ -485,7 +491,7 @@ describe("a contract ship with other goods aboard (meta#452)", () => {
     await arm();
     await seed();
 
-    await run(20);
+    await run(20, reconciled);
 
     expect(sales()).toEqual(["COPPER", "COPPER", "COPPER"]);
     expect(await events()).toContain("cargo_kept");
@@ -512,7 +518,7 @@ describe("a contract ship with other goods aboard (meta#452)", () => {
     expect(sales()).toEqual(["COPPER"]);
     world.refused.delete("sell");
 
-    await expectFulfilled();
+    await expectFulfilled(reconciled);
 
     expect(sales()).toEqual(["COPPER", "COPPER"]);
     expect(await events()).not.toContain("cargo_kept");

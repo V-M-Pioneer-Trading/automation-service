@@ -282,13 +282,13 @@ describe("contract purchase", () => {
       detail: { ...ID, tradeSymbol: "IRON_ORE", units: 10, totalPrice: 500 },
     });
     expect(names(calls)).toEqual(["getSystemWaypoints", "getContracts", "getStoredMarket", "beforePurchase", "purchase"]);
-    expect(calls.at(-1)).toEqual(["purchase", "SHIP-1", "IRON_ORE", 10]);
+    expect(calls.at(-1)).toEqual(["purchase", "SHIP-1", "IRON_ORE", 10, { price: null, more: false }]);
   });
 
   it("buys what is owed less what is aboard, within the room", async () => {
     const { calls } = await tick(at, ship({ held: 2, other: 3 }));
 
-    expect(gameCalls(calls)).toEqual([["purchase", "SHIP-1", "IRON_ORE", 5]]);
+    expect(gameCalls(calls)).toEqual([["purchase", "SHIP-1", "IRON_ORE", 5, { price: null, more: false }]]);
   });
 
   it("buys all the same when the copy cannot be read", async () => {

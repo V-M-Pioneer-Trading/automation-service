@@ -240,7 +240,8 @@ export class AutopilotController extends Controller {
    * nothing; on a ship with a leftover task it drops that task and logs one `manual_task_dropped` (never a second
    * `ship_manual_control_taken`). In live mode or a confirmed cycle the autopilot also takes a ship itself, after five
    * refusals (`denied`) in a row of the ship's own action: `ship_manual_control_taken` then carries
-   * `actor: "system:autopilot"` and `reason: "repeated_denied"`, and only an operator hands the ship back.
+   * `actor: "system:autopilot"` and `reason: "repeated_denied"`, and only an operator hands the ship back. It also takes a
+   * ship whose purchase or sale stayed unclear for 30 minutes (meta#606): `reason: "trade_unclear"`.
    */
   @Extension("x-auth", SCOPE_FLEET_CONTROL)
   @Post("ships/{shipSymbol}/manual")

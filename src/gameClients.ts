@@ -271,6 +271,12 @@ const CREDENTIAL_UNCONFIGURED = /credential not configured/i;
  */
 const isFamilyScopeRefusal = (body: string): boolean => body.includes(MESSAGES.missingScope);
 
+/** What a trade's caller saw before it: the price per unit, and whether another batch follows (meta#606). */
+export interface TradeQuote {
+  price: number | null;
+  more: boolean;
+}
+
 /**
  * Decides the verdict from what an upstream answer actually carries.
  *
@@ -338,6 +344,9 @@ export class UpstreamCallError extends Error {
    * which must tell "agent-service has no /copy routes" (404) from a failure.
    */
   status?: number;
+
+  /** No request was made at all (no machine token), so the game carried nothing out (meta#606). */
+  notSent?: boolean;
 
   /**
    * `message` is the whole story — the internal URL and the upstream's body —
@@ -427,11 +436,13 @@ export function createGameClients(config: {
       // error's kind goes into the message, never its text.
       const kind: UpstreamFailureKind =
         err instanceof M2MTokenError && err.kind === "unknown-caller" ? "credentials" : "unavailable";
-      throw new UpstreamCallError(
+      const unsent = new UpstreamCallError(
         `${init.method ?? "GET"} ${url}: machine token unavailable: ${err instanceof M2MTokenError ? err.kind : "unexpected error"}`,
         kind,
         `${requestOf(init.method ?? "GET", url)}: machine token unavailable`
       );
+      unsent.notSent = true;
+      throw unsent;
     }
     let res: Response;
     try {
@@ -619,7 +630,8 @@ export function createGameClients(config: {
           data: { extraction: { yield: { symbol: string; units: number } }; cooldown: { expiration: string } };
         }>(shipSymbol, "extract/survey", survey),
 
-      sell: (shipSymbol: string, tradeSymbol: string, units: number) =>
+      // `quote` is for the trade's note (tradeGate.ts, meta#606); the request does not carry it.
+      sell: (shipSymbol: string, tradeSymbol: string, units: number, _quote?: TradeQuote) =>
         agentShipAction<{ data: { transaction: { totalPrice: number } } }>(shipSymbol, "sell", {
           symbol: tradeSymbol,
           units,
@@ -631,7 +643,7 @@ export function createGameClients(config: {
       refuel: (shipSymbol: string) =>
         fleetAction<{ data?: { transaction?: { units?: number; totalPrice?: number } } } | undefined>(shipSymbol, "refuel"),
 
-      purchase: (shipSymbol: string, tradeSymbol: string, units: number) =>
+      purchase: (shipSymbol: string, tradeSymbol: string, units: number, _quote?: TradeQuote) =>
         agentShipAction<{ data: { transaction: { totalPrice: number } } }>(shipSymbol, "purchase", {
           symbol: tradeSymbol,
           units,

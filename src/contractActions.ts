@@ -152,9 +152,9 @@ const goOnWithWhatIsAboard = ({ task, contract }: ContractContext, reason: strin
   });
 
 /**
- * A purchase whose outcome nobody saw is never followed by another one that could buy the same units (meta#484,
- * meta#472). Goods that did arrive are delivered. None aboard: nothing at all is sent, and the failure is counted on
- * the slow budget (`unavailable`), which leaves the copy time to reconcile before the cycle ends as failed.
+ * A confirmed cycle buys once (meta#484): with its purchase sent and the row not moved on, goods that did arrive are
+ * delivered. None aboard: nothing at all is sent, and the failure is counted on the slow budget (`unavailable`). An
+ * unclear answer does not get here before its note is settled (meta#606).
  */
 function afterUnknownPurchase(ctx: ContractContext): Outcome {
   if (heldUnits(ctx, ctx.contract.tradeSymbol) === 0) {
@@ -174,10 +174,8 @@ async function marketToBuyAt(ctx: ContractContext, waypoint: string): Promise<Ma
     const stored = await clients.getStoredMarket(waypoint);
     // Nothing stored, or a row without prices (meta#460).
     return stored !== null && hasPrices(stored) ? stored : await clients.getFreshMarket(waypoint);
-  } catch (err) {
-    // Unread is unknown, as with the stored copy below: the ship buys as before. Not after a purchase nobody saw the
-    // answer of, which this read has to judge.
-    if (ctx.unanswered === true) throw err;
+  } catch {
+    // Unread is unknown, as with the stored copy below: the ship buys as before.
     return null;
   }
 }
@@ -285,13 +283,12 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   const market = await marketToBuyAt(ctx, requireTarget(contract.procurementMarket, "procurementMarket"));
   const volume = tradeVolumeOf(market, tradeSymbol);
   const batch = batchUnits(units, volume);
-  /** This trip's load takes more than one purchase: the game would take the same units a second time. */
+  /** This trip's load takes more than one purchase. */
   const split = volume !== null && volume < Math.min(contract.unitsRequired - task.unitsDelivered, contractHold(ship.cargo, tradeSymbol));
-  if (split && ctx.unanswered === true) return afterUnknownPurchase(ctx);
   const listed = market?.tradeGoods?.find((g) => g.symbol === tradeSymbol)?.purchasePrice;
   if (volume !== null && listed !== undefined && ctx.reserveFloor !== undefined) {
     const floored = breachesReserveFloor({
-      currentCredits: (await clients.getAgent()).credits,
+      currentCredits: (await clients.getAgent()).credits - ((await ctx.openBuys?.()) ?? 0),
       // The stored row does not move with our own purchases: what the last one paid counts where it is more.
       estimatedCost: batch * Math.max(listed, task.paidUnitPrice ?? 0),
       reserveFloor: await ctx.reserveFloor(),
@@ -310,7 +307,8 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   await ctx.beforePurchase?.();
   let res: Awaited<ReturnType<typeof clients.purchase>>;
   try {
-    res = await clients.purchase(task.shipSymbol, tradeSymbol, batch);
+    const seen = Math.max(listed ?? 0, task.paidUnitPrice ?? 0);
+    res = await clients.purchase(task.shipSymbol, tradeSymbol, batch, { price: seen > 0 ? seen : null, more: batch < units });
   } catch (err) {
     // Refused a second time, halfway through the load (no money left, say): deliver what is aboard.
     const refused = err instanceof UpstreamCallError && err.kind === "rejected" && task.failureCount > 0;

@@ -114,6 +114,8 @@ describe("automation-service contract loop (meta#11)", () => {
 
     agent = startStubServer((req, body, res) => {
       const parsed = (body.length > 0 ? JSON.parse(body) : undefined) as StubBody;
+      // The stored copy's last reconcile: agent-service reconciles all the time (meta#606).
+      if (req.url === "/copy" && req.method === "GET") { respondJson(res, 200, { lastReconciledAt: clock.now().toISOString(), latestDifferenceId: 0 }); return; }
       if (req.url === "/copy/agent" && req.method === "GET") {
         respondJson(res, 200, { credits: 100_000 });
       } else if (isCopyShipRead(req.method, req.url, "MINING-1")) {
@@ -439,6 +441,7 @@ describe("automation-service contract loop (meta#11)", () => {
     // ship reaches CONTRACT_DELIVER, it's holding none of what the contract wants.
     ship.cargo.inventory = [];
     ship.cargo.units = 0;
+    clock.advance(200_000); // past the purchase's settle time (meta#606)
 
     await waitForWaiting(gateway);
     clock.advance(2000);
