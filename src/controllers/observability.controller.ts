@@ -86,6 +86,8 @@ const NOTABLE_EVENT_TYPES = [
   "planner_no_viable_target",
   "mining_task_failed",
   "mining_no_market_found",
+  "contract_no_market_found",
+  "contract_cargo_unsellable",
   "mining_discarded_after_abort",
   "planner_discarded_after_abort_or_pause",
 
@@ -157,7 +159,7 @@ export class ObservabilityController extends Controller {
     }));
   }
 
-  /** Anomalies and notable events inside a window. `windowMinutes` (default 60, max 10080), `anomalyLimit` (default 50, max 200), `eventLimit` (default 50, max 100); anything unusable is the default. */
+  /** Anomalies and notable events inside a window. A `ship_condition_low` detail is `{ shipSymbol, part (frame, reactor or engine), conditionPercent, thresholdPercent }`; the threshold is the knob `anomaly.shipConditionPercent` (0 is off). `windowMinutes` (default 60, max 10080), `anomalyLimit` (default 50, max 200), `eventLimit` (default 50, max 100); anything unusable is the default. */
   @Extension("x-auth", "public")
   @Response<ErrorBody>(503, "too many reads are waiting: Retry-After says when to ask again")
   @Get("anomalies/digest")

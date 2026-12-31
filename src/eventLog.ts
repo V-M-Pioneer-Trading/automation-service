@@ -5,7 +5,7 @@ import {
   CREDITS_SNAPSHOT_TYPE,
   EARNING_EVENT_PREDICATE,
   LIFECYCLE_EVENT_TYPES,
-  MARKET_SELECTION_TYPE,
+  MARKET_SELECTION_TYPES,
   legacyErrorTextRemoved,
   TASK_EVENT_PREDICATE,
 } from "./fleetEvents";
@@ -191,8 +191,8 @@ export class EventLog {
   async marketsPricedSince(since: Date): Promise<string[]> {
     const { rows } = await this.pool.query<{ market: string }>(
       `SELECT DISTINCT jsonb_array_elements_text(COALESCE(detail->'marketsChecked', '[]'::jsonb)) AS market
-       FROM event_log WHERE type = $1 AND occurred_at >= $2`,
-      [MARKET_SELECTION_TYPE, since]
+       FROM event_log WHERE type = ANY($1) AND occurred_at >= $2`,
+      [MARKET_SELECTION_TYPES, since]
     );
     return rows.map((r) => r.market);
   }

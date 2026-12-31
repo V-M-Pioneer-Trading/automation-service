@@ -51,9 +51,11 @@ export interface ShipSnapshot {
   fuel: { current: number; capacity: number };
   cargo: { units: number; capacity: number; inventory: { symbol: string; units: number }[] };
   /** Present on a real SpaceTraders ship; absent in older stubs, hence optional. */
-  engine?: { symbol?: string; speed?: number };
+  engine?: { symbol?: string; speed?: number; condition?: number };
   /** Absent in older stubs, hence optional. */
-  frame?: { symbol?: string };
+  frame?: { symbol?: string; condition?: number };
+  /** `condition` of the three parts is a fraction, 0 to 1, as the game sends it (meta#527). */
+  reactor?: { condition?: number };
   /** Absent or null when the copy does not carry mounts: unknown, which `cannotDo` reads as capable. `[]` is a ship with none. */
   mounts?: { symbol: string }[] | null;
 }
@@ -74,6 +76,8 @@ export interface WaypointSummary {
   traits: { symbol: string }[];
   /** The faction present there (meta#511): a ship there can be asked for a contract. Absent where there is none. */
   faction?: { symbol: string };
+  /** A construction site stands here (meta#588). */
+  isUnderConstruction?: boolean;
 }
 
 /**
@@ -134,11 +138,23 @@ export interface KnownSystem {
 
 export interface MarketData {
   symbol: string;
-  tradeGoods?: { symbol: string; sellPrice: number; purchasePrice: number }[];
+  tradeGoods?: { symbol: string; sellPrice: number; purchasePrice: number; tradeVolume?: number }[];
   /** Listed without a ship at the market, unlike `tradeGoods` (meta#394). */
   imports?: { symbol: string }[];
   exchange?: { symbol: string }[];
   exports?: { symbol: string }[];
+}
+
+/** navigation-service's stored construction site of a waypoint (meta#520); `site` is null when nobody read it. */
+export interface ConstructionSite {
+  isComplete: boolean;
+  readAt: string;
+  materials: { tradeSymbol: string; required: number; fulfilled: number }[];
+}
+
+export interface ConstructionSiteAnswer {
+  symbol: string;
+  site: ConstructionSite | null;
 }
 
 export interface ContractDelivery {
@@ -448,7 +464,7 @@ export function createGameClients(config: {
   /** The only reads; they take no label and send nothing. */
   const callJson = <T>(url: string, timeoutMs = CALL_TIMEOUT_MS) => request<T>(url, {}, timeoutMs);
 
-  /** Every request that is not a GET. `label` is null for the reconcile alone, which moves nothing. */
+  /** Every request that is not a GET. `label` is null for the reconcile and the site's refresh, which move nothing. */
   const send = <T>(label: WorkLabel | null, url: string, body?: unknown, timeoutMs = CALL_TIMEOUT_MS) =>
     request<T>(
       url,
@@ -537,6 +553,13 @@ export function createGameClients(config: {
         (answer) => answer?.data ?? null
       ),
 
+    /** The stored construction site (meta#588): public at navigation-service, from its store alone for every caller. */
+    getStoredConstruction: async (waypointSymbol: string): Promise<ConstructionSiteAnswer> =>
+      (await storedRead<ConstructionSiteAnswer>(`${config.navigationServiceUrl}/waypoints/${waypointSymbol}/construction`, "stored site unread")) ?? {
+        symbol: waypointSymbol,
+        site: null,
+      },
+
   };
 
   // Purchases and sells move credits, so they're owned by agent-service (which
@@ -621,6 +644,10 @@ export function createGameClients(config: {
     reconcileCopy: () =>
       send<{ lastReconciledAt: string }>(null, `${config.agentServiceUrl}/copy/reconcile`, undefined, RECONCILE_TIMEOUT_MS),
 
+    /** One game call: navigation-service reads the site again (meta#588). Needs `universe:refresh`. Only constructionKeeper.ts sends it. */
+    refreshConstructionSite: (waypointSymbol: string) =>
+      send<ConstructionSiteAnswer>(null, `${config.navigationServiceUrl}/waypoints/${waypointSymbol}/construction/refresh`),
+
     /** The reads and every ship and contract action, each sent with `label`. */
     forWork: (label: WorkLabel) => ({ ...reads, ...actions(label) }),
   };
@@ -630,7 +657,7 @@ export function createGameClients(config: {
 export type UnlabelledClients = ReturnType<typeof createGameClients>;
 
 /** The reads every client has, labelled or not. */
-export type GameReads = Omit<UnlabelledClients, "getEarnings" | "reconcileCopy" | "forWork">;
+export type GameReads = Omit<UnlabelledClients, "getEarnings" | "reconcileCopy" | "refreshConstructionSite" | "forWork">;
 
 /** A labelled client: what the FSMs and the accept calls use. */
 export type GameClients = ReturnType<UnlabelledClients["forWork"]>;

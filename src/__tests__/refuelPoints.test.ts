@@ -280,7 +280,8 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
     });
 
     it("declines a route whose only stop sells no FUEL", async () => {
-      const markets: MarketData[] = [{ symbol: "X1-HOME", tradeGoods: goods }, { symbol: "X1-GAP" }];
+      // The ship can refuel where it stands, so it is not stuck (meta#500) and the route alone is judged.
+      const markets: MarketData[] = [{ ...fuelRow("X1-HOME"), tradeGoods: goods }, { symbol: "X1-GAP" }];
       const { row } = await discover([HOME, GAP, FAR], markets, "X1-HOME", "X1-FAR");
       expect(row).toMatchObject({ status: "declined" });
     });

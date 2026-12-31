@@ -150,7 +150,9 @@ describe("openapi.json error answers", () => {
         "POST /api/automation/v1/autopilot/contracts/negotiate 403",
         "POST /api/automation/v1/autopilot/contracts/negotiate 409",
         "GET /api/automation/v1/planner/knobs 400",
+        "GET /api/automation/v1/construction/:systemSymbol 400",
         "GET /api/automation/v1/planner/evaluation 400",
+        "PUT /api/automation/v1/construction/:systemSymbol/ships 400",
         "PUT /api/automation/v1/planner/knobs/:name 400",
         "PUT /api/automation/v1/planner/knobs/:name 403",
         "PUT /api/automation/v1/planner/knobs/:name 404",
@@ -181,6 +183,7 @@ describe("openapi.json anomaly types", () => {
         "error_rate",
         "market_stale",
         "repeated_denied",
+        "ship_condition_low",
         "ship_idle",
       ]
     );

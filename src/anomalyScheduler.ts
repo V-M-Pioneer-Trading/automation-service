@@ -1,4 +1,4 @@
-import type { Anomaly, AnomalyCandidate, AnomalyChecker, AnomalyRepo } from "./anomaly";
+import { SHIP_CONDITION_ANOMALY, type Anomaly, type AnomalyCandidate, type AnomalyChecker, type AnomalyRepo } from "./anomaly";
 import type { AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
 import type { EventLog } from "./eventLog";
@@ -187,7 +187,8 @@ export class AnomalyScheduler {
 
       const anomaly = await repo.record(candidate);
       if (this.isStopped()) return; // don't attempt delivery, or request a replan, for a stop that landed mid-persist
-      onAnomalyRecorded?.();
+      // A worn ship changes no ship's work (meta#527), so it asks for no replan.
+      if (anomaly.type !== SHIP_CONDITION_ANOMALY) onAnomalyRecorded?.();
       // Once rate-limited, later anomalies of this tick are recorded but not
       // sent; redelivery picks them up on a later tick.
       if (!rateLimited) rateLimited = await this.attemptDelivery(anomaly, signal);
@@ -201,8 +202,9 @@ export class AnomalyScheduler {
   }
 
   /**
-   * The per-ship checks for every non-manual ship of the stored copy (meta#198):
-   * one copy read, no game call. A ship with no row gets none. A failed read
+   * The per-ship checks for the stored copy (meta#198): one copy read, no game
+   * call. The condition check (meta#527) takes every ship; the task checks only
+   * a ship with a row, and they skip a manual one. A failed read
    * skips them for this tick only: the fleet-wide checks, the copy differences
    * and the redelivery do not depend on it.
    */
@@ -213,7 +215,10 @@ export class AnomalyScheduler {
       const ships = await gameClients.getShips();
       const rows = await tasks.listFor(ships.map((s) => s.symbol));
       const bySymbol = new Map(ships.map((s) => [s.symbol, s]));
-      return rows.flatMap((row) => checker.runShipChecks(row.shipSymbol, row, knobValues, bySymbol.get(row.shipSymbol)));
+      return [
+        ...rows.flatMap((row) => checker.runShipChecks(row.shipSymbol, row, knobValues, bySymbol.get(row.shipSymbol))),
+        ...ships.flatMap((ship) => checker.checkShipCondition(ship, knobValues) ?? []),
+      ];
     } catch {
       return [];
     }

@@ -27,6 +27,9 @@ import type { Clock } from "./clock";
 import { systemClock } from "./clock";
 import type { ServiceConfig } from "./config";
 import { configFromEnv, fetchStartupToken, resolveM2MTokenSource } from "./config";
+import { ConstructionRepo, type ConstructionDeps } from "./construction";
+import { ConstructionKeeper } from "./constructionKeeper";
+import { CONSTRUCTION_LOCAL } from "./controllers/construction.controller";
 import { ContractRepo } from "./contractRepo";
 import { AUTOPILOT_LOCAL, type AutopilotDeps, EVENTS_LOCAL, HttpError, OBSERVABILITY_LOCAL, PLANNER_LOCAL, READ_QUEUES_LOCAL } from "./controllers/support";
 import { createPool, migrate } from "./db";
@@ -162,6 +165,8 @@ export interface AppOptions {
    * Only the real server asks, like `copyReconcile`: it polls once at start and every minute after.
    */
   universeReset?: { statusUrl: string };
+  /** Starts the construction keeper's clock (constructionKeeper.ts), which may spend game calls. Only the real server asks. */
+  constructionKeeper?: boolean;
   corsAllowedOrigin?: string;
   /**
    * What gameClients presents as `Authorization` on every outbound call to
@@ -183,6 +188,7 @@ export function createApp(options: AppOptions) {
     anomaly,
     copyReconcile = false,
     universeReset,
+    constructionKeeper = false,
     corsAllowedOrigin = "http://localhost:3000",
     authTokenSource,
   } = options;
@@ -282,6 +288,11 @@ export function createApp(options: AppOptions) {
   const copyReconciler = gameClients !== null ? new CopyReconciler({ clients: gameClients, knobs, events, clock }) : null;
   if (copyReconcile) copyReconciler?.start();
 
+  // A construction site as a project (meta#588): the keeper's clock is its own, and only the status gates its game call.
+  const construction = new ConstructionRepo(pool, clock);
+  const keeper = gameClients !== null ? new ConstructionKeeper({ clients: gameClients, repo: construction, state, clock }) : null;
+  if (constructionKeeper) keeper?.start();
+
   // Empties the market and observation stores when the game resets (meta#352).
   // Needs no game client and no armed autopilot; the first poll runs at once.
   const universeResetWatcher =
@@ -374,6 +385,10 @@ export function createApp(options: AppOptions) {
     scheduler,
     evaluate: evaluationDeps === null ? null : (symbols: string[]) => evaluateShips(evaluationDeps, symbols),
   };
+  if (gameClients !== null) {
+    const deps: ConstructionDeps = { clients: gameClients, repo: construction, marketIntel, clock };
+    app.locals[CONSTRUCTION_LOCAL] = deps;
+  }
   app.locals[OBSERVABILITY_LOCAL] = { anomalies: anomalyRepo, acknowledgements, events, clock };
   const omitted = new Set<string>();
   if (scheduler === null) {
@@ -390,6 +405,10 @@ export function createApp(options: AppOptions) {
     omitted.add("GET /api/automation/v1/autopilot/ships/:shipSymbol/hand-control");
     omitted.add("POST /api/automation/v1/planner/replan");
     omitted.add("GET /api/automation/v1/planner/evaluation");
+  }
+  if (gameClients === null) {
+    omitted.add("GET /api/automation/v1/construction/:systemSymbol");
+    omitted.add("PUT /api/automation/v1/construction/:systemSymbol/ships");
   }
   if (anomalyScheduler === null) {
     omitted.add("GET /api/automation/v1/anomalies/digest");
@@ -470,7 +489,7 @@ export function createApp(options: AppOptions) {
   // Deliberately does NOT stop the fleet scheduler — that IS tied to
   // arm/abort, so a test that configures mining should POST /autopilot/abort.
   app.locals.stopBackgroundSchedulers = async () => {
-    await Promise.all([anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop(), universeResetWatcher?.stop()]);
+    await Promise.all([anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop(), universeResetWatcher?.stop(), keeper?.stop()]);
   };
 
   // Test-only escape hatches from the real intervals — a test forces exactly
@@ -492,6 +511,11 @@ export function createApp(options: AppOptions) {
       await scheduler.forceTick();
     };
   }
+  if (keeper !== null) {
+    app.locals.forceConstructionTick = async () => {
+      await keeper.forceTick();
+    };
+  }
   if (copyReconciler !== null) {
     app.locals.forceCopyReconcileTick = async () => {
       await copyReconciler.forceTick();
@@ -508,7 +532,7 @@ export function createApp(options: AppOptions) {
     // The scrub's stop() returns at once rather than waiting out a batch, so
     // it never spends the shutdown deadline.
     stopSchedulers: async () => {
-      await Promise.all([scheduler?.stop(), anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop(), universeResetWatcher?.stop(), legacyScrub.stop()]);
+      await Promise.all([scheduler?.stop(), anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop(), universeResetWatcher?.stop(), keeper?.stop(), legacyScrub.stop()]);
     },
   });
 
@@ -540,6 +564,7 @@ export const productionAppOptions = (
     intervalMs: config.anomalyIntervalMs,
   },
   copyReconcile: true,
+  constructionKeeper: true,
   universeReset: { statusUrl: config.universeResetStatusUrl },
   corsAllowedOrigin: config.corsAllowedOrigin,
   authTokenSource: deps.authTokenSource,

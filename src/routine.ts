@@ -1,9 +1,11 @@
+import { allDelivered, buyOwed, contractBuyer, contractDestination, contractMarket, deliver, fulfil, noOtherGoods, sellOthers } from "./contractActions";
 import type { ContractRecord } from "./contractRepo";
+import { assignedField, bestMarket, extract, sellHold, survey, type MiningContext } from "./miningActions";
 import type { ContractPhase, MiningPhase, ScoutPhase, ShipTask, TaskKind, TaskPhase } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
-import type { TaskContext, TickResult } from "./taskFsm";
+import type { PurchaseGuard, TaskContext, TickResult } from "./taskFsm";
 import { sellsFuel, storedSellsFuel } from "./refuelPoints";
-import { backToTravel, dockIfNeeded, hasPrices, readMarketHere, refuelShip, requireTarget, resolveWaitIfElapsed, tankIsFull, travelTo, withPhase } from "./taskFsm";
+import { backToTravel, dockIfNeeded, hasPrices, isAt, PHASE_AFTER_WAIT, readMarketHere, refuelShip, requireTarget, resolveWaitIfElapsed, tankIsFull, travelTo, withPhase } from "./taskFsm";
 
 /**
  * The routine interpreter (meta#425): a routine is a flat list of named tasks, run one game action per tick.
@@ -15,7 +17,8 @@ import { backToTravel, dockIfNeeded, hasPrices, readMarketHere, refuelShip, requ
  * The position of a ship in its routine is `ShipTask.phase`: every `call` task is named after a phase of its kind,
  * and a `switch` task, decided in the tick that finished the action before it, is never stored.
  *
- * This module never imports a `<kind>Task` file (they import it), so the action bodies live here.
+ * This module never imports a `<kind>Task` file (they import it), so the action bodies live here and, for mining and
+ * contract work, in `miningActions.ts` and `contractActions.ts`.
  */
 
 /** `continue`, `end`, or the name of a task. */
@@ -26,7 +29,7 @@ type ConditionName = keyof typeof CONDITIONS;
 
 interface CallTask {
   call: ActionName;
-  with: { place: PlaceName };
+  with?: { place: PlaceName };
   then?: Directive;
 }
 interface SwitchTask {
@@ -38,14 +41,61 @@ export interface Routine {
 }
 
 export type RoutineContext<K extends TaskKind> = K extends "contract"
-  ? TaskContext & { contract: ContractRecord }
-  : TaskContext;
+  ? TaskContext & PurchaseGuard & { contract: ContractRecord } & Partial<Pick<MiningContext, "sellModel">>
+  : K extends "mining"
+    ? MiningContext
+    : TaskContext;
 
-/** An action either stays on its step (`finished: false`), finishes it, or has nothing to do (null). */
-type Outcome = { result: TickResult; finished: boolean } | null;
-type Action = (ctx: TaskContext, kind: TaskKind, place: string) => Promise<Outcome>;
+/**
+ * Where a `goTo` flies, and what travel is told to plan for past it (`travelTo`). `leg` flies it in place of a plain
+ * `travelTo`: the mining places, whose flight has rules of its own, or that have no waypoint yet. `there`: the ship
+ * has arrived, where standing at the waypoint is not enough.
+ */
+export interface Place {
+  waypoint: string | null;
+  leg?: (arrivedPhase: TaskPhase) => Promise<TickResult | null>;
+  there?: boolean;
+  onward?: string[];
+  needed?: string[];
+  exit?: "required" | "preferred";
+}
+
+/**
+ * An action either stays on its step (`finished: false`), finishes it, or has nothing to do (null). `uncounted`: a
+ * routine that ends with this action does not report a finished cycle.
+ */
+export type Outcome = { result: TickResult; finished: boolean; uncounted?: true } | null;
+/** The context as an action gets it: a word of one kind reads more of it, and load refuses it elsewhere. */
+type ActionContext = TaskContext & PurchaseGuard & { contract?: ContractRecord; sellModel?: MiningContext["sellModel"] };
+type Run = (ctx: ActionContext, kind: TaskKind, place: Place | null) => Promise<Outcome>;
+/** A word of the closed lists; `only` names the one kind whose routine may use it. */
+interface Word {
+  only?: TaskKind;
+}
 
 const stay = (result: TickResult): Outcome => ({ result, finished: false });
+
+/** For an action that takes a place: load has checked that the step names one. */
+const at = (place: Place | null): Place => requireTarget(place, "place");
+const contractWord = <T>(body: (ctx: RoutineContext<"contract">) => T) => ({
+  only: "contract" as const,
+  of: (ctx: ActionContext): T => body(ctx as RoutineContext<"contract">),
+});
+const contractAction = (body: (ctx: RoutineContext<"contract">) => Promise<Outcome>) => ({
+  only: "contract" as const,
+  takesPlace: false,
+  run: (ctx: ActionContext) => body(ctx as RoutineContext<"contract">),
+});
+
+const miningWord = <T>(body: (ctx: RoutineContext<"mining">) => T) => ({
+  only: "mining" as const,
+  of: (ctx: ActionContext): T => body(ctx as RoutineContext<"mining">),
+});
+const miningAction = (body: (ctx: RoutineContext<"mining">) => Promise<Outcome>) => ({
+  only: "mining" as const,
+  takesPlace: false,
+  run: (ctx: ActionContext) => body(ctx as RoutineContext<"mining">),
+});
 
 /** The phase that flies a ship back to the market its read is for. */
 const BACK_TO_MARKET: Record<TaskKind, TaskPhase> = {
@@ -54,55 +104,83 @@ const BACK_TO_MARKET: Record<TaskKind, TaskPhase> = {
   scout: "SCOUT_TRAVEL",
 };
 
-const ACTIONS = {
-  goTo: async (ctx, kind, place) => {
-    const result = await travelTo(ctx, place, ctx.task.phase, kind, { exit: "required" });
-    return result === null ? null : { result, finished: result.event === `${kind}_arrived` };
-  },
-  readMarket: async (ctx, kind, place) => {
-    const { task, ship, clients } = ctx;
-    const docking = await dockIfNeeded(ctx, kind);
-    if (docking !== null) return stay(docking);
-    const elsewhere = await backToTravel(ctx, place, BACK_TO_MARKET[kind], kind);
-    if (elsewhere !== null) return stay(elsewhere);
-    // Already docked at a marketplace: the cheapest possible moment to top up, where the stored row shows FUEL.
-    // A failed stored read is no reason to wait, unlike in `refuelIfNeeded`: the read below decides (meta#394).
-    const short = !tankIsFull(ship);
-    if (short && (await storedSellsFuel(clients, ship.nav.waypointSymbol))) return stay(await refuelShip(ctx, kind));
+const goTo: Run = async (ctx, kind, place) => {
+  const { waypoint, leg, there = isAt(ctx.ship, waypoint), ...options } = at(place);
+  const arrived = ctx.task.phase;
+  const result = await (leg ? leg(arrived) : travelTo(ctx, requireTarget(waypoint, "place"), arrived, kind, options));
+  return result === null ? null : { result, finished: there };
+};
 
-    const data = await readMarketHere(ctx, place);
-    // A first visit: only this read shows that FUEL is sold here, so top up before the ship leaves.
-    const refuelled = short && ship.nav.waypointSymbol === place && sellsFuel(data) ? await refuelShip(ctx, kind) : undefined;
-    // Only prices make a refresh (meta#460). No prices for a ship that is there: hold the market back.
-    const seen = hasPrices(data)
-      ? { marketsRefreshed: [place] }
-      : ship.nav.waypointSymbol === place
-        ? { marketsUnpriced: [place] }
-        : {};
-    return {
-      finished: true,
-      result: {
-        task,
-        event: `${kind}_market_refresh`,
-        detail: {
-          shipSymbol: task.shipSymbol,
-          waypoint: place,
-          tradeGoodsCount: data.tradeGoods?.length ?? 0,
-          ...refuelled?.detail,
-        },
-        observations: { ...refuelled?.observations, ...seen },
+const readMarket: Run = async (ctx, kind, target) => {
+  const place = requireTarget(at(target).waypoint, "place");
+  const { task, ship, clients } = ctx;
+  const docking = await dockIfNeeded(ctx, kind);
+  if (docking !== null) return stay(docking);
+  const elsewhere = await backToTravel(ctx, place, BACK_TO_MARKET[kind], kind);
+  if (elsewhere !== null) return stay(elsewhere);
+  // Already docked at a marketplace: the cheapest possible moment to top up, where the stored row shows FUEL.
+  // A failed stored read is no reason to wait, unlike in `refuelIfNeeded`: the read below decides (meta#394).
+  const short = !tankIsFull(ship);
+  if (short && (await storedSellsFuel(clients, ship.nav.waypointSymbol))) return stay(await refuelShip(ctx, kind));
+
+  const data = await readMarketHere(ctx, place);
+  // A first visit: only this read shows that FUEL is sold here, so top up before the ship leaves.
+  const refuelled = short && ship.nav.waypointSymbol === place && sellsFuel(data) ? await refuelShip(ctx, kind) : undefined;
+  // Only prices make a refresh (meta#460). No prices for a ship that is there: hold the market back.
+  const seen = hasPrices(data)
+    ? { marketsRefreshed: [place] }
+    : ship.nav.waypointSymbol === place
+      ? { marketsUnpriced: [place] }
+      : {};
+  return {
+    finished: true,
+    result: {
+      task,
+      event: `${kind}_market_refresh`,
+      detail: {
+        shipSymbol: task.shipSymbol,
+        waypoint: place,
+        tradeGoodsCount: data.tradeGoods?.length ?? 0,
+        ...refuelled?.detail,
       },
-    };
-  },
-} satisfies Record<string, Action>;
+      observations: { ...refuelled?.observations, ...seen },
+    },
+  };
+};
+
+const ACTIONS = {
+  goTo: { takesPlace: true, run: goTo },
+  readMarket: { takesPlace: true, run: readMarket },
+  survey: miningAction(survey),
+  extract: miningAction(extract),
+  sellHold: miningAction(sellHold),
+  sellOthers: contractAction(sellOthers),
+  buyOwed: contractAction(buyOwed),
+  deliver: contractAction(deliver),
+  fulfil: contractAction(fulfil),
+} satisfies Record<string, Word & { takesPlace: boolean; run: Run }>;
 
 const PLACES = {
-  assignedMarket: (task: ShipTask, kind: TaskKind) => requireTarget(task.asteroidWaypoint, `${kind} target`),
-};
+  assignedMarket: {
+    only: "scout",
+    of: (ctx: ActionContext, kind: TaskKind): Place => ({
+      waypoint: requireTarget(ctx.task.asteroidWaypoint, `${kind} target`),
+      exit: "required",
+    }),
+  },
+  assignedField: miningWord(assignedField),
+  bestMarket: miningWord(bestMarket),
+  contractBuyer: contractWord(contractBuyer),
+  contractMarket: contractWord(contractMarket),
+  contractDestination: contractWord(contractDestination),
+} satisfies Record<string, Word & { of: (ctx: ActionContext, kind: TaskKind) => Place }>;
 
 const CONDITIONS = {
-  cargoFull: ({ ship }: TaskContext) => ship.cargo.units >= ship.cargo.capacity,
-};
+  cargoFull: { of: ({ ship }: ActionContext) => ship.cargo.units >= ship.cargo.capacity },
+  holdEmpty: { of: ({ ship }: ActionContext) => ship.cargo.inventory.length === 0 },
+  noOtherGoods: contractWord(noOtherGoods),
+  contractDelivered: contractWord(({ task, contract }) => allDelivered(task.unitsDelivered, contract)),
+} satisfies Record<string, Word & { of: (ctx: ActionContext) => boolean }>;
 
 /** One list per kind, checked by the compiler: the positions a routine of that kind can be in. */
 const PHASES: {
@@ -112,6 +190,8 @@ const PHASES: {
 } = {
   mining: { TRAVEL_TO_ASTEROID: true, SURVEY: true, EXTRACT: true, TRAVEL_TO_MARKET: true, SELL: true },
   contract: {
+    CONTRACT_TRAVEL_TO_SELL: true,
+    CONTRACT_SELL: true,
     CONTRACT_TRAVEL_TO_MARKET: true,
     CONTRACT_PURCHASE: true,
     CONTRACT_TRAVEL_TO_DESTINATION: true,
@@ -131,16 +211,23 @@ const MAX_PASSED_SWITCHES = 32;
 interface CallStep {
   name: string;
   action: ActionName;
-  place: PlaceName;
-  then: Directive;
+  place: PlaceName | null;
+  /** The position it goes on to; one past the last is the end. */
+  then: number;
 }
 interface SwitchStep {
   name: string;
-  cases: { when?: ConditionName; then: Directive }[];
+  cases: { when?: ConditionName; then: number }[];
 }
 type Step = CallStep | SwitchStep;
 
 const RESERVED_NAMES = ["continue", "end", "exit"];
+
+/**
+ * The one kind whose `goTo` load does not hold to `PHASE_AFTER_WAIT` (meta#447): the spin guard's test reaches its
+ * loop through a scout's flight. Every other kind, and any later one, is held to it.
+ */
+const FLIGHT_UNCHECKED: TaskKind = "scout";
 
 /**
  * Validates a routine and returns the advance function of its kind. Throws on a bad document, naming the task and
@@ -154,39 +241,38 @@ export function loadRoutine<K extends TaskKind>(
   const positions = new Map(steps.map((step, index) => [step.name, index]));
 
   /** Where a finished action leads: the next `call` task, walking any `switch` on the way, or the end. */
-  const follow = (ctx: TaskContext, from: number, first: Directive): { task: ShipTask; ended: boolean } => {
-    let at = from;
-    let directive = first;
+  const follow = (ctx: ActionContext, first: number): { task: ShipTask; ended: boolean } => {
+    let next = first;
     for (let passed = 0; ; passed++) {
-      // `parse` has checked every name, so only `end` and `continue` are left to tell apart.
-      at = directive === "end" ? steps.length : directive === "continue" ? at + 1 : (positions.get(directive) ?? at);
-      const step = steps.at(at);
+      const step = steps.at(next);
       if (step === undefined) return { task: idleTask(ctx.task), ended: true };
       if ("action" in step) return { task: withPhase(ctx.task, step.name as TaskPhase), ended: false };
       if (passed >= MAX_PASSED_SWITCHES) {
         throw new Error(`routine ${kind}: ${step.name}: passed ${String(MAX_PASSED_SWITCHES)} switches without an action`);
       }
-      const taken = step.cases.find(({ when }) => when === undefined || CONDITIONS[when](ctx));
-      directive = taken?.then ?? "continue";
+      const taken = step.cases.find(({ when }) => when === undefined || CONDITIONS[when].of(ctx));
+      next = taken?.then ?? next + 1;
     }
   };
 
-  return async (ctx: TaskContext) => {
+  return async (ctx: ActionContext) => {
     const waiting = resolveWaitIfElapsed(ctx, kind);
     if (waiting !== undefined) return waiting;
 
-    const at = positions.get(ctx.task.phase);
-    const step = at === undefined ? undefined : steps[at];
-    if (at === undefined || step === undefined || !("action" in step)) {
+    const position = positions.get(ctx.task.phase);
+    const step = position === undefined ? undefined : steps[position];
+    if (step === undefined || !("action" in step)) {
       throw new Error(`${kind} task cannot advance from phase ${ctx.task.phase}`);
     }
     // The place is resolved before the action runs, so a task without its target makes no game call.
-    const outcome = await ACTIONS[step.action](ctx, kind, PLACES[step.place](ctx.task, kind));
+    const place = step.place === null ? null : PLACES[step.place].of(ctx, kind);
+    const outcome = await ACTIONS[step.action].run(ctx, kind, place);
     if (outcome === null) return null;
     if (!outcome.finished) return outcome.result;
-    const next = follow({ ...ctx, task: outcome.result.task }, at, step.then);
+    const next = follow({ ...ctx, task: outcome.result.task }, step.then);
     // The routine's end is the end of the work (meta#492).
-    return { ...outcome.result, task: next.task, ...(next.ended ? { finished: true } : {}) };
+    const finished = next.ended && outcome.uncounted !== true ? { finished: true } : {};
+    return { ...outcome.result, task: next.task, ...finished };
   };
 }
 
@@ -211,10 +297,13 @@ function parse(kind: TaskKind, document: unknown): Step[] {
     const [entry] = entries;
     return [entry[0], object(entry[0], entry[1])];
   };
-  const word = <T extends object>(task: string, what: string, list: T, value: unknown): keyof T & string =>
-    typeof value === "string" && Object.hasOwn(list, value)
-      ? (value as keyof T & string)
-      : fail(task, `unknown ${what} ${String(value)}`);
+  /** A word of a closed list, and one this kind's routine may use. */
+  const word = <T extends object>(task: string, what: string, words: T, value: unknown): keyof T & string => {
+    if (typeof value !== "string" || !Object.hasOwn(words, value)) return fail(task, `unknown ${what} ${String(value)}`);
+    const { only } = (words as Record<string, Word>)[value];
+    if (only !== undefined && only !== kind) fail(task, `${what} ${value} is only for a ${only} routine`);
+    return value as keyof T & string;
+  };
 
   const top = object("document", document);
   onlyKeys("document", top, ["do"]);
@@ -226,27 +315,35 @@ function parse(kind: TaskKind, document: unknown): Step[] {
     if (names.has(name)) fail(name, `duplicate task name ${name}`);
     names.add(name);
   }
-  const directive = (task: string, value: unknown): Directive =>
-    typeof value === "string" && (value === "continue" || value === "end" || names.has(value))
-      ? value
-      : fail(task, `unknown jump target ${String(value)}`);
+  const positions = new Map(tasks.map(([name], index) => [name, index]));
+  /** The position a flow directive of the task at `from` leads to. */
+  const directive = (task: string, from: number, value: unknown): number => {
+    if (value === "continue") return from + 1;
+    if (value === "end") return tasks.length;
+    const target = typeof value === "string" ? positions.get(value) : undefined;
+    return target ?? fail(task, `unknown jump target ${String(value)}`);
+  };
 
-  const steps = tasks.map(([name, body]): Step => {
+  const steps = tasks.map(([name, body], index): Step => {
     if ("call" in body) {
-      onlyKeys(name, body, ["call", "with", "then"]);
       const action = word(name, "action", ACTIONS, body.call);
-      const args = object(name, body.with);
-      onlyKeys(name, args, ["place"]);
-      const place = word(name, "place", PLACES, args.place);
+      const { takesPlace } = ACTIONS[action];
+      onlyKeys(name, body, takesPlace ? ["call", "with", "then"] : ["call", "then"]);
+      let place: PlaceName | null = null;
+      if (takesPlace) {
+        const args = object(name, body.with);
+        onlyKeys(name, args, ["place"]);
+        place = word(name, "place", PLACES, args.place);
+      }
       if (!Object.hasOwn(PHASES[kind], name)) fail(name, `not a phase of a ${kind} task`);
-      return { name, action, place, then: body.then === undefined ? "continue" : directive(name, body.then) };
+      return { name, action, place, then: directive(name, index, body.then ?? "continue") };
     }
     if ("switch" in body) {
       onlyKeys(name, body, ["switch"]);
       const cases = list(name, body.switch).map((entry) => {
         const [, rule] = named(name, entry);
         onlyKeys(name, rule, ["when", "then"]);
-        const then = directive(name, rule.then);
+        const then = directive(name, index, rule.then);
         return rule.when === undefined ? { then } : { when: word(name, "condition", CONDITIONS, rule.when), then };
       });
       return { name, cases };
@@ -258,6 +355,15 @@ function parse(kind: TaskKind, document: unknown): Step[] {
   const called = new Set(steps.filter((step) => "action" in step).map((step) => step.name));
   for (const phase of Object.keys(PHASES[kind])) {
     if (!called.has(phase)) fail(phase, "a phase with no call task");
+  }
+  // After a flight `PHASE_AFTER_WAIT` picks the phase, not the routine: the step after a `goTo` must be that one.
+  for (const step of kind === FLIGHT_UNCHECKED ? [] : steps) {
+    if (!("action" in step) || step.action !== "goTo") continue;
+    const after = PHASE_AFTER_WAIT[step.name as TaskPhase];
+    const next = steps.at(step.then);
+    if (next === undefined || !("action" in next) || next.name !== after) {
+      fail(step.name, `a goTo must lead to ${after ?? "a phase that follows a flight"}`);
+    }
   }
   return steps;
 }

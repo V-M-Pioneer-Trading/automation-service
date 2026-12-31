@@ -23,7 +23,8 @@ export type AnomalyType =
   | "error_rate"
   | "market_stale"
   | "copy_difference"
-  | "autopilot_resumed_in_shadow";
+  | "autopilot_resumed_in_shadow"
+  | "ship_condition_low";
 
 export interface Anomaly {
   id: string;
@@ -60,6 +61,10 @@ function autopilotNet(bucket: unknown): number | null {
   };
   return figure("net") - figure("byHandNet") - figure("unattributedNet");
 }
+
+export const SHIP_CONDITION_ANOMALY = "ship_condition_low";
+
+const SHIP_PARTS = ["frame", "reactor", "engine"] as const;
 
 const ANOMALY_SELECT = "SELECT id, type, dedupe_key, detected_at, detail, delivered_at, delivery_attempts FROM anomaly";
 
@@ -148,7 +153,7 @@ function rowToAnomaly(row: AnomalyRow): Anomaly {
 interface Reason { reason: string; detail: Record<string, unknown> }
 
 /**
- * Six health checks, each answering a different question about the fleet:
+ * Seven health checks, each answering a different question about the fleet:
  *
  * | Check | Question |
  * |---|---|
@@ -158,6 +163,7 @@ interface Reason { reason: string; detail: Record<string, unknown> }
  * | `error_rate` | Is the fleet as a whole erroring? |
  * | `market_stale` | Are we deciding on prices that are too old? |
  * | `repeated_denied` | Is the game refusing the same call over and over? |
+ * | `ship_condition_low` | Is a ship worn? |
  *
  * `earnings_stalled` covers two conditions that were previously separate checks
  * (`profit_drop` and `credits_flat`). They are two ways of measuring one thing —
@@ -230,6 +236,28 @@ export class AnomalyChecker {
       // stopped getting anywhere", and it does not care whose fault that is.
       this.checkConsecutiveFailures(shipSymbol, task.failureCount + task.unrelatedFailureCount, knobs),
     ].filter((c): c is AnomalyCandidate => c !== null);
+  }
+
+  /**
+   * "Is a ship worn?" (meta#527). The worst of frame, reactor and engine under the threshold, one problem per
+   * ship. Judged for every ship of the copy, manual and without work too: it needs no task row. A part without a
+   * condition is not judged. Nothing is repaired and no work changes.
+   */
+  checkShipCondition(ship: ShipSnapshot, knobs: KnobValues): AnomalyCandidate | null {
+    const thresholdPercent = knobs["anomaly.shipConditionPercent"];
+    let worst: { part: (typeof SHIP_PARTS)[number]; condition: number } | null = null;
+    for (const part of SHIP_PARTS) {
+      const condition = ship[part]?.condition;
+      if (typeof condition === "number" && (worst === null || condition < worst.condition)) worst = { part, condition };
+    }
+    // Divided, not the condition multiplied: 0.29 * 100 is 28.999…, which would read as under a threshold of 29.
+    if (worst === null || !(worst.condition < thresholdPercent / 100)) return null;
+    return {
+      type: SHIP_CONDITION_ANOMALY,
+      dedupeKey: `${SHIP_CONDITION_ANOMALY}:${ship.symbol}`,
+      // Whole percent, rounded down so it never reads as the threshold. The toFixed removes the float noise first.
+      detail: { shipSymbol: ship.symbol, part: worst.part, conditionPercent: Math.floor(Number((worst.condition * 100).toFixed(6))), thresholdPercent },
+    };
   }
 
   /**

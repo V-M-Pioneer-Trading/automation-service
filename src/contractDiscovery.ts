@@ -1,6 +1,6 @@
 import type { ContractRecord, ContractRepo, ContractStatus } from "./contractRepo";
 import type { EventLog } from "./eventLog";
-import { type Contract, type ShipSnapshot, type UnlabelledClients } from "./gameClients";
+import { type Contract, type MarketData, type ShipSnapshot, type UnlabelledClients } from "./gameClients";
 import { acceptLabel } from "./workLabel";
 import { contextOf, type ContractEvaluation, type Planner } from "./planner";
 import { isMarketplace, sellsFuel } from "./refuelPoints";
@@ -30,7 +30,7 @@ export async function discoverAndEvaluateContracts(deps: {
   now: Date;
   /** False once Pause, abort or shadow landed during the awaits: nothing more is accepted (meta#197). */
   isArmedLive: () => boolean;
-  /** Called after a market was read live: what was read of the stored rows before is out of date. */
+  /** Called after markets were read live, also when a read fails: what was read of the stored rows before is out of date. */
   onMarketsRead?: () => void;
 }): Promise<void> {
   const { contracts, events, clients, planner, ship, now, isArmedLive, onMarketsRead } = deps;
@@ -62,15 +62,26 @@ export async function discoverAndEvaluateContracts(deps: {
   const [waypoints, shared] = await Promise.all([clients.getSystemWaypoints(system), clients.getShips().then((fleet) => planner.loadShared(fleet))]);
   const marketplaces = waypoints.filter(isMarketplace);
   // Stored rows first, at any age (meta#480): a live read from afar carries no prices and replaces the scouted ones.
-  // Only a market nobody has stored is read live. A failed stored read ends the pass.
-  const stored = await Promise.all(marketplaces.map((w) => clients.getStoredMarket(w.symbol)));
-  const markets = await Promise.all(marketplaces.map(async (w, i) => stored[i] ?? (await clients.getMarket(w.symbol))));
-  if (stored.includes(null)) onMarketsRead?.();
-  // The refuel points come from these markets, the live reads included: on a cold store this pass is what fills it, and
-  // a decline is permanent (meta#394).
-  const refuelPoints = new Set(marketplaces.filter((_, i) => sellsFuel(markets[i])).map((w) => w.symbol));
-  // Every marketplace's market is in hand, so none is unread (meta#456).
-  const context = contextOf(system, { waypoints, refuelPoints, unreadMarkets: new Set(), sites: new Map() }, shared);
+  // Only a market nobody has stored is read live.
+  const reads = await Promise.allSettled(marketplaces.map((w) => clients.getStoredMarket(w.symbol)));
+  const stored = reads.map((read) => (read.status === "fulfilled" ? read.value : null));
+  // The refuel points come from the markets in hand, the live reads included: on a cold store this pass is what fills
+  // it, and a decline is permanent (meta#394). None is counted as unread (meta#456).
+  const contextFrom = (markets: (MarketData | null)[]) => {
+    const refuelPoints = new Set(marketplaces.filter((_, i) => sellsFuel(markets[i])).map((w) => w.symbol));
+    return contextOf(system, { waypoints, refuelPoints, unreadMarkets: new Set(), sites: new Map() }, shared);
+  };
+  // A failed stored read ends the pass with no live read. A ship the rows that did answer show cannot get away is held
+  // first (meta#500): otherwise it stays the discoverer and every idle tick fails the same way.
+  const failed = reads.find((read) => read.status === "rejected");
+  if (failed !== undefined) {
+    planner.holdIfStuck(ship, contextFrom(stored).routeWaypoints, now);
+    throw failed.reason;
+  }
+  const markets = await Promise.all(marketplaces.map(async (w, i) => stored[i] ?? (await clients.getMarket(w.symbol)))).finally(() => {
+    if (stored.includes(null)) onMarketsRead?.();
+  });
+  const context = contextFrom(markets);
   const evaluate = (contract: Contract) => planner.evaluateContract({ contract, ship, context, markets });
 
   for (const contract of orphanedAccepted) {
@@ -78,6 +89,10 @@ export async function discoverAndEvaluateContracts(deps: {
     await contracts.record(toRecord(contract, evaluation, "accepted"));
     await events.append("contract_reconciled", { contractId: contract.id, ...evaluation.detail });
   }
+
+  // A ship the live markets show cannot get away accepts nothing (meta#500): the offers stay unseen, for another ship or
+  // a later pass.
+  if (planner.holdIfStuck(ship, context.routeWaypoints, now)) return;
 
   // The reserve floor (meta#465) holds back what assigned contracts, and accepted ones nobody works yet, have still to
   // buy. An accepted row counts only while the game can still be delivered to it: the table keeps expired ones and
@@ -108,7 +123,7 @@ export async function discoverAndEvaluateContracts(deps: {
     await events.append("contract_evaluated", { accepted: accept, ...evaluation.detail, ...(breaches ? { reason: "reserve-floor" } : {}) });
 
     if (!accept) {
-      await contracts.record({ ...record, status: "declined" });
+      await contracts.record({ ...record, status: "declined", ...(breaches ? { declineReason: "reserve-floor" as const } : {}) });
       continue;
     }
     // Checked again right before the spend: the evaluation event above is an await a Pause can land in.

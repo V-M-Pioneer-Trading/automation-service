@@ -49,7 +49,7 @@ export const ACTION_ERROR_PREDICATE = "type IN ('mining_tick_error', 'mining_tas
  * is why a fleet running contracts profitably used to read as "no earnings".
  */
 export const EARNING_EVENT_PREDICATE =
-  "type IN ('mining_sell', 'contract_accepted', 'contract_fulfilled')";
+  "type IN ('mining_sell', 'contract_sell', 'contract_accepted', 'contract_fulfilled')";
 
 /**
  * What the operator last said they wanted. Not a thing the fleet did — a thing
@@ -72,7 +72,7 @@ export const CREDITS_SNAPSHOT_TYPE = "agent_credits_snapshot";
  * staleness alarm — a market nobody is pricing against cannot be deciding
  * anything on stale numbers.
  */
-export const MARKET_SELECTION_TYPE = "mining_market_selected";
+export const MARKET_SELECTION_TYPES = ["mining_market_selected", "contract_market_selected"];
 
 /**
  * What the fleet scheduler logs when a run of identical `denied` failures

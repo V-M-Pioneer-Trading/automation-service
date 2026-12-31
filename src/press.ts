@@ -21,7 +21,7 @@ import {
 } from "./confirmedCycles";
 import { goneContract } from "./goneContract";
 import { ContractRepo } from "./contractRepo";
-import { startContractTask } from "./contractTask";
+import { SELL_PHASES, startContractTask } from "./contractTask";
 import { evaluateShips, heldOf, UNBOUGHT_PHASES, type CopyReads, type EvaluationDeps } from "./evaluation";
 import type { Contract, ShipSnapshot } from "./gameClients";
 import { startMiningTask } from "./miningTask";
@@ -144,13 +144,6 @@ export function createPress(deps: PressDeps): Press {
       : names(evaluation.proposal) || [...evaluation.options, ...(evaluation.offOptions ?? [])].some(names);
     if (!offered) throw new PressRefusal("not-offered");
 
-    // One load per cycle: a new contract needs room for the good, or nothing would be bought. A continuation has this in the evaluation.
-    if (!continued && request.kind === "contract") {
-      const delivery = stored.get(request.target)?.terms.deliver.at(0);
-      const good = delivery?.tradeSymbol ?? null;
-      const owed = delivery === undefined ? 0 : delivery.unitsRequired - delivery.unitsFulfilled;
-      if (owed > 0 && heldOf(ship, good) === 0 && ship.cargo.capacity <= ship.cargo.units) throw new PressRefusal("not-offered");
-    }
     return decision;
   }
 
@@ -169,7 +162,8 @@ export function createPress(deps: PressDeps): Press {
     await new ContractRepo(client, deps.clock).lowerOwedWhileAssigned(task.contractId, task.unitsDelivered + Math.max(owed, 0));
     const at = (phase: ShipTask["phase"]): ShipTask => ({ ...task, phase, waitingUntil: null });
     if (owed <= 0) return at("CONTRACT_FULFILL");
-    if (!UNBOUGHT_PHASES.has(task.phase)) return task;
+    // A selling leg goes on as it is (meta#452): its market is not the procurement market yet.
+    if (!UNBOUGHT_PHASES.has(task.phase) || SELL_PHASES.has(task.phase)) return task;
     if (heldOf(decision.ship, task.tradeSymbol) > 0) return at("CONTRACT_TRAVEL_TO_DESTINATION");
     // A purchase was sent and none of it is aboard: the delivery step skips, which ends the cycle.
     return decision.judged.boughtCycle !== null && decision.judged.boughtCycle === task.cycleId ? at("CONTRACT_DELIVER") : task;
@@ -195,7 +189,7 @@ export function createPress(deps: PressDeps): Press {
     if (claimed === null) throw new PressRefusal("not-offered");
     const owed = Math.max(owedIn(decision.contracts, request.target) ?? claimed.unitsRequired, 0);
     await contracts.lowerOwedWhileAssigned(request.target, owed);
-    return startContractTask(idle, { ...claimed, unitsRequired: Math.min(claimed.unitsRequired, owed) });
+    return startContractTask(idle, { ...claimed, unitsRequired: Math.min(claimed.unitsRequired, owed) }, decision.ship);
   }
 
   /** The write, under the row lock. Returns the confirmed identity, or null when it only ended a settled cycle. */
