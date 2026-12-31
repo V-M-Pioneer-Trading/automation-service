@@ -143,7 +143,18 @@ for callers who look there first.
   **Known limit:** abandon and the operator's take still release a dead contract.
 - **One process drives the fleet.** `IntervalLoop`'s guard only covers this
   process; `DispatchLock` covers the rest, one key for the whole fleet (`dispatch:fleet`; a deploy stops the old
-  container before the new one starts). A tick that cannot take the lock
+  container before the new one starts).
+  **A lost lock connection** (meta#424): `held` only says what this process last
+  knew, so the scheduler asks the holding session (`confirm()`, one `SELECT 1`)
+  before each ship's step, the release of a gone ship, the next-contract pass and
+  the replan, and ends the walk when it is gone; the next tick takes it again.
+  The game call already on its way is not recalled: it lands and its result is
+  saved as with pause (unless the database is down, then the next tick reads the
+  copy). So an instance that takes the lock **over from another** dispatches
+  nothing for `TAKEOVER_QUIET_MS` (60 s); a first holder starts at once. An
+  unlock that fails destroys the session. `createPool` listens for connection
+  errors: a checked-out or idle client without a listener ends the process.
+  A tick that cannot take the lock
   logs `dispatch_standby` (no `shipSymbol`) once and does nothing. `stop()` drains the loop
   *before* releasing, or a standby would start dispatching alongside an
   in-flight tick. The lock holds a pooled connection for as long as it is
@@ -395,7 +406,7 @@ for callers who look there first.
 - **Errors from the fleet read, the replan and other calls before a task step are infra errors**: the tick's own (fleet read,
   replan) are caught by the loop's `onError`, a ship step's by `stepShipIsolated`, each → `mining_tick_error` without
   a failure count. Only throws inside `advance()` count against the target.
-- **The autopilot is a second setter of the manual flag** (meta#137): in live mode or a running confirmed cycle, `handleTickFailure` takes the ship (`takeAfterDenied`) once its denied run, from its own `advance` only, reaches `REPEATED_DENIED_THRESHOLD` (`>=`, so a failed take retries on the next denial; no knob). It runs after the failure's own write (never inside `noteFailure`, or an abandon's stale write would follow the drop and release a contract twice), in one transaction: `takeManualControl`, `ship_manual_control_taken` `{ actor: AUTOPILOT_ACTOR ("system:autopilot"), reason: "repeated_denied" }` only when the flag changed, then `dropManualTask` always. It never calls `settled()` (it runs inside the unit in flight) and a throw is logged, never ends the walk. Shadow takes only a ship in a running confirmed cycle (meta#484); a denial from the fleet read, planner, discovery or a replan only alerts. Only the operator clears the flag (back route). A fleet-wide denial takes every ship.
+- **The autopilot is a second setter of the manual flag** (meta#137): in live mode or a running confirmed cycle, `handleTickFailure` takes the ship (`takeAfterDenied`) once its denied run, from its own `advance` only, reaches `REPEATED_DENIED_THRESHOLD` (`>=`, so a failed take retries on the next denial; no knob). It runs after the failure's own write (never inside `noteFailure`, or an abandon's stale write would follow the drop and release a contract twice), in one transaction: `takeManualControl`, `ship_manual_control_taken` `{ actor: AUTOPILOT_ACTOR ("system:autopilot"), reason: "repeated_denied" }` only when the flag changed, then `dropManualTask` always. It never calls `settled()` (it runs inside the unit in flight) and a throw is logged, never ends the walk. Inside that transaction, once it holds the connection and the row, it asks `keepsResult` again (meta#424: an abort or a switch to shadow while it waited writes nothing; a pause does not stop it), and a committed take clears the ship's denied run, so a ship handed back needs five new refusals. Shadow takes only a ship in a running confirmed cycle (meta#484); a denial from the fleet read, planner, discovery or a replan only alerts. Only the operator clears the flag (back route). A fleet-wide denial takes every ship.
 - **A manual ship is never driven** (meta#191). Its step looks the flag up
   first and returns, so no planner, shadow log, discovery
   or dispatch happens for it; `listIdle` and `listOtherShipSymbols` leave

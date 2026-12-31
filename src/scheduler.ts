@@ -141,6 +141,14 @@ const REPLAN_STREAK = " replan";
  */
 export const STALLED_REPICK_WAIT_MS = 10 * 60_000;
 
+/**
+ * How long an instance that takes the dispatch lock over from another waits before it dispatches (meta#424), fixed. A
+ * holder that lost its connection can still have one game call on its way: its answer and the write of its result
+ * come first. A minute is four of the 15 s upstream timeouts.
+ * shortcut: a time, not a fence; a step that outlasts it can overlap, a fencing token on the row writes if it ever does.
+ */
+export const TAKEOVER_QUIET_MS = 60_000;
+
 /** What a sell-market pick depends on: a change to any of it ends a stalled ship's wait at once. */
 const stallKey = (task: ShipTask, ship: ShipSnapshot): string =>
   JSON.stringify([task.updatedAt, ship.nav.waypointSymbol, ship.nav.flightMode, ship.fuel.current, ship.cargo.inventory]);
@@ -223,8 +231,10 @@ export class FleetScheduler {
   // Cross-process guard on fleet dispatch; the loop's own guard only covers
   // this process overlapping itself. See dispatchLock.ts.
   private readonly dispatchLock: DispatchLock;
-  // So standing by logs once per spell, not once per tick.
+  // So standing by logs once per spell, not once per tick. Also: this process waited on another holder of the lock.
   private standbyLogged = false;
+  // Set when the lock was taken over from another holder: nothing is dispatched before it (meta#424).
+  private quietUntil: Date | null = null;
   // Runs of identical `denied` failures, so a stuck ship is reported instead of looping silently. The tick source keeps
   // one run per ship (meta#198), plus FLEET_STREAK for a failure no ship can be named for; the replan source keeps one
   // run (REPLAN_STREAK). Sources are kept apart because they run at different rates: a replan fails once per replan interval with many
@@ -385,6 +395,7 @@ export class FleetScheduler {
     await this.loop.stop();
     await this.dispatchLock.release();
     this.standbyLogged = false;
+    this.quietUntil = null;
     this.clearStreaks();
     this.lifecycle = null;
     this.lastShadowDecision.clear();
@@ -482,7 +493,9 @@ export class FleetScheduler {
       }
       return;
     }
+    if (this.standbyLogged) this.quietUntil = new Date(this.deps.clock.now().getTime() + TAKEOVER_QUIET_MS);
     this.standbyLogged = false;
+    if (this.quietUntil !== null && this.deps.clock.now() < this.quietUntil) return;
 
     // The fleet is the copy's ship list (meta#198 W1): one store read per tick, no game call, ordered by symbol. A ship
     // new in the copy is walked from the next tick on; each step uses this list's snapshot (no per-ship getShip).
@@ -501,6 +514,7 @@ export class FleetScheduler {
     // Being given the detour is a ship's one action of this tick.
     const detoured = new Set<string>();
     if (status === "armed") {
+      if (!(await this.dispatchLock.confirm())) return;
       const send = async (ship: ShipSnapshot, waypoint: string): Promise<void> => {
         if (await this.sendOnDetour(ship, waypoint)) detoured.add(ship.symbol);
       };
@@ -512,6 +526,7 @@ export class FleetScheduler {
     // double-fire the planner. A ship the replan didn't touch must not be blocked, hence the set.
     let replanned = new Set<string>();
     if (status === "armed" && walk.mode === "live") {
+      if (!(await this.dispatchLock.confirm())) return;
       try {
         const result = await this.unit(() => this.maybeReplan(walk));
         if (result !== null) {
@@ -525,6 +540,8 @@ export class FleetScheduler {
     }
 
     for (const ship of ships) {
+      // A lock lost during the step before (meta#424): another instance may drive the fleet now, so nothing more here.
+      if (!(await this.dispatchLock.confirm())) return;
       if (!this.mayGoOn(walk)) return; // abort, stop or a mode switch: no later ship is touched
       if (replanned.has(ship.symbol) || detoured.has(ship.symbol)) continue;
       await this.unit(() => this.stepShipIsolated(ship, walk));
@@ -546,6 +563,7 @@ export class FleetScheduler {
     }
     let offered: Promise<Contract[]> | undefined;
     for (const task of gone) {
+      if (!(await this.dispatchLock.confirm())) return;
       if (!this.mayGoOn(walk)) return;
       const { shipSymbol, contractId } = task;
       await this.unit(async () => {
@@ -1328,7 +1346,7 @@ export class FleetScheduler {
   private async handleTickFailure(task: ShipTask, err: unknown): Promise<void> {
     const denied = await this.failTask(task, err);
     // After the write above, never inside it: an abandon followed by a take would release a contract twice (meta#137).
-    if (denied >= REPEATED_DENIED_THRESHOLD && this.keepsResult(task)) await this.takeAfterDenied(task.shipSymbol);
+    if (denied >= REPEATED_DENIED_THRESHOLD && this.keepsResult(task)) await this.takeAfterDenied(task);
   }
 
   /**
@@ -1338,12 +1356,20 @@ export class FleetScheduler {
    * autopilot actor and the reason), then the idempotent drop. It never calls `settled()`: it runs inside the unit in
    * flight, so waiting would deadlock. A failure of the take is logged and ends nothing; the next denial retries it
    * (the caller's `>=`). Back to autopilot is the operator's route, unchanged.
+   *
+   * The wait for a connection and for the row can be long, so whether the autopilot is still live is asked again once
+   * both are held (meta#424): after an abort or a switch to shadow nothing is written. A committed take ends the ship's
+   * run of refusals, so a ship handed back is taken again only after five new ones.
    */
-  private async takeAfterDenied(shipSymbol: string): Promise<void> {
+  private async takeAfterDenied(task: ShipTask): Promise<void> {
     const { pool, clock } = this.deps;
+    const { shipSymbol } = task;
     try {
-      await withTransaction(pool, async (client) => {
-        const { changed } = await new ShipTaskRepo(client, clock).takeManualControl(shipSymbol);
+      const taken = await withTransaction(pool, async (client) => {
+        const repo = new ShipTaskRepo(client, clock);
+        await repo.getForUpdate(shipSymbol);
+        if (!this.keepsResult(task)) return false;
+        const { changed } = await repo.takeManualControl(shipSymbol);
         if (changed) {
           await new EventLog(client, clock).append("ship_manual_control_taken", {
             shipSymbol,
@@ -1352,7 +1378,9 @@ export class FleetScheduler {
           });
         }
         await dropManualTask(client, clock, shipSymbol);
+        return true;
       });
+      if (taken) this.streaks.delete(shipSymbol);
     } catch (err) {
       console.error(`automation-service: taking ${shipSymbol} after repeated denied failed:`, err);
     }

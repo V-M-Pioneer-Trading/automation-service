@@ -1295,7 +1295,9 @@ Everything the implementation deliberately doesn't do yet, in one place.
 **Operations**
 
 - **Dispatch takes a Postgres advisory lock**, so a second replica stands by
-  rather than driving the same ship alongside the first.
+  rather than driving the same ship alongside the first. One that takes the lock
+  over from another instance dispatches nothing for 60 s (meta#424), so a call
+  the old holder still has on its way can land first.
 - **Retention covers the event log and flights only** ([Retention](#retention)).
   The two observation tables, `anomaly` and `contract` still grow
   indefinitely, much more slowly (one row per cycle, fired anomaly or
