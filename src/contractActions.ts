@@ -65,9 +65,14 @@ const keepCargo = (ctx: ContractContext, request?: string): TickResult => ({
   },
 });
 
+/** A sale failing for a passing reason is tried this often before the cargo is kept (meta#452). Fixed, not a knob. */
+const SALE_TRIES = 3;
+
 /**
  * A selling step must not cost a contract that can be worked without it: its failure goes on with the cargo kept. Not
- * a `denied` one, which says nothing about the sale and is the scheduler's to count.
+ * a `denied` one, which says nothing about the sale and is the scheduler's to count, and not a passing one (no refusal
+ * of the game) before the last try: the scheduler counts that one too, and keeping the cargo at once would leave the
+ * ship carrying it for the whole contract.
  */
 async function sellingOrKeeping<T>(ctx: ContractContext, step: () => Promise<T>, kept: (result: TickResult) => T): Promise<T> {
   try {
@@ -75,6 +80,8 @@ async function sellingOrKeeping<T>(ctx: ContractContext, step: () => Promise<T>,
   } catch (err) {
     const failedSale = err instanceof NoRouteError || (err instanceof UpstreamCallError && err.kind !== "denied");
     if (!failedSale || !canWork(ctx)) throw err;
+    const passing = err instanceof UpstreamCallError && (err.kind === "unavailable" || err.kind === "credentials");
+    if (passing && ctx.task.unrelatedFailureCount + 1 < SALE_TRIES) throw err;
     return kept(keepCargo(ctx, logFailure("contract_sell_error", err)));
   }
 }
