@@ -33,7 +33,7 @@ export interface TradeNote {
   answered: boolean;
   /** The ship was manual at some time since `sentAt`: a hand may have moved the hold. */
   takenByHand: boolean;
-  /** The last alert of the wait's limit. */
+  /** Where the wait's limit counts from again: its last alert, or the ship's hand-back to the autopilot since. */
   alertedAt: string | null;
 }
 
@@ -75,6 +75,7 @@ async function setField(db: Db, shipSymbol: string, field: "answered" | "takenBy
 export const answerTradeNote = (db: Db, shipSymbol: string): Promise<void> => setField(db, shipSymbol, "answered", true);
 /** In the transaction of every manual take. */
 export const markTakenByHand = (db: Db, shipSymbol: string): Promise<void> => setField(db, shipSymbol, "takenByHand", true);
+/** Restarts the wait's limit: at an alert, and at a hand-back. */
 export const markAlerted = (db: Db, shipSymbol: string, at: Date): Promise<void> => setField(db, shipSymbol, "alertedAt", at.toISOString());
 
 export async function clearTradeNote(db: Db, shipSymbol: string): Promise<void> {
@@ -94,7 +95,8 @@ export async function listTradeNotes(db: Db): Promise<{ shipSymbol: string; note
 }
 
 /**
- * The money of the open purchases, for the reserve floor: the stored balance may not have paid them yet. A purchase with
+ * The money of the unclear purchases, for the reserve floor: the stored balance may not have paid them yet. An answered
+ * purchase is paid from the balance already, though its note stays open until the ship's next step. A purchase with
  * no price seen counts at its contract's estimate. `reserved` names the ships whose `assigned` contract already holds
  * its owed units back (`ContractRepo.committedSpend`): their own purchase is not counted twice.
  */
@@ -106,6 +108,7 @@ export async function openBuySpend(db: Db, reserved: readonly string[] = []): Pr
               0)), 0) AS spend
        FROM ship_task t LEFT JOIN contract c ON c.contract_id = t.trade_note->>'contractId'
       WHERE t.trade_note->>'action' = 'buy'
+        AND NOT (t.trade_note->>'answered')::boolean
         AND NOT (t.ship_symbol = ANY($1) AND t.task_kind = 'contract' AND t.phase <> 'CONTRACT_FULFILL'
                  AND c.status IS NOT DISTINCT FROM 'assigned' AND t.contract_id IS NOT DISTINCT FROM c.contract_id)`,
     [[...reserved]]

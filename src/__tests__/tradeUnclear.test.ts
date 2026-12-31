@@ -314,6 +314,23 @@ describe("an unclear purchase or sale (meta#606)", () => {
 
       expect(world.unitsBought).toBe(40);
       expect(sent("purchase")).toHaveLength(1);
+      // Judged on the old hold it would read "nothing bought", which the next tick's snapshot hides from the counts.
+      expect(await events("trade_unclear_settled")).toEqual([expect.objectContaining({ happened: true, units: 40 })]);
+    });
+
+    it("is noted before the call, so a crash during the call leaves the note", async () => {
+      hold(40);
+      await seedContract(40);
+      const release = world.hold("purchase");
+      const app = await startApp();
+      const running = forceFleetTick(app);
+      while (sent("purchase").length === 0) await new Promise((r) => setImmediate(r));
+
+      const during = await notes();
+
+      release();
+      await running;
+      expect(during.map((n) => n.ship_symbol)).toEqual([SHIP]);
     });
 
     it("books the units the copy shows at the price seen, once", async () => {
@@ -435,6 +452,31 @@ describe("an unclear purchase or sale (meta#606)", () => {
       expect(sent("purchase")).toHaveLength(1);
     });
 
+    it("starts again at the hand-back, with one alert per window", async () => {
+      hold(40);
+      await seedContract(40);
+      world.faults.push({ action: "purchase" });
+      const app = await startApp();
+      await tick(app);
+      clock.advance(30 * 60_000);
+      await tick(app);
+      clock.advance(40 * 60_000);
+      await back(app);
+
+      await tick(app, 2);
+      clock.advance(29 * 60_000);
+      await tick(app);
+      expect(await events("trade_unclear_limit")).toHaveLength(1);
+      expect((await row()).manual).toBe(false);
+
+      clock.advance(60_000);
+      await tick(app, 3);
+
+      expect(await events("trade_unclear_limit")).toHaveLength(2);
+      expect((await row()).manual).toBe(true);
+      expect(sent("purchase")).toHaveLength(1);
+    });
+
     it("counts from the arm, not from the send, after a restart", async () => {
       hold(40);
       await seedContract(40);
@@ -525,6 +567,27 @@ describe("an unclear purchase or sale (meta#606)", () => {
       expect(sent("purchase")).toHaveLength(1);
     });
 
+    it.each([1300, 1350])("the money of an answered purchase counts once: with %i and a floor of 500 both ships buy", async (balance) => {
+      hold(40);
+      world.addShip(OTHER);
+      hold(40, 0, "IRON_ORE", OTHER);
+      world.addOffer(SECOND_CONTRACT);
+      world.offers[0].accepted = true;
+      world.offers[0].terms.deliver[0].unitsRequired = 40;
+      world.credits = balance;
+      world.chargesPurchases = true;
+      await pool.query("UPDATE knob SET value = 500 WHERE name = 'credit.reserveFloor'");
+      await seedContract(40);
+      await seedContract(40, {}, OTHER, SECOND_CONTRACT);
+      world.volume = 40;
+      const app = await startApp();
+
+      await tick(app);
+
+      expect(sent("purchase")).toHaveLength(2);
+      expect(world.credits).toBe(balance - 800);
+    });
+
     it("a confirmed cycle continued by a new press buys the rest once", async () => {
       hold(60);
       world.volume = 20;
@@ -558,7 +621,9 @@ describe("an unclear purchase or sale (meta#606)", () => {
       await tick(app);
       world.ships.delete(SHIP);
       await tick(app, 3);
-      expect(await notes()).toHaveLength(1);
+      expect((await notes()).map((n) => n.ship_symbol)).toEqual([SHIP]);
+      // Still noted, so the other ship does not take the contract and buy what may already be bought.
+      expect(sent("purchase")).toHaveLength(1);
 
       reconcile();
       await tick(app, 2);
