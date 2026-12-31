@@ -1,11 +1,11 @@
-import { allDelivered, buyOwed, contractDestination, contractMarket, deliver, fulfil } from "./contractActions";
+import { allDelivered, buyOwed, contractBuyer, contractDestination, contractMarket, deliver, fulfil, noOtherGoods, sellOthers } from "./contractActions";
 import type { ContractRecord } from "./contractRepo";
 import { assignedField, bestMarket, extract, sellHold, survey, type MiningContext } from "./miningActions";
 import type { ContractPhase, MiningPhase, ScoutPhase, ShipTask, TaskKind, TaskPhase } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
 import type { PurchaseGuard, TaskContext, TickResult } from "./taskFsm";
 import { sellsFuel, storedSellsFuel } from "./refuelPoints";
-import { backToTravel, dockIfNeeded, hasPrices, PHASE_AFTER_WAIT, readMarketHere, refuelShip, requireTarget, resolveWaitIfElapsed, tankIsFull, travelTo, withPhase } from "./taskFsm";
+import { backToTravel, dockIfNeeded, hasPrices, isAt, PHASE_AFTER_WAIT, readMarketHere, refuelShip, requireTarget, resolveWaitIfElapsed, tankIsFull, travelTo, withPhase } from "./taskFsm";
 
 /**
  * The routine interpreter (meta#425): a routine is a flat list of named tasks, run one game action per tick.
@@ -41,18 +41,20 @@ export interface Routine {
 }
 
 export type RoutineContext<K extends TaskKind> = K extends "contract"
-  ? TaskContext & PurchaseGuard & { contract: ContractRecord }
+  ? TaskContext & PurchaseGuard & { contract: ContractRecord } & Partial<Pick<MiningContext, "sellModel">>
   : K extends "mining"
     ? MiningContext
     : TaskContext;
 
 /**
  * Where a `goTo` flies, and what travel is told to plan for past it (`travelTo`). `leg` flies it in place of a plain
- * `travelTo`: the mining places, whose flight has rules of its own, or that have no waypoint yet.
+ * `travelTo`: the mining places, whose flight has rules of its own, or that have no waypoint yet. `there`: the ship
+ * has arrived, where standing at the waypoint is not enough.
  */
 export interface Place {
   waypoint: string | null;
   leg?: (arrivedPhase: TaskPhase) => Promise<TickResult | null>;
+  there?: boolean;
   onward?: string[];
   needed?: string[];
   exit?: "required" | "preferred";
@@ -103,10 +105,10 @@ const BACK_TO_MARKET: Record<TaskKind, TaskPhase> = {
 };
 
 const goTo: Run = async (ctx, kind, place) => {
-  const { waypoint, leg, ...options } = at(place);
+  const { waypoint, leg, there = isAt(ctx.ship, waypoint), ...options } = at(place);
   const arrived = ctx.task.phase;
   const result = await (leg ? leg(arrived) : travelTo(ctx, requireTarget(waypoint, "place"), arrived, kind, options));
-  return result === null ? null : { result, finished: result.event === `${kind}_arrived` };
+  return result === null ? null : { result, finished: there };
 };
 
 const readMarket: Run = async (ctx, kind, target) => {
@@ -152,6 +154,7 @@ const ACTIONS = {
   survey: miningAction(survey),
   extract: miningAction(extract),
   sellHold: miningAction(sellHold),
+  sellOthers: contractAction(sellOthers),
   buyOwed: contractAction(buyOwed),
   deliver: contractAction(deliver),
   fulfil: contractAction(fulfil),
@@ -159,6 +162,7 @@ const ACTIONS = {
 
 const PLACES = {
   assignedMarket: {
+    only: "scout",
     of: (ctx: ActionContext, kind: TaskKind): Place => ({
       waypoint: requireTarget(ctx.task.asteroidWaypoint, `${kind} target`),
       exit: "required",
@@ -166,6 +170,7 @@ const PLACES = {
   },
   assignedField: miningWord(assignedField),
   bestMarket: miningWord(bestMarket),
+  contractBuyer: contractWord(contractBuyer),
   contractMarket: contractWord(contractMarket),
   contractDestination: contractWord(contractDestination),
 } satisfies Record<string, Word & { of: (ctx: ActionContext, kind: TaskKind) => Place }>;
@@ -173,6 +178,7 @@ const PLACES = {
 const CONDITIONS = {
   cargoFull: { of: ({ ship }: ActionContext) => ship.cargo.units >= ship.cargo.capacity },
   holdEmpty: { of: ({ ship }: ActionContext) => ship.cargo.inventory.length === 0 },
+  noOtherGoods: contractWord(noOtherGoods),
   contractDelivered: contractWord(({ task, contract }) => allDelivered(task.unitsDelivered, contract)),
 } satisfies Record<string, Word & { of: (ctx: ActionContext) => boolean }>;
 
@@ -184,6 +190,8 @@ const PHASES: {
 } = {
   mining: { TRAVEL_TO_ASTEROID: true, SURVEY: true, EXTRACT: true, TRAVEL_TO_MARKET: true, SELL: true },
   contract: {
+    CONTRACT_TRAVEL_TO_SELL: true,
+    CONTRACT_SELL: true,
     CONTRACT_TRAVEL_TO_MARKET: true,
     CONTRACT_PURCHASE: true,
     CONTRACT_TRAVEL_TO_DESTINATION: true,

@@ -46,7 +46,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `taskFsm.ts` | Shared task pieces: `TickResult`, `TaskContext`, travel (with its refuel stops, meta#457)/dock/refuel/wait resolution | gameClients, shipTaskRepo, routeCost, refuelPoints |
 | `routine.ts` | The routine interpreter (meta#425): `loadRoutine(kind, document)` validates a routine and returns that kind's advance function; the format types, the closed lists of actions, places and conditions, the travel and market actions, the spin guard, the `goTo` rule. Never imports a `<kind>Task` file (import cycle) | taskFsm, shipTaskRepo, miningActions, contractActions |
 | `miningActions.ts` | The mining words of the interpreter (meta#448): `survey`, `extract`, `sellHold`, the places `assignedField` (orbit where docked, no way out) and `bestMarket` (the pick of a buyer) | taskFsm, gameClients, routeCost, refuelPoints, miningSites, scoring; routine (types only) |
-| `contractActions.ts` | The contract words of the interpreter (meta#447): `buyOwed`, `deliver`, `fulfil`, the places `contractMarket` and `contractDestination` (with their onward targets), `allDelivered` | taskFsm, contractHandWork, gameClients, scoring; routine (types only) |
+| `contractActions.ts` | The contract words of the interpreter (meta#447): `buyOwed`, `deliver`, `fulfil`, the places `contractMarket` and `contractDestination` (with their onward targets), `allDelivered`, and the selling before the purchase (meta#452): `contractBuyer`, `sellOthers`, `noOtherGoods` | taskFsm, contractHandWork, miningActions, gameClients, scoring; routine (types only) |
 | `builtInRoutines.ts` (scout), `miningRoutine.ts`, `contractRoutine.ts` | The built-in routines, data only, one file per kind so a test replaces one without the others | routine (types only) |
 | `miningTask.ts`, `contractTask.ts`, `scoutTask.ts` | Per kind: `start*Task` (how one begins), `advance*Task(ctx)` (one action per call), `*CargoAtStake(task)` (what it means by the shared columns). All three answer for the kind; none of them lives in the scheduler. Every advance function is that kind's routine, loaded by the interpreter | routine and its routine file, shipTaskRepo |
 | `observations.ts` | `ObservationRepo` + `calibrate()`: measured model with priors as fallback | knobs (types only) |
@@ -180,8 +180,8 @@ for callers who look there first.
   (`null` = nothing to do this tick: a wait still pending, or a ship still flying to another waypoint, meta#191). Anything worth remembering rides on
   `result.observations` (a flight on `result.flight`); the scheduler persists it. Never query Postgres from
   them.
-- **The sell leg's model is a seam** (meta#393): `advanceMiningTask` also takes
-  `sellModel(ship)`, which the scheduler builds from `calibrate`, the dock time
+- **The sell leg's model is a seam** (meta#393): `advanceMiningTask`, and `advanceContractTask` for its selling legs
+  (meta#452), also take `sellModel(ship)`, which the scheduler builds from `calibrate`, the dock time
   knob and `fuelPerDistance`. It is called only when a market buys the good, so
   no other tick reads the database for it. The ranking itself is pure
   (`rankSellMarkets`, `scoring.ts`).
@@ -190,7 +190,7 @@ for callers who look there first.
   is logged once per spell, from memory like `reportedNoTarget`; the ship's next
   other result ends the spell. The entry (`stalls`) also holds the step back for
   `STALLED_REPICK_WAIT_MS` (10 min) unless its `stallKey` changed, because a
-  pick reads every market. The wait gates a sell-market pick and the mining `SELL` step: in any other state the entry is dropped.
+  pick reads every market. The wait gates a sell-market pick, the mining `SELL` step and `CONTRACT_SELL`: in any other state the entry is dropped.
 - **Persist order: task → observations → event.** Readers of an event can
   trust the state it describes is already visible. Observation writes are
   best-effort (caught, logged as `observation_write_error`); the task save is
@@ -246,7 +246,8 @@ for callers who look there first.
   carried into a new cycle corrupts the observation written at its end.
 - **`asteroidWaypoint` is "where the planner sent me" for every task kind**,
   including scouts (the scout target lives there). `marketWaypoint` is the sell
-  market for mining and the procurement market for contracts; `tradeSymbol` is
+  market for mining and the procurement market for contracts (on a contract's selling legs the sell market, or null
+  before one is picked); `tradeSymbol` is
   the extracted good or the deliverable. Renaming the columns means a
   migration plus a change to the `/autopilot/ships/:s` response shape.
 - **Two failure counters, two budgets.** `failureCount` counts consecutive
@@ -365,7 +366,7 @@ for callers who look there first.
   action before it, on the task as that action left it, and is never stored. One action per tick: an action that only
   meets a precondition (orbit, dock, refuel) stays on its step, and only the interpreter writes the next phase or
   `idleTask`. Some actions set a phase themselves, to leave the order of the list: `backToTravel`, `deliver` with nothing to
-  deliver (never by way of the switch: it would pick the fulfil where nothing is owed), and in mining the step back to
+  deliver (never by way of the switch: it would pick the fulfil where nothing is owed), `buyOwed` with a hold full of other goods, the end of the selling legs, and in mining the step back to
   the field (`returnToField`), no way out to the field and a refused extraction (both go on to sell). The ship snapshot a condition reads is the one from before the action. After a flight,
   `PHASE_AFTER_WAIT` picks the phase, not the routine: the two must agree, so load refuses a `goTo` that does not lead
   to the step the table names. Scout is the one kind not held to it (`FLIGHT_UNCHECKED`: the spin guard's test loops
@@ -375,6 +376,14 @@ for callers who look there first.
   that ends reports a finished cycle, except after `fulfil` (`uncounted`, meta#492). A word of one kind in
   another kind's routine is refused. A bad built-in refuses startup (`loadRoutine` runs when a `<kind>Task.ts` is
   imported, before the database or a port).
+- **A contract ship sells what else it carries first** (meta#452), by mining's pick and sale (`selectMarket`,
+  `sellGoods`), never the contract's good. A task starts at `CONTRACT_TRAVEL_TO_SELL` with other goods aboard, and
+  `buyOwed` turns there when they fill the hold, so purchase and delivery never skip in turn. On those legs
+  `marketWaypoint` is the sell market; leaving them puts the procurement market back. A buyer the ship cannot leave
+  again is none. Room to buy into, or goods to deliver: a sale that fails, stalls or has no buyer goes on with the
+  cargo kept (`contract_cargo_kept`), so selling never costs a contract that can be worked. Without either, no buyer
+  gives the contract back and `Planner.holdUnsellable` (in memory, an hour) keeps contracts from that ship while the
+  same goods fill its hold; a refused sale counts like any failure. `buyOwed` gives a contract past its deadline back.
 - **A foreign phase throws.** `advanceMiningTask` on a `SCOUT_*` phase throws
   rather than returning `null`, so a corrupt row is counted as a failure and
   eventually reassigned instead of stalling silently forever.
@@ -505,7 +514,7 @@ for callers who look there first.
   cleared only on `rejected`, `denied`, `malformed`, `credentials`. A running cycle with the mark delivers the goods if
   aboard, else sends nothing and counts a slow failure.
 - **Stamp** = `confirm_stamp`, plus `r` while running. The evaluation reads it first.
-- **The press** (`press.ts`) has no offer rules of its own beyond one (a new contract needs room for the good): it compares with `evaluateShips`, so change the
+- **The press** (`press.ts`) has no offer rules of its own: it compares with `evaluateShips`, so change the
   evaluation and the press follows. It reads the contracts itself, because the evaluation swallows that failure. Its
   write is one lifecycle-queue entry with `lock_timeout`/`statement_timeout` 2 s and the pool connection checked out
   before it (an abort waits behind it); under the row lock it rechecks mode, stamp, manual, pin and that the row did

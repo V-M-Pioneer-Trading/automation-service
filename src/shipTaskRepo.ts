@@ -5,6 +5,8 @@ import type { SurveyData } from "./gameClients";
 
 export type MiningPhase = "TRAVEL_TO_ASTEROID" | "SURVEY" | "EXTRACT" | "TRAVEL_TO_MARKET" | "SELL";
 export type ContractPhase =
+  | "CONTRACT_TRAVEL_TO_SELL"
+  | "CONTRACT_SELL"
   | "CONTRACT_TRAVEL_TO_MARKET"
   | "CONTRACT_PURCHASE"
   | "CONTRACT_TRAVEL_TO_DESTINATION"
@@ -22,7 +24,7 @@ export interface ShipTask {
   survey: SurveyData | null;
   /** Mining: the extracted good. Contract: the deliverable good. */
   tradeSymbol: string | null;
-  /** Mining: the sell market. Contract: the procurement market. */
+  /** Mining: the sell market. Contract: the procurement market; on the selling phases the sell market, or null before one is picked. */
   marketWaypoint: string | null;
   /**
    * Where the planner sent the ship: an asteroid field to mine, or a market to

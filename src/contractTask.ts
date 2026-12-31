@@ -1,5 +1,7 @@
+import { otherGoods } from "./contractActions";
 import { contractRoutine } from "./contractRoutine";
 import type { ContractRecord } from "./contractRepo";
+import type { ShipSnapshot } from "./gameClients";
 import { loadRoutine } from "./routine";
 import type { ContractPhase, ShipTask, TaskPhase } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
@@ -7,7 +9,7 @@ import { idleTask } from "./shipTaskRepo";
 export type { PurchaseGuard } from "./taskFsm";
 
 /**
- * CONTRACT_TRAVEL_TO_MARKET → CONTRACT_PURCHASE → CONTRACT_TRAVEL_TO_DESTINATION
+ * (CONTRACT_TRAVEL_TO_SELL → CONTRACT_SELL →) CONTRACT_TRAVEL_TO_MARKET → CONTRACT_PURCHASE → CONTRACT_TRAVEL_TO_DESTINATION
  *   → CONTRACT_DELIVER → CONTRACT_FULFILL → idle, as `contractRoutine` says it; the words are in `contractActions.ts`.
  *
  * Loaded once, at import: a bad routine refuses startup.
@@ -40,7 +42,8 @@ const CARGO_HELD_PHASES: readonly TaskPhase[] = [
 export const contractCargoAtStake = (task: ShipTask): boolean => CARGO_HELD_PHASES.includes(task.phase);
 
 /**
- * The opening task for a contract the planner has chosen to work.
+ * The opening task for a contract the planner has chosen to work. With other goods aboard `ship` it sells those first
+ * (meta#452).
  *
  * Four columns mean something different here than they do for mining, and this
  * is where that is decided: `tradeSymbol` is the deliverable rather than the
@@ -53,18 +56,26 @@ export const contractCargoAtStake = (task: ShipTask): boolean => CARGO_HELD_PHAS
  * and the contract's `assigned` status have to land together (meta#30) — but
  * not the shape of what is written.
  */
-export const startContractTask = (task: ShipTask, contract: ContractRecord): ShipTask => ({
-  ...idleTask(task),
-  taskKind: "contract",
-  // A contract released after everything was delivered (meta#191: its ship was
-  // taken by hand at CONTRACT_FULFILL) owes nothing but the fulfil call, and
-  // the market leg would loop forever buying and delivering 0 units.
-  // shortcut: the owed units are as of this tick's discovery read (meta#279), so a hand
-  // delivery between that read and the claim still over-delivers. Upgrade: the
-  // reconciled copy of contracts (meta#297).
-  phase: contract.unitsRequired <= 0 ? "CONTRACT_FULFILL" : "CONTRACT_TRAVEL_TO_MARKET",
-  tradeSymbol: contract.tradeSymbol,
-  marketWaypoint: contract.procurementMarket,
-  contractId: contract.contractId,
-  destinationWaypoint: contract.destinationWaypoint,
-});
+export const startContractTask = (task: ShipTask, contract: ContractRecord, ship?: ShipSnapshot): ShipTask => {
+  // Nothing owed: only the fulfil is left, and it needs no room.
+  const sells = contract.unitsRequired > 0 && ship !== undefined && otherGoods(ship, contract.tradeSymbol).length > 0;
+  return {
+    ...idleTask(task),
+    taskKind: "contract",
+    // A contract released after everything was delivered (meta#191: its ship was
+    // taken by hand at CONTRACT_FULFILL) owes nothing but the fulfil call, and
+    // the market leg would loop forever buying and delivering 0 units.
+    // shortcut: the owed units are as of this tick's discovery read (meta#279), so a hand
+    // delivery between that read and the claim still over-delivers. Upgrade: the
+    // reconciled copy of contracts (meta#297).
+    phase: contract.unitsRequired <= 0 ? "CONTRACT_FULFILL" : sells ? "CONTRACT_TRAVEL_TO_SELL" : "CONTRACT_TRAVEL_TO_MARKET",
+    tradeSymbol: contract.tradeSymbol,
+    // The selling legs keep their sell market here, and none is picked yet.
+    marketWaypoint: sells ? null : contract.procurementMarket,
+    contractId: contract.contractId,
+    destinationWaypoint: contract.destinationWaypoint,
+  };
+};
+
+/** Before anything is bought, and before there is room for it (meta#452). */
+export const SELL_PHASES: ReadonlySet<TaskPhase> = new Set<ContractPhase>(["CONTRACT_TRAVEL_TO_SELL", "CONTRACT_SELL"]);

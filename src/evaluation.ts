@@ -1,6 +1,7 @@
 import type { Clock } from "./clock";
 import type { ConfirmedCycleState } from "./pauseState";
 import { goneContract } from "./goneContract";
+import { SELL_PHASES } from "./contractTask";
 import type { ContractRecord, ContractRepo } from "./contractRepo";
 import { logFailure } from "./failureDetail";
 import type { Contract, GameReads, ShipSnapshot } from "./gameClients";
@@ -88,7 +89,7 @@ async function storedContracts(clients: GameReads): Promise<Map<string, Contract
 }
 
 /** Contract phases before the purchase is confirmed: a continuation from here may still buy. */
-export const UNBOUGHT_PHASES: ReadonlySet<string> = new Set(["CONTRACT_TRAVEL_TO_MARKET", "CONTRACT_PURCHASE"]);
+export const UNBOUGHT_PHASES: ReadonlySet<string> = new Set([...SELL_PHASES, "CONTRACT_TRAVEL_TO_MARKET", "CONTRACT_PURCHASE"]);
 
 /** Units of the contract good aboard. */
 export const heldOf = (ship: ShipSnapshot, good: string | null): number => ship.cargo.inventory.find((i) => i.symbol === good)?.units ?? 0;
@@ -107,8 +108,8 @@ function asTheGameHasIt(record: ContractRecord, game: Contract | undefined, now:
 
 /**
  * Whether a press for the interrupted task itself is accepted (meta#484): the target still stands, and a
- * contract that has not bought yet has room for the good and passes the reserve floor, its own committed spend counted
- * once. The pin and `cannotDo` are the caller's.
+ * contract that has not bought yet passes the reserve floor, its own committed spend counted once. The pin and
+ * `cannotDo` are the caller's.
  */
 async function continuable(
   deps: EvaluationDeps,
@@ -125,10 +126,8 @@ async function continuable(
   const owed = delivery === undefined ? 0 : delivery.unitsRequired - delivery.unitsFulfilled;
   if (!UNBOUGHT_PHASES.has(task.phase) || owed <= 0 || heldOf(ship, task.tradeSymbol) > 0) return true;
   if (await deps.purchaseSent(task.shipSymbol, task.cycleId)) return true; // it delivers or ends; nothing is bought
-  return (
-    ship.cargo.capacity > ship.cargo.units &&
-    !breachesReserveFloor({ currentCredits: floorCredits(context), estimatedCost: 0, reserveFloor: context.knobs["credit.reserveFloor"] })
-  );
+  // No room is asked for: a hold other goods fill is sold first (meta#452).
+  return !breachesReserveFloor({ currentCredits: floorCredits(context), estimatedCost: 0, reserveFloor: context.knobs["credit.reserveFloor"] });
 }
 
 /** `symbols` are distinct and already validated; the answer is in their order. */

@@ -411,13 +411,15 @@ describe("the press (meta#484)", () => {
       expect(posts()).toEqual([]);
     });
 
-    it("refuses a contract for a hold other goods fill", async () => {
+    it("takes a contract for a hold other goods fill, which it sells first (meta#452)", async () => {
       const app = await startApp();
       await seedOffer();
       world.ship.cargo.units = world.ship.cargo.capacity;
       world.ship.cargo.inventory = [{ symbol: "COPPER", units: world.ship.cargo.capacity }];
 
-      expect(await refusal(app, await other(app, "contract", CONTRACT))).toEqual(conflict("not-offered"));
+      await press(app, await other(app, "contract", CONTRACT)).expect(200);
+
+      expect((await row()).phase).toBe("CONTRACT_TRAVEL_TO_SELL");
     });
 
     it.each([
