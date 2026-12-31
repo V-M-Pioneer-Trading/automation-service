@@ -21,6 +21,7 @@ describe("no contract is accepted after Pause (meta#197)", () => {
 
   it("a pause landing during discovery stops the accept; after Resume the contract is evaluated and accepted", async () => {
     rig.game.offered = [contractOf("C-1")];
+    rig.game.clients.getStoredMarket = () => Promise.resolve(null); // nothing stored, so discovery reads live (meta#480)
     await rig.arm();
 
     const release = rig.game.hold("getMarket");
