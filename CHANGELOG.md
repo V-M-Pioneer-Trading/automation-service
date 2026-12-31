@@ -8,6 +8,12 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## A worn ship is a problem (meta#527)
+
+- New anomaly `ship_condition_low` and knob `anomaly.shipConditionPercent` (default 50, 0 = off), from the stored ship copy.
+- It asks for no replan, unlike the other anomalies: no ship changes its work because of wear.
+- Nothing is repaired. Automatic repair waits for observations of what a low condition costs.
+
 ## A construction site is a project (meta#588)
 
 - New `GET /construction/:system` and `PUT /construction/:system/ships`; new tables `construction_setting`, `construction_sample`. No ship works on a site yet (meta#589).

@@ -275,6 +275,7 @@ change lands in the event log with the caller's verified `sub` as its actor.
 | `anomaly.errorRateThreshold` | `0.1` | Error fraction of recent ship-task events — any task kind — that flags the fleet as failing. |
 | `anomaly.errorRateWindowMinutes` | `5` | Window that fraction is computed over. |
 | `anomaly.marketStalenessMinutes` | `30` | Minutes since a ship last read an in-use market in person before it's flagged stale. |
+| `anomaly.shipConditionPercent` | `50` | A frame, reactor or engine condition under this percentage raises `ship_condition_low`; `0` switches it off. Whole or fractional percent, 0 to 100. |
 | `anomaly.dedupeCooldownMinutes` | `15` | How long a fired anomaly stays suppressed. |
 | `reconcile.intervalMinutes` | `5` | Minutes between full reconciles of agent-service's stored copy with the game; `0` switches the timer off (the reconcile on agent-service's start stays). Alert class: only an operator writes it. Whole minutes, 0 to 1440. |
 
@@ -785,7 +786,7 @@ drops the task of a manual or gone ship only when it holds a confirmed cycle
 
 ## Watching for trouble
 
-Six checks run on a fixed interval, independent of whether the autopilot is
+Seven checks run on a fixed interval, independent of whether the autopilot is
 armed. A broken ship stays worth reporting while an operator investigates.
 
 | Check | Fires when |
@@ -795,6 +796,7 @@ armed. A broken ship stays worth reporting while an operator investigates.
 | `consecutive_failures` | One ship (any ship of the stored copy) accumulates N consecutive failures. |
 | `error_rate` | The error fraction of recent mining events exceeds a threshold. |
 | `market_stale` | A market the sell leg priced in the last 24h hasn't been read in person by a ship within N minutes (or ever). |
+| `ship_condition_low` | The stored copy shows a ship's frame, reactor or engine under `anomaly.shipConditionPercent` (meta#527). Every ship of the copy, manual or idle too, one problem per ship naming the worst part. Exactly at the threshold is not under it. A part without a condition is not judged, and an unreadable copy raises nothing. Nothing is repaired, no ship changes its work and it asks for no replan. |
 | `repeated_denied` | The fleet scheduler saw the same `denied` failure five times in a row from one source (replan or tick). One anomaly per ship per dedupe cooldown. In live mode the fifth denial of a ship's own action also takes the ship out of autopilot (see the take route, meta#137). |
 
 `earnings_stalled` covers three readings of one problem, reported in
@@ -824,7 +826,7 @@ paused as "meant to be working", so neither case can switch it off.
 ```mermaid
 flowchart LR
     I([every ANOMALY_INTERVAL_MS]) --> S[snapshot credits<br/>if armed & live]
-    S --> C[run the six checks]
+    S --> C[run the seven checks]
     C --> D{fired within<br/>dedupe cooldown?}
     D -->|yes| Q[suppress]
     D -->|no| P[(persist anomaly)]

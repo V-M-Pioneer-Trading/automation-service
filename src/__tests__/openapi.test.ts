@@ -183,6 +183,7 @@ describe("openapi.json anomaly types", () => {
         "error_rate",
         "market_stale",
         "repeated_denied",
+        "ship_condition_low",
         "ship_idle",
       ]
     );
