@@ -912,7 +912,7 @@ yields, flight and dock times. Once a minute (`RESET_CHECK_INTERVAL_MS`, fixed, 
 poll at start) a loop reads auth-service's public `GET /auth/v1/status` for the
 game's `resetDate`. A date **later** than the stored one empties
 `market_intel`, `mining_observation`, `travel_observation`,
-`flight_observation` and `dwell_observation` in one transaction, stores the new date and appends a `universe_reset_dropped` event
+`flight_observation` and `dwell_observation` (and the construction tables, setting every number of ships back to 0) in one transaction, stores the new date and appends a `universe_reset_dropped` event
 (old and new date, rows deleted per table; it is in the digest). The tables
 refill by the normal path (scouting, mining, flying) and the planner scores on
 its cold-start priors until they have. The check makes **no SpaceTraders
@@ -1030,6 +1030,23 @@ not limited.
 | `POST /planner/replan` | Requests a replan, subject to the debounce. |
 | `GET /planner/evaluation?ships=A,B,C` | What each kind of work is worth to each named ship now (meta#192): `{ evaluations: [{ shipSymbol, status, pinnedKind, current, options, offOptions, stamp, proposal, unable }] }`, in the asked order, duplicates dropped. `options` has one entry per kind of work with something worthwhile (`mining`, `contract`, `scout`), best first, at most three: `{ kind, target, creditsPerHour, differencePercent }`, scored exactly as the planner scores them (`creditsPerHour` is its weighted currency; `differencePercent` is the gap to the best, one decimal, `0` for the best). A kind with nothing worthwhile is left out, so two options is a normal answer. `current` is what the ship is doing, scored the same way from where it is now (`null` with no task; its `creditsPerHour` is `null` when the target cannot be scored). `status`: `evaluated`; `manual` (the operator flies it, no options); `unknown-ship` (not in agent-service's stored copy); `system-not-charted` (navigation-service holds no stored walk of its system, no options). `pinnedKind` is always shown, and a pin does not narrow the options: they show what each kind is worth, and what the pin gives up. `proposal` (meta#484) is what the planner would assign to the ship now, `{ kind, target }`, pin and tie rules included, so it may differ from `options[0]`; `null` when it would assign nothing, for a ship with a running cycle or a Live task, and for a ship that is not `evaluated`. For a ship with an interrupted task it is that task if a press for it would be accepted, else what the planner would assign; it is also `null` for an interrupted contract task while the stored contracts cannot be read. `stamp` (meta#484) is an opaque string per ship that changes whenever a confirmed cycle of it starts, is interrupted or ends. `offOptions` (meta#484) holds what a task weight of `0` switches off, `{ kind, target, creditsPerHour }` scored as at weight 1, best first, under every other rule `options` obeys (scouting has no task weight, so it never appears there). An accepted contract the stored copy shows missing, fulfilled or past its deadline is in none of the three; if that copy cannot be read, nothing is filtered here, while the planner itself assigns no contract until it can. `unable` (meta#320) lists the kinds the stored ship cannot do, `{ kind, reason }` with the same reason phrases as the pin refusal, for every ship in the copy whatever its `status` (`[]` for a ship that can do all and for `unknown-ship`); options of those kinds are left out before the best and `differencePercent` are computed, so a probe lists only scout, measured against itself. `400` for an empty list, a symbol outside `^[A-Z0-9][A-Z0-9-]{0,63}$` or more than 100 distinct ships, before any read. **A read of stores only, no SpaceTraders call:** one `GET /copy/ships`, one `GET /copy/agent` and one `GET /systems` per request (the agent read is skipped when no ship needs scoring), and a system's waypoints only for a system `/systems` lists as charted, which navigation-service serves from its cache, plus one stored market read per marketplace there (meta#394), plus one `GET /copy/contracts` while a contract is accepted or an asked ship has an interrupted contract task (meta#484). It changes nothing: no task, no pin, no event. The copy's own `503` (no copy yet) is answered `503`, any other failed read `502`, both with fixed wording (a failed contracts read is no error: the answer is `200`, unfiltered). Public, like every read: stores only, this service's own machine token, never the caller's header; a visitor costs exactly what an operator does. Served only when the service has a fleet scheduler. |
 
+**Construction**
+
+| | |
+|---|---|
+| `GET /construction/:systemSymbol` | A system's construction site as a project (meta#588), `project: null` where there is none: the site and what it builds, per material required and supplied units, its state (`sold` with the cheapest market, the stored price, when a ship of ours read it and the least the rest costs; `no-seller`; `unknown` with the number of markets without stored prices), `supplied` in the last 6 hours, the least cost of the whole with the materials left out, and the ships set on it. Stored reads only, never a game call. |
+| `PUT /construction/:systemSymbol/ships` | `{ ships: 0..5 }` (default 0). `construction_ships_changed` with the actor, only on a change. A game reset sets it back to 0. |
+
+A material is sold where a stored market row prices it; a tie goes to the first market symbol. `supplied` comes from
+changes of the stored site's counts, kept with the time of the site read that first showed them, so it starts when the
+service first saw the site (`since`).
+
+While the number is above 0 and the autopilot is **armed** (Live or Shadow; never paused, aborted or disarmed), the
+service asks navigation-service to read the site again: at most once per system every 5 minutes, not while the stored
+read is younger than that. That is one game call, on st-gateway's background lane. It needs `universe:refresh`, which
+the service's machine token does not hold yet: until auth-service grants it the call is refused (one log line, no
+event), and the read shows the last stored site with its age.
+
 **Observability**
 
 | | |
@@ -1099,10 +1116,11 @@ default token (`meta/scripts/mint-dev-token.mjs`) carries them. The
 | | Route | Requires |
 |---|---|---|
 | public | `GET /autopilot/status`, `/autopilot/events`, `/autopilot/ships`, `/autopilot/ships/:s`, `/autopilot/ships/:s/hand-control` | none |
-| public | `GET /planner/knobs`, `/planner/model`, `/planner/evaluation`, `/metrics/context`, `/anomalies/digest`, `GET /autopilot/contracts` | none |
+| public | `GET /planner/knobs`, `/planner/model`, `/planner/evaluation`, `/metrics/context`, `/anomalies/digest`, `GET /autopilot/contracts`, `GET /construction/:system` | none |
 | public | `GET /health`, `/api/automation/health`, `/api/automation/heartbeat` | none |
 | gated | `POST /autopilot/arm`, `/pause`, `/abort` | `fleet:control` |
 | gated | `POST /anomalies/acknowledge`, `/anomalies/unacknowledge` | `fleet:control` |
+| gated | `PUT /construction/:system/ships` | `fleet:control` |
 | gated | `POST /autopilot/ships/:s/manual`, `/autopilot/ships/:s/autopilot`, `/autopilot/ships/:s/pin`, `/autopilot/ships/:s/unpin`, `/autopilot/ships/:s/cycle` | `fleet:control`, and `kind: "operator"` |
 | gated | `POST /planner/replan` | `planner:advise` |
 | gated | `POST /autopilot/contracts/negotiate`, `POST /autopilot/contracts/:c/accept` | `fleet:control`, and `kind: "operator"` |

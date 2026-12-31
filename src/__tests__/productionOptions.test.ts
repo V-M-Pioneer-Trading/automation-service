@@ -36,6 +36,7 @@ describe("productionAppOptions", () => {
 
     expect(options.universeReset).toEqual({ statusUrl: "https://auth.internal/auth/v1/status" });
     expect(options.copyReconcile).toBe(true);
+    expect(options.constructionKeeper).toBe(true);
     expect(options.retention).toBeDefined();
     expect(options.anomaly).toBeDefined();
   });

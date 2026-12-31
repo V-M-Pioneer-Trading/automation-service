@@ -76,6 +76,8 @@ export const routePolicy: Policy = {
   "POST /api/automation/v1/planner/replan": SCOPE_PLANNER_ADVISE,
   "GET /api/automation/v1/planner/evaluation": "ignore",
   "GET /api/automation/v1/metrics/context": "ignore",
+  "GET /api/automation/v1/construction/:systemSymbol": "ignore",
+  "PUT /api/automation/v1/construction/:systemSymbol/ships": SCOPE_FLEET_CONTROL,
   "GET /api/automation/v1/anomalies/digest": "ignore",
   "POST /api/automation/v1/anomalies/acknowledge": SCOPE_FLEET_CONTROL,
   "POST /api/automation/v1/anomalies/unacknowledge": SCOPE_FLEET_CONTROL,

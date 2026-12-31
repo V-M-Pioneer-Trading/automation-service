@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## A construction site is a project (meta#588)
+
+- New `GET /construction/:system` and `PUT /construction/:system/ships`; new tables `construction_setting`, `construction_sample`. No ship works on a site yet (meta#589).
+
 ## A contract ship sells its other goods first (meta#452)
 
 - Two new phases, `CONTRACT_TRAVEL_TO_SELL` and `CONTRACT_SELL`. A hold full of other goods no longer skips purchase and delivery forever, a press takes such a ship, and nothing is bought past a contract's deadline.
