@@ -280,6 +280,7 @@ describe("contract purchase", () => {
       task: onward,
       event: "contract_purchase",
       detail: { ...ID, tradeSymbol: "IRON_ORE", units: 10, totalPrice: 500 },
+      spent: 500,
     });
     expect(names(calls)).toEqual(["getSystemWaypoints", "getContracts", "getStoredMarket", "beforePurchase", "purchase"]);
     expect(calls.at(-1)).toEqual(["purchase", "SHIP-1", "IRON_ORE", 10, { price: null, more: false }]);
