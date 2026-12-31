@@ -8,6 +8,11 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Contract work is a routine (meta#447)
+
+- The hand-written contract state machine is gone; the interpreter runs `contractRoutine`. Phases, events, game calls and stored rows are unchanged.
+- Load now refuses a `goTo` that does not lead to the step its flight's wait picks (every kind but scout), and a contract word in another kind's routine.
+
 ## The autopilot asks for a new contract (meta#511)
 
 - When the game holds no contract, Live asks for one with a ship already at a faction waypoint. Shadow says that it would, and `POST /autopilot/contracts/negotiate` sends it.

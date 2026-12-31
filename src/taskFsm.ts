@@ -88,6 +88,14 @@ export interface TaskContext {
   clock: Clock;
 }
 
+/** What the scheduler knows about this step's purchase (meta#484). */
+export interface PurchaseGuard {
+  /** A confirmed cycle already sent its purchase and the row has not moved on: its outcome is unknown, nothing is bought again. */
+  alreadySent?: boolean;
+  /** Runs right before the purchase is sent; a throw sends nothing. */
+  beforePurchase?: () => Promise<void>;
+}
+
 export type EventPrefix = "mining" | "contract" | "scout";
 
 export const withWait = (task: ShipTask, waitingUntil: Date): ShipTask => ({ ...task, waitingUntil });
@@ -103,7 +111,7 @@ export function requireTarget<T>(value: T | null, what: string): T {
  * Where each waiting phase goes once its wait elapses. A phase absent here
  * (EXTRACT's cooldown) just clears the wait and re-dispatches the same phase.
  */
-const PHASE_AFTER_WAIT: Partial<Record<TaskPhase, TaskPhase>> = {
+export const PHASE_AFTER_WAIT: Partial<Record<TaskPhase, TaskPhase>> = {
   TRAVEL_TO_ASTEROID: "SURVEY",
   SURVEY: "EXTRACT",
   TRAVEL_TO_MARKET: "SELL",
