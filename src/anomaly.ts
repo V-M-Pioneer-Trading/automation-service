@@ -11,6 +11,7 @@ import {
   legacyErrorTextRemoved,
   REPEATED_DENIED_ANOMALY,
   REPEATED_DENIED_EVENT,
+  CONSTRUCTION_LEFTOVER,
   TRADE_UNCLEAR_ANOMALY,
   TRADE_UNCLEAR_EVENT,
 } from "./fleetEvents";
@@ -26,6 +27,7 @@ export type AnomalyType =
   | "earnings_stalled"
   | "repeated_denied"
   | "trade_unclear"
+  | "construction_leftover"
   | "consecutive_failures"
   | "error_rate"
   | "market_stale"
@@ -216,14 +218,15 @@ export class AnomalyChecker {
   async runFleetChecks(knobs: KnobValues): Promise<AnomalyCandidate[]> {
     const now = this.clock.now();
     // Independent reads (different tables), so run them concurrently.
-    const [earnings, errorRate, marketStale, repeatedDenied, tradeUnclear] = await Promise.all([
+    const [earnings, errorRate, marketStale, repeatedDenied, tradeUnclear, leftover] = await Promise.all([
       this.checkEarningsStalled(now, knobs),
       this.checkErrorRate(now, knobs),
       this.checkMarketStaleness(now, knobs),
       this.checkShipEvent(now, knobs, REPEATED_DENIED_EVENT, REPEATED_DENIED_ANOMALY),
       this.checkShipEvent(now, knobs, TRADE_UNCLEAR_EVENT, TRADE_UNCLEAR_ANOMALY),
+      this.checkShipEvent(now, knobs, CONSTRUCTION_LEFTOVER, CONSTRUCTION_LEFTOVER),
     ]);
-    return [earnings, errorRate, ...marketStale, ...repeatedDenied, ...tradeUnclear].filter((c): c is AnomalyCandidate => c !== null);
+    return [earnings, errorRate, ...marketStale, ...repeatedDenied, ...tradeUnclear, ...leftover].filter((c): c is AnomalyCandidate => c !== null);
   }
 
   /**
@@ -442,7 +445,7 @@ export class AnomalyChecker {
     now: Date,
     knobs: KnobValues,
     event: string,
-    type: "repeated_denied" | "trade_unclear"
+    type: "repeated_denied" | "trade_unclear" | "construction_leftover"
   ): Promise<AnomalyCandidate[]> {
     const since = new Date(now.getTime() - knobs["anomaly.dedupeCooldownMinutes"] * 60_000 + 1);
     const tripped = await this.events.listSince(since, 100, [event]);

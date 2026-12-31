@@ -214,7 +214,7 @@ export class World {
         data: [
           ...this.markets.map((m) => ({ symbol: m.symbol, type: "PLANET", x: m.x, y: 0, traits: [{ symbol: "MARKETPLACE" }] })),
           { symbol: BELT, type: this.fieldType, x: 10, y: 0, traits: [] },
-          { symbol: DEST, type: "PLANET", x: 20, y: 0, traits: [] },
+          { symbol: DEST, type: "PLANET", x: 20, y: 0, traits: [], isUnderConstruction: this.site !== null },
         ],
       });
     }

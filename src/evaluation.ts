@@ -1,4 +1,6 @@
 import type { Clock } from "./clock";
+import type { ConstructionRepo } from "./construction";
+import { surveyConstruction, type Survey } from "./constructionSurvey";
 import type { ConfirmedCycleState } from "./pauseState";
 import { goneContract } from "./goneContract";
 import { SELL_PHASES } from "./contractTask";
@@ -64,6 +66,7 @@ export interface EvaluationDeps {
   contracts: ContractRepo;
   marketIntel: MarketIntelRepo;
   clock: Clock;
+  construction: ConstructionRepo;
   /** Every ship's `stamp` (confirmedCycles.ts). */
   stamps: () => Promise<(shipSymbol: string) => string>;
   /** Whether a row's task is running, interrupted or neither (`confirmedCycleOf`). */
@@ -186,6 +189,19 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[], rea
   // One the copy shows missing, fulfilled or past its deadline is not offered; a failed read filters nothing.
   const offered = stored === null ? accepted : accepted.flatMap((r) => asTheGameHasIt(r, stored.get(r.contractId), now));
 
+  // meta#589: only a system with ships set to its site is asked about.
+  const sites = new Map<string, Survey>();
+  for (const [system, context] of contexts) {
+    if ((await deps.construction.ships(system)) === 0) continue;
+    const scoreOf = (ship: ShipSnapshot): number | null => {
+      const asIdle = planner.evaluateShip({ ship, task: null, taskContract: null, context, accepted: offered, marketIntel: intel, claimedMarkets: claimedMarkets(rows, ship.symbol, copy), now });
+      const chosen = asIdle.proposal;
+      return chosen === null ? null : (asIdle.options.find((o) => o.kind === chosen.kind && o.target === chosen.target)?.creditsPerHour ?? null);
+    };
+    const survey = await surveyConstruction({ clients, repo: deps.construction, context, fleet: copy, rows, cycleState: deps.cycleState, scoreOf });
+    if (survey !== null) sites.set(system, survey);
+  }
+
   const out: ShipEvaluation[] = [];
   for (const symbol of symbols) {
     const ship = ships.get(symbol);
@@ -214,6 +230,12 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[], rea
     // `evaluateShip` drops the kinds `cannotDo` refuses itself, by the rule `assignTarget` masks them with (meta#198).
     const { current, options, offOptions, proposal: planned } = planner.evaluateShip({ ship, task, taskContract, context: replacing, accepted: offered, marketIntel: intel, claimedMarkets: claimedMarkets(rows, symbol, copy), now, interrupted: interrupted.has(symbol) });
     let proposal = planned;
+    const survey = sites.get(ship.nav.systemSymbol);
+    const pick = survey?.plan.picks.find((p) => p.shipSymbol === symbol);
+    if (survey !== undefined && pick !== undefined) {
+      const { tradeSymbol, market, units, price } = pick;
+      proposal = { kind: "construction", target: survey.waypoint, construction: { tradeSymbol, market, units, estimatedCost: units * price } };
+    }
     if (task !== null && interrupted.has(symbol)) {
       const target = task.taskKind === "contract" ? task.contractId : task.asteroidWaypoint;
       const allowed = cannotDo(ship, task.taskKind) === null && (task.pinnedKind === null || task.pinnedKind === task.taskKind);

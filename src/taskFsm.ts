@@ -61,6 +61,8 @@ export interface TooDear {
 }
 
 export interface TickResult {
+  /** The ship goes to the operator with the save (meta#589), for this reason. */
+  handOver?: "construction_leftover";
   /** A supply's answer (meta#589): the site's counts, stored with the task. */
   supplied?: { waypoint: string; materials: { tradeSymbol: string; required: number; fulfilled: number }[] };
   /** A second event of the same step, logged after `event`. */

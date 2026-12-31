@@ -37,6 +37,9 @@ import { EventLog } from "./eventLog";
 import { acceptByHand, listContractDecisions } from "./contractDecisions";
 import { NextContractKeeper } from "./nextContract";
 import { evaluateShips } from "./evaluation";
+import { surveyConstruction } from "./constructionSurvey";
+import { UpstreamCallError } from "./gameClients";
+import { logFailure } from "./failureDetail";
 import { createGameClients } from "./gameClients";
 import { LegacyErrorTextScrubber } from "./legacyScrub";
 import { KnobRepo } from "./knobs";
@@ -370,6 +373,7 @@ export function createApp(options: AppOptions) {
           contracts,
           marketIntel,
           clock,
+          construction,
           stamps: () => readStamps(pool, confirmed),
           cycleState: (task: ShipTask) => confirmedCycleOf(task, state.getMode(), confirmed.runs(task.shipSymbol, task.cycleId)),
           purchaseSent: (shipSymbol: string, cycle: string | null) => purchaseWasSent(pool, shipSymbol, cycle),
@@ -388,6 +392,21 @@ export function createApp(options: AppOptions) {
   };
   if (gameClients !== null) {
     const deps: ConstructionDeps = { clients: gameClients, repo: construction, marketIntel, clock };
+    if (evaluationDeps !== null && planner !== null) {
+      // meta#589: asked as the evaluation asks, without its scores, which only order the ships.
+      deps.waitingFor = async (systemSymbol) => {
+        try {
+          const [fleet, rows] = await Promise.all([gameClients.getShips(), tasks.listAll()]);
+          const context = await planner.loadContext(systemSymbol, fleet);
+          const survey = await surveyConstruction({ clients: gameClients, repo: construction, context, fleet, rows, cycleState: evaluationDeps.cycleState });
+          return survey?.plan.waitingFor ?? null;
+        } catch (err) {
+          if (!(err instanceof UpstreamCallError)) throw err;
+          logFailure("construction_read_error", err);
+          return null;
+        }
+      };
+    }
     app.locals[CONSTRUCTION_LOCAL] = deps;
   }
   app.locals[OBSERVABILITY_LOCAL] = { anomalies: anomalyRepo, acknowledgements, events, clock };

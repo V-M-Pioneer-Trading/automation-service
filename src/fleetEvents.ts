@@ -89,6 +89,9 @@ export const REPEATED_DENIED_ANOMALY = "repeated_denied";
 export const TRADE_UNCLEAR_EVENT = "trade_unclear_limit";
 export const TRADE_UNCLEAR_ANOMALY = "trade_unclear";
 
+/** A ship handed to the operator with a site's material aboard (meta#589), and the anomaly from it: event and anomaly share the word. */
+export const CONSTRUCTION_LEFTOVER = "construction_leftover";
+
 /**
  * Event types that stored raw error text as `detail.message` before #45: the
  * internal URL of the service called and the upstream's whole response body.

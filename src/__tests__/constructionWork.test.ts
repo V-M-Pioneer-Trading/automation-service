@@ -313,16 +313,16 @@ describe("work on a construction site (meta#589)", () => {
     });
   });
 
-  it("releases the ship when somebody else finishes the site on the way, the goods named and kept", async () => {
+  it("releases the ship when somebody else finishes the site on the way, the goods named and kept: the ship goes to the operator", async () => {
     await setUp(40);
     const app = await startApp();
     await drive(app, () => sent("navigate").length > 0);
     world.site = { isComplete: true, materials: [{ tradeSymbol: "IRON_ORE", required: 40, fulfilled: 40 }] };
     world.readSite();
-    await drive(app, async () => (await released()).length > 0);
+    await drive(app, async () => (await count("construction_leftover")) > 0);
     await settle(app);
-    expect(await events("construction_released")).toEqual([
-      { shipSymbol: SHIP, waypoint: DEST, reason: "site-complete", goods: [{ tradeSymbol: "IRON_ORE", units: 40 }] },
+    expect(await events("construction_leftover")).toEqual([
+      { shipSymbol: SHIP, waypoint: DEST, reason: "site-complete", tradeSymbol: "IRON_ORE", units: 40 },
     ]);
     expect(supplies()).toEqual([]);
     expect(world.ship.cargo.units).toBe(40);
@@ -332,15 +332,12 @@ describe("work on a construction site (meta#589)", () => {
     await setUp(100);
     world.refused.set("construction", 400);
     const app = await startApp();
-    await drive(app, async () => (await released()).length > 0);
+    await drive(app, async () => (await count("construction_leftover")) > 0);
     await settle(app);
-    expect(await released()).toEqual(["refused"]);
+    expect(await events("construction_leftover")).toEqual([expect.objectContaining({ reason: "refused", units: 40 })]);
     expect(await count("construction_supply_refused")).toBe(1);
     expect(supplies()).toHaveLength(2);
     expect(world.ship.cargo.units).toBe(40);
-    await start();
-    await drive(app, async () => (await released()).length > 1);
-    expect(world.unitsBought).toBe(40);
   });
 
   describe("the number lowered", () => {

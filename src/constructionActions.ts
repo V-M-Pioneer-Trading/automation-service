@@ -59,23 +59,22 @@ const good = (task: ShipTask): string => requireTarget(task.tradeSymbol, "tradeS
 const site = (task: ShipTask): string => requireTarget(task.destinationWaypoint, "destinationWaypoint");
 const held = ({ ship, task }: Ctx): number => heldOf(ship, good(task));
 
-/** The material aboard, named in a release: kept in the hold, the operator sells or jettisons it (O2). */
-function releasedDetail(ctx: Ctx, reason: ReleaseReason, aboard = held(ctx)): Record<string, unknown> {
+/**
+ * The ship leaves the site. With an empty hold it goes back to the planner. With material aboard it goes to the operator
+ * (O2), who sells, jettisons or keeps it: nothing else sells it meanwhile, and after he gives the ship back it is
+ * ordinary cargo.
+ */
+export const release = (ctx: Ctx, reason: ReleaseReason, aboard = held(ctx)): TickResult => {
   const { task } = ctx;
+  const of = { shipSymbol: task.shipSymbol, waypoint: site(task) };
+  if (aboard === 0) return { task: idleTask(task), event: "construction_released", detail: { ...of, reason } };
   return {
-    shipSymbol: task.shipSymbol,
-    waypoint: site(task),
-    reason,
-    goods: aboard > 0 ? [{ tradeSymbol: good(task), units: aboard }] : [],
+    task: idleTask(task),
+    event: "construction_leftover",
+    detail: { ...of, tradeSymbol: good(task), units: aboard, reason },
+    handOver: "construction_leftover",
   };
-}
-
-/** The ship leaves the site and goes back to the planner. */
-export const release = (ctx: Ctx, reason: ReleaseReason): TickResult => ({
-  task: idleTask(ctx.task),
-  event: "construction_released",
-  detail: releasedDetail(ctx, reason),
-});
+};
 
 /**
  * Why the ship has no reason to go on, or null. A finished site or material releases it with whatever it holds (O2). A
@@ -239,6 +238,6 @@ export async function supplySite(ctx: Ctx): Promise<Outcome> {
     ...result,
     task: idleTask(task),
     finished: true,
-    also: { event: "construction_released", detail: releasedDetail(ctx, leaves, 0) },
+    also: { event: "construction_released", detail: { shipSymbol: task.shipSymbol, waypoint, reason: leaves } },
   });
 }

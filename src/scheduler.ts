@@ -939,7 +939,7 @@ export class FleetScheduler {
     // Any successful action clears both consecutive-failure counts.
     const saved = { ...result.task, failureCount: 0, unrelatedFailureCount: 0 };
     // No identity any more: the cycle is over (a finished cycle, a delivered or skipped trip).
-    if (saved.cycleId === null) await this.saveCycleEnd(saved, result.event === "contract_fulfilled" ? task.contractId : null, trade.answered, result.supplied);
+    if (saved.cycleId === null) await this.saveCycleEnd(saved, result.event === "contract_fulfilled" ? task.contractId : null, trade.answered, result);
     else if (!trade.answered) await tasks.save(saved);
     else {
       // With the task or not at all (meta#606): an unanswered note is booked by the gate.
@@ -991,7 +991,7 @@ export class FleetScheduler {
    * goes back owing what was not delivered (a fulfilled one is no longer `assigned`) and the ship is free. Not
    * confirmed any more (Live took the task over meanwhile), it is the plain save.
    */
-  private async saveCycleEnd(task: ShipTask, fulfilled: string | null, traded: boolean, supplied: TickResult["supplied"]): Promise<void> {
+  private async saveCycleEnd(task: ShipTask, fulfilled: string | null, traded: boolean, { supplied, handOver }: TickResult): Promise<void> {
     const { pool, clock } = this.deps;
     await withTransaction(pool, async (client) => {
       const repo = new ShipTaskRepo(client, clock);
@@ -1000,7 +1000,12 @@ export class FleetScheduler {
       await this.recordSupplied(client, supplied);
       // With the end of the task or not at all (meta#484): a fulfilled row under a task that still fulfils never ends.
       if (fulfilled !== null) await new ContractRepo(client, clock).setStatus(fulfilled, "fulfilled");
-      if (!(await confirmedShips(client)).includes(task.shipSymbol)) return repo.save(task);
+      const confirmed = (await confirmedShips(client)).includes(task.shipSymbol);
+      // With the end of the task or not at all (meta#589): no other work may see the goods first.
+      if (handOver !== undefined && (await repo.takeManualControl(task.shipSymbol)).changed) {
+        await new EventLog(client, clock).append("ship_manual_control_taken", { shipSymbol: task.shipSymbol, actor: AUTOPILOT_ACTOR, reason: handOver });
+      }
+      if (!confirmed) return repo.save(task);
       // A partly delivered contract is still on the row; a finished cycle's row is idle already.
       if (task.taskKind === "contract" && task.contractId !== null) {
         await new ContractRepo(client, clock).release(task.contractId, task.unitsDelivered);
@@ -1008,7 +1013,7 @@ export class FleetScheduler {
       // A cycle's end keeps a member of its site (meta#589).
       const site = task.constructionSite;
       await repo.save({ ...idleTask(task), ...(site == null ? {} : { constructionSite: site }) });
-      await endConfirmedCycle(client, clock, task.shipSymbol, "completed");
+      await endConfirmedCycle(client, clock, task.shipSymbol, handOver === undefined ? "completed" : "taken");
     });
   }
 
