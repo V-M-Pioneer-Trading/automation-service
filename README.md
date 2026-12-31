@@ -445,8 +445,11 @@ stateDiagram-v2
 ```
 
 Right before every assignment decision, any contract not yet seen is discovered
-and evaluated: cheapest in-system market selling the deliverable, fuel-aware
+and evaluated: for each in-system market selling the deliverable, fuel-aware
 route through it to the destination, `profit = payment − procurement − travel`.
+The reachable market with the highest profit is the contract's (meta#462), and
+it is bought there. A ship that the markets just read show cannot get away
+accepts nothing (meta#500).
 Travel counts every trip the load needs with the ship's hold (meta#465): ship to
 market to destination, then back and forth for each further load. The estimate
 uses the one price the goods have when the contract is evaluated.
@@ -467,6 +470,7 @@ contracts are additive, never a dependency.
 A ship that takes a contract with other goods aboard sells them first (meta#452), at the market mining would choose.
 It never sells the contract's good, also not above what is owed. Only a buyer it can leave again counts. While it has
 room, or some of the good to deliver, no trouble with a sale holds it up: it keeps the rest and works the contract.
+A sale failing for a passing reason (5xx, timeout, 429, a rejected credential) is tried three times first.
 With neither and no buyer, the contract is released, and for an hour the ship takes none while the same goods fill its
 hold. Nothing is jettisoned. A contract whose deadline has passed is given back, not bought for.
 
@@ -1231,7 +1235,7 @@ Everything the implementation deliberately doesn't do yet, in one place.
   in shadow mode each ship is previewed alone, so several may preview the same contract.
 - **One system.** Every candidate must be in the ship's current system.
 - **A contract's goods are estimated at one price** (meta#465): units times the
-  cheapest price seen at evaluation. A price that rises as we buy is not counted
+  chosen market's price at evaluation. A price that rises as we buy is not counted
   ([meta#472](https://github.com/V-M-Pioneer-Trading/meta/issues/472)).
 - **Contracts evaluate only their first deliverable.** Multi-good contracts
   aren't supported. Only the first deliverable's `unitsFulfilled` is read back from the game (meta#279), so a contract with two

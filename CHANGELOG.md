@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Contracts are judged at every market (meta#462, meta#500)
+
+- The reachable market with the highest expected profit is taken, not only the cheapest; a ship the live markets show cannot get away accepts nothing; a sale failing for a passing reason is tried three times.
+
 ## A contract ship sells its other goods first (meta#452)
 
 - Two new phases, `CONTRACT_TRAVEL_TO_SELL` and `CONTRACT_SELL`. A hold full of other goods no longer skips purchase and delivery forever, a press takes such a ship, and nothing is bought past a contract's deadline.

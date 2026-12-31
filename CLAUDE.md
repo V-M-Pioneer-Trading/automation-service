@@ -381,7 +381,8 @@ for callers who look there first.
   `buyOwed` turns there when they fill the hold, so purchase and delivery never skip in turn. On those legs
   `marketWaypoint` is the sell market; leaving them puts the procurement market back. A buyer the ship cannot leave
   again is none. Room to buy into, or goods to deliver: a sale that fails, stalls or has no buyer goes on with the
-  cargo kept (`contract_cargo_kept`), so selling never costs a contract that can be worked. Without either, no buyer
+  cargo kept (`contract_cargo_kept`), so selling never costs a contract that can be worked. A passing failure (`unavailable`, `credentials`) is thrown and counted until the third try (`SALE_TRIES`), then kept;
+  a `rejected` one is kept at once, a `denied` one is only counted. Without room or goods, no buyer
   gives the contract back and `Planner.holdUnsellable` (in memory, an hour) keeps contracts from that ship while the
   same goods fill its hold; a refused sale counts like any failure. `buyOwed` gives a contract past its deadline back.
 - **A foreign phase throws.** `advanceMiningTask` on a `SCOUT_*` phase throws
@@ -1115,7 +1116,9 @@ any `detail.actor` in the body.
   try the whole sequence with exit, the needed part with exit, the whole alone, the needed part alone. The check
   before a purchase asks none. The known exit is tried first, over a better last stop if need be. Contract discovery
   (it accepts) takes no ship without an exit in reach (`Planner.canGetAway`, the walk's `systems`, cleared once
-  discovery has read markets live).
+  discovery has read markets live, a failed read too). A malformed waypoint answer is a no for that ship. Discovery
+  asks again on the live reads (`holdIfStuck`) and accepts nothing through a stuck ship; `canGetAway` then says no
+  for an hour while the ship stays put with that fuel, so a stored row that stays missing costs no repeated reads.
 - **A task may start from any nav state** (meta#191: the operator docks or flies a ship, then hands it back; neither
   the planner nor `stepShip` looks at `nav.status`). Three rules keep that safe: a `SURVEY` or `EXTRACT` step whose
   ship is not in orbit at the field goes back through the travel step (`returnToField`, meta#453); a mining task given to a ship docked

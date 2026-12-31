@@ -30,7 +30,7 @@ export async function discoverAndEvaluateContracts(deps: {
   now: Date;
   /** False once Pause, abort or shadow landed during the awaits: nothing more is accepted (meta#197). */
   isArmedLive: () => boolean;
-  /** Called where markets are read live: what was read of their stored rows before is out of date. */
+  /** Called where markets are read live, also when a read fails: what was read of their stored rows before is out of date. */
   onMarketsRead?: () => void;
 }): Promise<void> {
   const { contracts, events, clients, planner, ship, now, isArmedLive, onMarketsRead } = deps;
@@ -61,8 +61,7 @@ export async function discoverAndEvaluateContracts(deps: {
   const system = ship.nav.systemSymbol;
   const [waypoints, shared] = await Promise.all([clients.getSystemWaypoints(system), clients.getShips().then((fleet) => planner.loadShared(fleet))]);
   const marketplaces = waypoints.filter(isMarketplace);
-  const markets = await Promise.all(marketplaces.map((w) => clients.getMarket(w.symbol)));
-  onMarketsRead?.();
+  const markets = await Promise.all(marketplaces.map((w) => clients.getMarket(w.symbol))).finally(() => onMarketsRead?.());
   // The refuel points come from these reads, not the stored rows: on a cold store this pass is what fills it, and a
   // decline is permanent (meta#394).
   const refuelPoints = new Set(marketplaces.filter((_, i) => sellsFuel(markets[i])).map((w) => w.symbol));
@@ -75,6 +74,10 @@ export async function discoverAndEvaluateContracts(deps: {
     await contracts.record(toRecord(contract, evaluation, "accepted"));
     await events.append("contract_reconciled", { contractId: contract.id, ...evaluation.detail });
   }
+
+  // A ship the live markets show cannot get away accepts nothing (meta#500): the offers stay unseen, for another ship or
+  // a later pass.
+  if (planner.holdIfStuck(ship, context.routeWaypoints, now)) return;
 
   // The reserve floor (meta#465) holds back what assigned contracts, and accepted ones nobody works yet, have still to
   // buy. An accepted row counts only while the game can still be delivered to it: the table keeps expired ones and
