@@ -108,7 +108,7 @@ export async function markPurchaseSent(pool: Pool, shipSymbol: string, cycle: st
 }
 
 /** For an answer that proves nothing was bought. */
-export async function clearPurchaseMark(pool: Pool, shipSymbol: string): Promise<void> {
+export async function clearPurchaseMark(pool: Pool | PoolClient, shipSymbol: string): Promise<void> {
   await pool.query(`UPDATE ship_task SET bought_cycle = NULL WHERE ship_symbol = $1`, [shipSymbol]);
 }
 

@@ -362,7 +362,8 @@ export async function sellGoods(
     });
   }
   const units = batchUnits(sellable.units, tradeVolumeOf(market, sellable.symbol));
-  const res = await clients.sell(task.shipSymbol, sellable.symbol, units);
+  const price = market.tradeGoods?.find((g) => g.symbol === sellable.symbol)?.sellPrice ?? null;
+  const res = await clients.sell(task.shipSymbol, sellable.symbol, units, { price, more: false });
   const totalPrice = res.data.transaction.totalPrice;
   return stay({
     // Revenue accumulates across every sell in the cycle, including the extra

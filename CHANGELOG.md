@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## An unclear trade is waited out (meta#606)
+
+- Every purchase and sale is noted on the ship's row before it is sent. After an unclear answer the ship sends nothing until the stored copy shows what happened; after 30 minutes it goes to the operator with the alert `trade_unclear`.
+
 ## Ships outside CRUISE do not strand (meta#545)
 
 - Every flight mode refuels before departure where the trip needs it, needs a way out, and has its fuel priced at what it burns. A contract is not accepted by a ship that cannot fly it in its mode, and nothing is bought for a contract that cannot be delivered in time.

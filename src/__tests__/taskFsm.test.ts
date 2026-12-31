@@ -179,7 +179,7 @@ describe("contract purchase", () => {
       }),
       contract,
     });
-    expect(purchase).toHaveBeenCalledWith("SHIP-1", "IRON_ORE", 5);
+    expect(purchase).toHaveBeenCalledWith("SHIP-1", "IRON_ORE", 5, { price: null, more: false });
     expect(result).toMatchObject({ event: "contract_purchase", task: { phase: "CONTRACT_TRAVEL_TO_DESTINATION" } });
   });
 
@@ -335,7 +335,7 @@ describe("mining", () => {
         }),
       })
     );
-    expect(sell).toHaveBeenCalledWith("SHIP-1", "IRON_ORE", 3);
+    expect(sell).toHaveBeenCalledWith("SHIP-1", "IRON_ORE", 3, { price: 30, more: false });
     expect(result).toMatchObject({
       event: "mining_sell",
       task: { cycleRevenue: 90 },

@@ -110,6 +110,8 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirmed_cycle TEXT`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirm_stamp INTEGER NOT NULL DEFAULT 0`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS bought_cycle TEXT`);
+  // meta#606: the note of a purchase or sale whose outcome is not known yet. Written by tradeNote.ts only.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS trade_note JSONB`);
 
   // The autopilot's lifecycle (owner decision Q29): one row, the last status
   // and mode an operator (or a restart) set. A boot restores it, except that

@@ -7,7 +7,13 @@ import type { MarketIntelRepo } from "./marketIntelRepo";
 import type { ShipTask } from "./shipTaskRepo";
 import { isIdle } from "./shipTaskRepo";
 import type { EventLog } from "./eventLog";
-import { legacyErrorTextRemoved, REPEATED_DENIED_ANOMALY, REPEATED_DENIED_EVENT } from "./fleetEvents";
+import {
+  legacyErrorTextRemoved,
+  REPEATED_DENIED_ANOMALY,
+  REPEATED_DENIED_EVENT,
+  TRADE_UNCLEAR_ANOMALY,
+  TRADE_UNCLEAR_EVENT,
+} from "./fleetEvents";
 import { logFailure } from "./failureDetail";
 
 /**
@@ -19,6 +25,7 @@ export type AnomalyType =
   | "ship_idle"
   | "earnings_stalled"
   | "repeated_denied"
+  | "trade_unclear"
   | "consecutive_failures"
   | "error_rate"
   | "market_stale"
@@ -164,6 +171,7 @@ interface Reason { reason: string; detail: Record<string, unknown> }
  * | `market_stale` | Are we deciding on prices that are too old? |
  * | `repeated_denied` | Is the game refusing the same call over and over? |
  * | `ship_condition_low` | Is a ship worn? |
+ * | `trade_unclear` | Is a ship still waiting to learn whether its trade happened? |
  *
  * `earnings_stalled` covers two conditions that were previously separate checks
  * (`profit_drop` and `credits_flat`). They are two ways of measuring one thing —
@@ -208,13 +216,14 @@ export class AnomalyChecker {
   async runFleetChecks(knobs: KnobValues): Promise<AnomalyCandidate[]> {
     const now = this.clock.now();
     // Independent reads (different tables), so run them concurrently.
-    const [earnings, errorRate, marketStale, repeatedDenied] = await Promise.all([
+    const [earnings, errorRate, marketStale, repeatedDenied, tradeUnclear] = await Promise.all([
       this.checkEarningsStalled(now, knobs),
       this.checkErrorRate(now, knobs),
       this.checkMarketStaleness(now, knobs),
-      this.checkRepeatedDenied(now, knobs),
+      this.checkShipEvent(now, knobs, REPEATED_DENIED_EVENT, REPEATED_DENIED_ANOMALY),
+      this.checkShipEvent(now, knobs, TRADE_UNCLEAR_EVENT, TRADE_UNCLEAR_ANOMALY),
     ]);
-    return [earnings, errorRate, ...marketStale, ...repeatedDenied].filter((c): c is AnomalyCandidate => c !== null);
+    return [earnings, errorRate, ...marketStale, ...repeatedDenied, ...tradeUnclear].filter((c): c is AnomalyCandidate => c !== null);
   }
 
   /**
@@ -416,9 +425,9 @@ export class AnomalyChecker {
   }
 
   /**
-   * The fleet scheduler logs `repeated_denied_tripped` when a run of identical
-   * `denied` failures reaches its threshold. One candidate per ship, from its
-   * newest such event inside the dedupe cooldown: the scheduler suppresses a
+   * The alarms the fleet scheduler raises by an event: `repeated_denied_tripped` when a run of identical `denied`
+   * failures reaches its threshold, `trade_unclear_limit` when a trade stayed unclear past its limit (meta#606).
+   * One candidate per ship, from its newest such event inside the dedupe cooldown: the scheduler suppresses a
    * repeat while the last anomaly for the key is that fresh, and once the event
    * is older than the cooldown it stops being a candidate, so one event never
    * pages twice. The window is open at its far end (+1ms) so an event and an
@@ -429,15 +438,20 @@ export class AnomalyChecker {
    * default suits the 15 minute default cooldown; a cooldown knob set near its
    * 1 minute floor needs a faster interval.
    */
-  private async checkRepeatedDenied(now: Date, knobs: KnobValues): Promise<AnomalyCandidate[]> {
+  private async checkShipEvent(
+    now: Date,
+    knobs: KnobValues,
+    event: string,
+    type: "repeated_denied" | "trade_unclear"
+  ): Promise<AnomalyCandidate[]> {
     const since = new Date(now.getTime() - knobs["anomaly.dedupeCooldownMinutes"] * 60_000 + 1);
-    const tripped = await this.events.listSince(since, 100, [REPEATED_DENIED_EVENT]);
+    const tripped = await this.events.listSince(since, 100, [event]);
     const newestPerShip = new Map<string, Record<string, unknown>>();
     for (const e of tripped) {
       const symbol = String(e.detail.shipSymbol);
       if (!newestPerShip.has(symbol)) newestPerShip.set(symbol, e.detail); // newest first
     }
-    return [...newestPerShip].map(([symbol, detail]) => ({ type: REPEATED_DENIED_ANOMALY, dedupeKey: `${REPEATED_DENIED_ANOMALY}:${symbol}`, detail }));
+    return [...newestPerShip].map(([symbol, detail]) => ({ type, dedupeKey: `${type}:${symbol}`, detail }));
   }
 
   private checkConsecutiveFailures(shipSymbol: string, failureCount: number, knobs: KnobValues): AnomalyCandidate | null {

@@ -353,6 +353,9 @@ describe("a confirmed cycle (meta#484)", () => {
       await confirm(app);
       await until(app, () => sent("purchase").length === 1);
       world.load(world.ship, 0); // sold by hand
+      // The hold no longer shows the purchase: the reconcile that settles after it does (meta#606).
+      clock.advance(200_000);
+      world.reconcile();
 
       await tick(app, 40);
 
@@ -427,8 +430,8 @@ describe("a confirmed cycle (meta#484)", () => {
       await tick(app, 20);
 
       expect(sent("purchase")).toHaveLength(1);
-      expect(await row()).toMatchObject({ phase: "CONTRACT_PURCHASE", failureCount: 0 });
-      expect((await row()).unrelatedFailureCount).toBeGreaterThan(1);
+      // The wait for the answer spends no budget (meta#606): only the lost answer itself is counted.
+      expect(await row()).toMatchObject({ phase: "CONTRACT_PURCHASE", failureCount: 0, unrelatedFailureCount: 1 });
     });
 
     it("delivers the goods once the copy shows them", async () => {
@@ -447,18 +450,20 @@ describe("a confirmed cycle (meta#484)", () => {
       expect(await contractRow()).toEqual({ status: "accepted", units_required: 60 });
     });
 
-    it("ends as failed on the slow limit, the contract released", async () => {
-      await pool.query("UPDATE knob SET value = 1 WHERE name = 'mine.failureRetryLimit'");
+    it("ends at the limit of the wait, the ship taken and the contract released", async () => {
       const app = await startApp();
       await seedContract();
       await confirm(app);
       world.lost.add("purchase");
+      await until(app, () => sent("purchase").length === 1);
 
-      await until(app, async () => isIdle(await row()));
+      clock.advance(30 * 60_000);
+      await tick(app);
 
+      expect(isIdle(await row())).toBe(true);
       expect(sent("purchase")).toHaveLength(1);
       expect(await contractRow()).toEqual({ status: "accepted", units_required: 100 });
-      expect(await endings()).toEqual(["failed"]);
+      expect(await endings()).toEqual(["taken"]);
     });
 
     it("retries an answer that proves nothing was bought, and ends failed at the limit with no new call", async () => {
@@ -488,21 +493,19 @@ describe("a confirmed cycle (meta#484)", () => {
       expect(sent("purchase")).toHaveLength(1);
     });
 
-    it("keeps the mark of a lost purchase when a retry is refused", async () => {
-      const app = await startApp("live");
+    it("buys once more only after a reconcile shows nothing was bought", async () => {
+      const app = await startApp();
       await seedContract();
+      await confirm(app);
       world.lost.add("purchase");
       await until(app, () => sent("purchase").length === 1);
       world.lost.delete("purchase");
-      world.refused.set("purchase", 400);
-      await until(app, () => sent("purchase").length === 2);
-      world.refused.delete("purchase");
-      await arm(app);
-      await confirm(app);
-
       await tick(app, 10);
+      expect(sent("purchase")).toHaveLength(1);
 
-      expect(sent("purchase")).toHaveLength(2);
+      clock.advance(200_000);
+      world.reconcile();
+      await until(app, () => sent("purchase").length === 2);
     });
 
     /** The mark write hangs on the ship's row until `meanwhile` is done. */

@@ -3,6 +3,7 @@ import type { Clock } from "./clock";
 import type { Contract, ShipSnapshot } from "./gameClients";
 import { legFuel } from "./routeCost";
 import { committedContractSpend } from "./scoring";
+import { NO_OPEN_PURCHASE, openBuySpend } from "./tradeNote";
 
 export type ContractStatus = "declined" | "accepted" | "assigned" | "fulfilled";
 
@@ -98,7 +99,7 @@ export class ContractRepo {
    */
   async claim(contractId: string): Promise<ContractRecord | null> {
     const { rows } = await this.pool.query<ContractRow>(
-      `UPDATE contract SET status = 'assigned' WHERE contract_id = $1 AND status = 'accepted' RETURNING *`,
+      `UPDATE contract SET status = 'assigned' WHERE contract_id = $1 AND status = 'accepted' AND ${NO_OPEN_PURCHASE} RETURNING *`,
       [contractId]
     );
     return rows.length === 0 ? null : rowToRecord(rows[0]);
@@ -188,8 +189,17 @@ export class ContractRepo {
     return new Set(rows.map((r) => r.contract_id));
   }
 
-  /** Accepted contracts not yet assigned to a ship — candidates for the planner's scoring. */
+  /**
+   * Accepted contracts not yet assigned to a ship — candidates for the planner's scoring. Not one an open purchase names
+   * (meta#606): a second ship would buy the same goods.
+   */
   async listAccepted(): Promise<ContractRecord[]> {
+    const { rows } = await this.pool.query<ContractRow>(`SELECT * FROM contract WHERE status = 'accepted' AND ${NO_OPEN_PURCHASE} ORDER BY contract_id`);
+    return rows.map(rowToRecord);
+  }
+
+  /** Every accepted contract no ship works, one with an open purchase too: what the money is held back for. */
+  async listUnworked(): Promise<ContractRecord[]> {
     const { rows } = await this.pool.query<ContractRow>(`SELECT * FROM contract WHERE status = 'accepted' ORDER BY contract_id`);
     return rows.map(rowToRecord);
   }
@@ -209,7 +219,9 @@ export class ContractRepo {
     fleet: readonly (Pick<ShipSnapshot, "symbol" | "cargo"> & { nav?: Pick<ShipSnapshot["nav"], "flightMode"> })[],
     fuelPrice = 0
   ): Promise<number> {
-    if (fleet.length === 0) return 0;
+    // meta#606: the money of an open purchase is held back too, whoever's it is.
+    const open = await openBuySpend(this.pool, fleet.map((s) => s.symbol));
+    if (fleet.length === 0) return open;
     const ships = new Map(fleet.map((s) => [s.symbol, s]));
     const { rows } = await this.pool.query<{
       ship_symbol: string;
@@ -225,7 +237,7 @@ export class ContractRepo {
         WHERE c.status = 'assigned' AND t.task_kind = 'contract' AND t.phase <> 'CONTRACT_FULFILL' AND t.ship_symbol = ANY($1)`,
       [[...ships.keys()]]
     );
-    return committedContractSpend(
+    return open + committedContractSpend(
       rows.map((r) => {
         const owed = r.units_required - r.units_delivered;
         const ship = ships.get(r.ship_symbol);

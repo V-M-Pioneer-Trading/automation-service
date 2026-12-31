@@ -511,6 +511,9 @@ describe("the press (meta#484)", () => {
       app = await restart(app);
       await arm(app);
       world.load(world.ship, aboard);
+      // The stored copy moves on: a reconcile settles after the call (meta#606).
+      clock.advance(200_000);
+      world.reconcile();
 
       await press(app, await proposed(app)).expect(200);
       await until(app, async () => isIdle(await row()));
@@ -702,22 +705,18 @@ describe("the press (meta#484)", () => {
     expect((await creditsPerHour()).creditsPerHour).toBe(left);
   });
 
-  it("never buys again in a cycle whose purchase answer Live lost, a refused retry in between (#141)", async () => {
+  it("sends no second purchase for a lost answer Live left, pressed before any reconcile (#141)", async () => {
     const app = await startApp("live");
     await seedTask({ phase: "CONTRACT_PURCHASE" });
     world.lost.add("purchase");
     await until(app, () => sent("purchase").length === 1);
     world.lost.delete("purchase");
-    world.refused.set("purchase", 400);
-    await until(app, () => sent("purchase").length === 2);
-    world.refused.delete("purchase");
     await arm(app);
 
     await press(app, await proposed(app)).expect(200);
-    await until(app, async () => isIdle(await row()));
-    await tick(app, 10);
+    await tick(app, 20);
 
-    expect(sent("purchase")).toHaveLength(2);
+    expect(sent("purchase")).toHaveLength(1);
   });
 
   describe("what moved after the press was judged is refused under the lock (c17)", () => {

@@ -253,6 +253,9 @@ describe("the work label (meta#476)", () => {
       await seedContract();
       await until(app, () => sent("purchase").length === 1);
       world.ship.cargo = { units: 0, capacity: 40, inventory: [] }; // sold by hand before the delivery
+      // The stored copy moves on: a reconcile settles after the call (meta#606).
+      clock.advance(200_000);
+      world.reconcile();
       await until(app, () => sent("purchase").length === 2);
       const [first, second] = sent("purchase").map((c) => labelOf(c).cycle);
       expect(second).not.toBe(first);
@@ -363,6 +366,9 @@ describe("the work label (meta#476)", () => {
       // Discarded, and the trade volume left some aboard: the same run goes on.
       expect(await row()).toMatchObject({ phase: "SELL", cycleId: labelOf(sent("sell")[0]).cycle });
       world.ship.cargo = { units: 20, capacity: 40, inventory: [{ symbol: "IRON_ORE", units: 20 }] };
+      // The stored copy moves on: a reconcile settles after the call (meta#606).
+      clock.advance(200_000);
+      world.reconcile();
 
       await request(app).post(`${BASE}/arm`).set("Authorization", bearer()).send({ mode: "live" });
       await until(app, () => sent("sell").length === 2);
@@ -564,6 +570,9 @@ describe("the work label (meta#476)", () => {
       await seedContract();
       await until(app, () => sent("purchase").length === 1);
       world.load(world.ship, 0);
+      // The stored copy moves on: a reconcile settles after the call (meta#606).
+      clock.advance(200_000);
+      world.reconcile();
       await until(app, () => sent("purchase").length === 2);
       expect(reports()).toEqual([]);
     });

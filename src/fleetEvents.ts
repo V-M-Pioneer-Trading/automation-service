@@ -85,6 +85,10 @@ export const REPEATED_DENIED_EVENT = "repeated_denied_tripped";
 /** The anomaly `AnomalyChecker` raises from `REPEATED_DENIED_EVENT`. */
 export const REPEATED_DENIED_ANOMALY = "repeated_denied";
 
+/** What the fleet scheduler logs when an unclear trade is still open after its limit (meta#606), and the anomaly from it. */
+export const TRADE_UNCLEAR_EVENT = "trade_unclear_limit";
+export const TRADE_UNCLEAR_ANOMALY = "trade_unclear";
+
 /**
  * Event types that stored raw error text as `detail.message` before #45: the
  * internal URL of the service called and the upstream's whole response body.

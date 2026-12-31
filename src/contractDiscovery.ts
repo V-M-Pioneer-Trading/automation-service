@@ -97,7 +97,7 @@ export async function discoverAndEvaluateContracts(deps: {
   // The reserve floor (meta#465) holds back what assigned contracts, and accepted ones nobody works yet, have still to
   // buy. An accepted row counts only while the game can still be delivered to it: the table keeps expired ones and
   // those of an earlier universe.
-  const unworked = deliverableRows(await contracts.listAccepted(), offered, now);
+  const unworked = deliverableRows(await contracts.listUnworked(), offered, now);
   let committed =
     context.committedCredits +
     committedContractSpend(unworked.map((row) => ({ ...row, unitsToBuy: row.unitsRequired })));

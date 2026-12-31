@@ -35,6 +35,9 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `shipCapability.ts` | `cannotDo(ship, kind)` (meta#320): the reason a stored ship cannot do a kind of work, or null. Pure, fixed constants; unknown mounts are capable. `unableOf(ship)` / `UnableKind`: every kind it refuses, with the reason, for Evaluate and the two task reads (meta#355) | gameClients types |
 | `evaluation.ts` | `evaluateShips`: the Evaluate read (meta#192), a store-only read for the named ships. Reads `getShips` (agent-service copy), `getAgent`, `getKnownSystems` once each and `getSystemWaypoints` once per charted system, then scores with the planner. Writes nothing | planner, clients, repos, shipCapability |
 | `contractDecisions.ts` | The operator's side of contracts (meta#193): `listContractDecisions` (the Contracts read: Postgres joined with agent-service's stored copy, no game call) and `acceptByHand` (the press: one transaction around row lock, copy read and at most one `acceptContract`) | contractRepo, eventLog, failureDetail, gameClients, knobs, scoring, transaction, clock, autopilotState and shipTaskRepo (types) |
+| `tradeNote.ts` | The note of a trade (meta#606): the only writer of `ship_task.trade_note`, the money and contracts it holds back, the two rules that settle it, `isSurelyRefused` | gameClients, reconcileSettle |
+| `tradeGate.ts` | `notedTrades`: the `purchase` and `sell` the routines' words are handed, which write the note first. `StoodDown` | tradeNote, gameClients |
+| `reconcileSettle.ts` | The settle time of a reconcile, for the accept press and the trade notes | gameClients |
 | `scoring.ts` | The credits-per-hour arithmetic. Pure, no imports from the rest of `src` | nothing |
 | `routeCost.ts` | `fuelAwareRoute`: Dijkstra over waypoints with fuel constraints (a hop costs the rounded distance, at least 1), and the one fuel-free rule (tank capacity 0: no range limit, `fuelUsed` 0, meta#198). `planTrip`: a route through several targets, its next hop and the fuel needed to the next refuel point; the planner and travel both judge with it (meta#457). Pure | gameClients (types) |
 | `miningSites.ts` | Which waypoints are mined and the way from each to a market that lists its ores (meta#532), from waypoints and stored rows; worked out once per system in `Planner.loadSystem` | refuelPoints, gameClients |
@@ -58,7 +61,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `intervalLoop.ts` | `IntervalLoop`: the one guarded timer every scheduler runs on | nothing |
 | `dispatchLock.ts` | `DispatchLock`: Postgres advisory lock making "one process drives the fleet" true across processes. One key, `dispatch:fleet` (the scheduler) | pg, crypto |
 | `fleetEvents.ts` | The event vocabulary: task progress, failed actions, credits arriving. SQL predicates only, no I/O | nothing |
-| `anomaly.ts` | `AnomalyRepo` (owns the `anomaly` table), and `AnomalyChecker` — seven read-only checks that take **no `Pool` and no `KnobRepo`**: they judge, they don't retrieve | knobs (types only), marketIntel, eventLog, failureDetail. The earnings come through a function (`readEarnings`, meta#476) |
+| `anomaly.ts` | `AnomalyRepo` (owns the `anomaly` table), and `AnomalyChecker` — eight read-only checks that take **no `Pool` and no `KnobRepo`**: they judge, they don't retrieve | knobs (types only), marketIntel, eventLog, failureDetail. The earnings come through a function (`readEarnings`, meta#476) |
 | `anomalyAcknowledgement.ts` | `AnomalyAcknowledgements` (owns `anomaly_acknowledgement`, meta#513): one row per `dedupeKey`, tied to a firing; `stillGoingOn` is the one rule for "same problem" and "listed". Read by the digest and pruned by retention, never by detection or delivery | pg |
 | `anomalyScheduler.ts` | Runs checks (fleet-wide `runFleetChecks` once; `runShipChecks` for each non-manual ship of the stored copy, one `getShips` read per tick, skipped for that tick when the read fails, meta#198), dedupes, persists, delivers, requests replans | anomaly, webhookDelivery |
 | `webhookDelivery.ts` | `WebhookDelivery` (POST with retry/backoff) and the body formats (`generic`, `telegram`). `telegram` is a Bot API `sendMessage` body, plain text (never add `parse_mode`); delivered means 2xx **and** `"ok": true`, and `error_code` 429's `retry_after` counts as a `Retry-After`. **The URL holds the bot token: never log it, `String(err)` or an error's message** (undici quotes the URL in some); failed attempts log only through `describeFetchFailure` and the status/`error_code`. The chat format builds one line from fields chosen per type in `SUMMARIES`; **never the raw `detail`** (free text; before #45, upstream error text). `repeated_denied`'s `request` stays out too, as defense in depth. `deliver(anomaly, signal)` takes the anomaly scheduler's stop signal, so a shutdown never waits out a backoff or a 429 `Retry-After`; a 429 ends the tick's sending. A new anomaly type that should say more than its name adds an entry there, with only short-token or numeric fields | anomaly (types only) |
@@ -112,6 +115,18 @@ for callers who look there first.
   as that ship's action for the tick (`maybeReplan` returns the set it touched).
   Asking for a contract is not the ship's action (it may step in the same tick);
   being given the detour is (`FleetScheduler.tick`, `detoured`).
+- **After an unclear trade a ship sends nothing** (meta#606). Only the routines' words call `purchase` and `sell`, and
+  only on clients `FleetScheduler.advance` wrapped in `notedTrades`, so no automatic trade leaves without a note on
+  `ship_task.trade_note` (`tradeUnclear.test.ts` scans the sources for another caller). The note is written before the
+  call and is not on `save()`'s list. It goes at once only where `isSurelyRefused`: default is unclear. A success is
+  marked `answered` in the transaction that saves the task; an unanswered one is booked by the gate (`paidUnitPrice`,
+  `cycleRevenue`, the purchase mark, `trade_unclear_settled`), so do not book it anywhere else. **The gate**
+  (`passTradeGate`) is first in `stepShip`, for every mode and for manual ships: an open note sends nothing, moves
+  nothing, plans nothing. It settles on the tick's snapshot where the hold moved by exactly the units (no extra read),
+  else on `getCopyStatus` THEN `getShip`, in that order. `listIdle`, `sendOnDetour`, `claim`, `listAccepted`,
+  `committedSpend` and the floor at the purchase all count open notes; a new way to plan, move or spend must too.
+  A gone ship's note goes only after a settled reconcile. The limit is `TRADE_UNCLEAR_LIMIT_MS`; what follows the
+  alert is the one `takeShip` line in `limitTradeWait` (without it the ship keeps waiting and alerts again).
 - **The tick walks every ship of the stored copy** (meta#198). One `getShips()` (agent-service's copy, no game call)
   per tick is the fleet: ships walked in turn, ordered by symbol, each step on that list's snapshot (no per-ship
   `getShip`). A ship new in the copy is walked from the next tick on, no restart; rows of ships not in the copy are
@@ -522,10 +537,10 @@ for callers who look there first.
   `taken-over-by-live` (the arm-live transaction, every confirmed row), `out-of-range` (`giveContractBack`, meta#490). A new way to end a task must call it.
 - **One cycle of a contract is one delivery**: a result without an identity releases the contract (`accepted`, owing
   what was delivered less) instead of starting the next trip.
-- **At most one unanswered purchase.** `bought_cycle` is written right before `purchase` and cleared on `rejected`,
-  `denied`, `malformed`, `credentials`, and on an answered batch that another follows (meta#472). A running cycle with
-  the mark, and in any mode a load that takes several purchases, delivers the goods if aboard, else sends nothing and
-  counts a slow failure.
+- **At most one purchase per confirmed cycle.** `bought_cycle` is written right before `purchase` and cleared where
+  `isSurelyRefused` (a `429` too), on an answered batch that another follows (meta#472), and by the trade gate where
+  nothing was bought or a batch is still to come. A running cycle with the mark delivers the goods if aboard, else sends
+  nothing and counts a slow failure. In Live the mark does not gate: the trade note does (meta#606).
 - **No trade is larger than the trade volume** (meta#472), and `tradeBatch.ts` is the one place that splits: one batch a
   tick, the step stays. Purchases read the stored market row (no game call), the live one where that shows no prices or
   after a failure; sales use the live read they already make. No volume known: one trade, as before. Before each
