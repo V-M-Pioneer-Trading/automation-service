@@ -50,11 +50,12 @@ import { priorsFromKnobs, type ObservationRepo } from "./observations";
 import type { Planner, PlannerWalk, TargetAssignment } from "./planner";
 import { taskKindOf } from "./planner";
 import { advanceScoutTask, scoutCargoAtStake, startScoutTask } from "./scoutTask";
+import type { SeenPrice } from "./contractFigures";
 import type { SellModel } from "./scoring";
 import { cannotDo } from "./shipCapability";
 import type { ShipTask, TaskKind } from "./shipTaskRepo";
 import { hasPendingWait, idleTask, isIdle, mayTakeContract, ShipTaskRepo } from "./shipTaskRepo";
-import type { FlightRecord, TickObservations, TickResult } from "./taskFsm";
+import type { FlightRecord, TickObservations, TickResult, TooDear } from "./taskFsm";
 import { withTransaction } from "./transaction";
 
 /**
@@ -661,7 +662,7 @@ export class FleetScheduler {
       if (settled.happened && row.cycleId !== null && row.cycleId === open.cycleId && open.price !== null) {
         await repo.save(
           open.action === "buy"
-            ? { ...row, paidUnitPrice: open.price }
+            ? { ...row, prevUnitPrice: row.paidUnitPrice ?? null, paidUnitPrice: open.price }
             : { ...row, cycleRevenue: row.cycleRevenue + settled.units * open.price }
         );
       }
@@ -849,6 +850,7 @@ export class FleetScheduler {
           beforePurchase,
           reserveFloor: () => this.deps.knobs.get("credit.reserveFloor"),
           openBuys: () => openBuySpend(this.deps.pool),
+          fuelPrice: async () => (await this.sellModel(ship)).fuelCreditsPerUnitDistance,
         },
         {
           outcome: trade,
@@ -901,6 +903,12 @@ export class FleetScheduler {
           new Error(`hand work could not be applied: ${result.handWork.kind}, contract row not assigned or not lowerable`)
         );
       }
+      return;
+    }
+
+    if (result.tooDear !== undefined) {
+      this.dwell.drop(shipSymbol);
+      await this.leaveDearMarket(task, ship, result.tooDear);
       return;
     }
 
@@ -976,6 +984,63 @@ export class FleetScheduler {
       }
       await repo.save(idleTask(task));
       await endConfirmedCycle(client, clock, task.shipSymbol, "completed");
+    });
+  }
+
+  /**
+   * The price on the spot makes the contract a loss (meta#607): nothing was bought. The price is kept on the contract,
+   * and the ship goes to the market that still makes the whole contract worth finishing, judged on stored rows with no
+   * game call. None: the contract is put off. It stays accepted, the ship is free, and the planner takes it up again
+   * once a newer price makes it worth it in time. Each visit leaves a price that rules its market out, so no circle.
+   */
+  private async leaveDearMarket(task: ShipTask, ship: ShipSnapshot, dear: TooDear): Promise<void> {
+    const { pool, clock, clients, planner, contracts } = this.deps;
+    const { shipSymbol, contractId } = task;
+    const row = contractId === null ? null : await contracts.get(contractId);
+    if (contractId === null || row === null) throw new Error(`contract ${String(contractId)} not found for ship ${shipSymbol}`);
+    // Not before the reading it came from, or that very row would count as a newer one.
+    const readAt = Date.parse(dear.readAt ?? "");
+    const at = new Date(Math.max(clock.now().getTime(), Number.isNaN(readAt) ? 0 : readAt)).toISOString();
+    const seen: SeenPrice = dear.price === null ? { notSold: true, at } : { price: dear.price, at };
+    const [context, offered] = await Promise.all([planner.loadContext(ship.nav.systemSymbol, []), clients.getContracts()]);
+    const next = planner.takenUp(
+      {
+        ...row,
+        unitsRequired: row.unitsRequired - task.unitsDelivered,
+        seenPrices: { ...row.seenPrices, [dear.market]: seen },
+        deadline: offered.find((c) => c.id === contractId)?.terms.deadline,
+      },
+      ship,
+      clock.now(),
+      context
+    );
+    const units = ship.cargo.inventory.find((i) => i.symbol === row.tradeSymbol)?.units ?? 0;
+    const detail = { shipSymbol, contractId, tradeSymbol: row.tradeSymbol, market: dear.market, price: dear.price, loss: dear.loss === null ? null : Math.ceil(dear.loss) };
+    await withTransaction(pool, async (client) => {
+      const repo = new ContractRepo(client, clock);
+      const tasks = new ShipTaskRepo(client, clock);
+      await repo.recordSeenPrice(contractId, dear.market, seen);
+      if (next !== null) {
+        // The row keeps every unit it owes the task; only the figures of the trip change.
+        await repo.changeMarket(contractId, next);
+        await tasks.save({
+          ...task,
+          phase: "CONTRACT_TRAVEL_TO_MARKET",
+          waitingUntil: null,
+          paidUnitPrice: null,
+          prevUnitPrice: null,
+          stopReadAt: null,
+          failureCount: 0,
+          unrelatedFailureCount: 0,
+        });
+        await new EventLog(client, clock).append("contract_market_changed", { ...detail, nextMarket: next.procurementMarket });
+        return;
+      }
+      await repo.release(contractId, task.unitsDelivered);
+      const newly = await repo.putOff(contractId, dear.loss ?? 0);
+      await tasks.save(idleTask(task));
+      await endConfirmedCycle(client, clock, shipSymbol, "failed");
+      if (newly) await new EventLog(client, clock).append("contract_put_off", { ...detail, unitsAboard: units });
     });
   }
 
@@ -1400,7 +1465,10 @@ export class FleetScheduler {
           // `contract` is the planner's earlier read, and a refresh or another
           // ship may have changed it since (meta#279). Null: not ours any more,
           // the ship stays idle and is replanned next tick.
-          const claimed = await new ContractRepo(client, clock).claim(assignment.contract.contractId);
+          const claimed = await new ContractRepo(client, clock).claim(
+            assignment.contract.contractId,
+            assignment.contract.putOffAt === undefined ? undefined : assignment.contract
+          );
           if (claimed === null) return "claimLost" as const;
           await repo.save(startContractTask(task, claimed, ship));
           return "saved" as const;

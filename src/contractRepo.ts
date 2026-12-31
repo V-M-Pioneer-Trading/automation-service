@@ -1,5 +1,6 @@
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { Clock } from "./clock";
+import type { SeenPrice } from "./contractFigures";
 import type { Contract, ShipSnapshot } from "./gameClients";
 import { legFuel } from "./routeCost";
 import { committedContractSpend } from "./scoring";
@@ -25,7 +26,18 @@ export interface ContractRecord {
   operatorAccepted: boolean;
   /** Declined for the reserve floor alone (meta#472); absent otherwise, and on rows from before. */
   declineReason?: "reserve-floor";
+  /** Every good ever bought for it (meta#607); absent when nothing was. */
+  goodsSpent?: number;
+  /** Prices seen on the spot, by market (meta#607). */
+  seenPrices?: Record<string, SeenPrice>;
+  /** Set while the contract is put off: no market made it worth finishing. */
+  putOffAt?: Date;
+  /** The game's deadline, as the stored copy said it: filled in for a decision, never a column. */
+  deadline?: string;
 }
+
+/** What a put-off contract is taken up again with. */
+export type TakeUp = Pick<ContractRecord, "procurementMarket" | "expectedProfit" | "travelDistance" | "cycleHours">;
 
 /**
  * One row per contract this agent has ever seen. Recording the evaluation
@@ -104,12 +116,40 @@ export class ContractRepo {
    * fulfilled by hand back to work. The task is built from the returned row, so
    * it opens with the units owed at claim time.
    */
-  async claim(contractId: string): Promise<ContractRecord | null> {
+  async claim(contractId: string, takeUp?: TakeUp): Promise<ContractRecord | null> {
     const { rows } = await this.pool.query<ContractRow>(
-      `UPDATE contract SET status = 'assigned' WHERE contract_id = $1 AND status = 'accepted' AND ${NO_OPEN_PURCHASE} RETURNING *`,
-      [contractId]
+      `UPDATE contract SET status = 'assigned', put_off_at = NULL, put_off_loss = NULL,
+              procurement_market = COALESCE($2, procurement_market), expected_profit = COALESCE($3, expected_profit),
+              travel_distance = COALESCE($4, travel_distance), cycle_hours = COALESCE($5, cycle_hours)
+        WHERE contract_id = $1 AND status = 'accepted' AND ${NO_OPEN_PURCHASE} RETURNING *`,
+      [contractId, takeUp?.procurementMarket ?? null, takeUp?.expectedProfit ?? null, takeUp?.travelDistance ?? null, takeUp?.cycleHours ?? null]
     );
     return rows.length === 0 ? null : rowToRecord(rows[0]);
+  }
+
+  /** Keeps what a market asked on the spot (meta#607); the latest sight of a market replaces the one before. */
+  async recordSeenPrice(contractId: string, waypoint: string, seen: SeenPrice): Promise<void> {
+    await this.pool.query(
+      `UPDATE contract SET seen_prices = COALESCE(seen_prices, '{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb) WHERE contract_id = $1`,
+      [contractId, waypoint, JSON.stringify(seen)]
+    );
+  }
+
+  /** Where the rest of an assigned contract is bought from now on (meta#607). */
+  async changeMarket(contractId: string, to: TakeUp): Promise<void> {
+    await this.pool.query(
+      `UPDATE contract SET procurement_market = $2, expected_profit = $3, travel_distance = $4, cycle_hours = $5 WHERE contract_id = $1`,
+      [contractId, to.procurementMarket, to.expectedProfit, to.travelDistance, to.cycleHours]
+    );
+  }
+
+  /** Marks a released contract put off (meta#607): it stays accepted. False when it already was. */
+  async putOff(contractId: string, loss: number): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      `UPDATE contract SET put_off_at = $2, put_off_loss = $3 WHERE contract_id = $1 AND status = 'accepted' AND put_off_at IS NULL`,
+      [contractId, this.clock.now(), Math.ceil(loss)]
+    );
+    return rowCount === 1;
   }
 
   /**
@@ -281,6 +321,9 @@ interface ContractRow extends QueryResultRow {
   procurement_market: string | null;
   operator_accepted: boolean;
   decline_reason: "reserve-floor" | null;
+  goods_spent: string | number;
+  seen_prices: Record<string, SeenPrice> | null;
+  put_off_at: Date | null;
 }
 
 function rowToRecord(row: ContractRow): ContractRecord {
@@ -297,5 +340,8 @@ function rowToRecord(row: ContractRow): ContractRecord {
     procurementMarket: row.procurement_market,
     operatorAccepted: row.operator_accepted,
     ...(row.decline_reason === null ? {} : { declineReason: row.decline_reason }),
+    ...(Number(row.goods_spent) === 0 ? {} : { goodsSpent: Number(row.goods_spent) }),
+    ...(row.seen_prices === null ? {} : { seenPrices: row.seen_prices }),
+    ...(row.put_off_at === null ? {} : { putOffAt: row.put_off_at }),
   };
 }

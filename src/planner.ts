@@ -7,7 +7,7 @@ import type { MarketIntel, MarketIntelRepo } from "./marketIntelRepo";
 import type { ObservationRepo, ScoringModel } from "./observations";
 import { priorsFromKnobs } from "./observations";
 import type { NoRoute, RouteResult, RouteWaypoint } from "./routeCost";
-import { contractResult, fuelBurnt } from "./contractFigures";
+import { contractResult, fuelBurnt, judgeMarkets } from "./contractFigures";
 import { exitInReach, fuelAwareRoute, hopFuel, legFuel, routeOut, straightRoute, toRouteWaypoints } from "./routeCost";
 import { breachesReserveFloor, contractBreachesReserveFloor, contractHold, cycleHours, floorCredits, contractScore, isViableCandidate, miningScore, roundTrips, scoutScore, tripsFor } from "./scoring";
 import { purchasesNeeded, tradeVolumeOf } from "./tradeBatch";
@@ -186,6 +186,8 @@ export interface DecisionContext {
   refuelPoints: ReadonlySet<string>;
   /** The asteroids and the way from each to a buyer (meta#532). */
   sites: ReadonlyMap<string, SellLeg>;
+  /** The stored market rows, which a put-off contract is judged on (meta#607). */
+  rows: ReadonlyMap<string, MarketData>;
   credits: number;
   /** Money already committed to assigned contracts that have not bought yet (meta#198); the floor is judged on `credits` minus this. */
   committedCredits: number;
@@ -224,7 +226,7 @@ export interface SharedContext {
 
 export const contextOf = (
   systemSymbol: string,
-  { waypoints, refuelPoints, unreadMarkets, sites }: SystemMap,
+  { waypoints, refuelPoints, unreadMarkets, rows, sites }: SystemMap,
   shared: SharedContext
 ): DecisionContext => ({
   systemSymbol,
@@ -233,6 +235,7 @@ export const contextOf = (
   routeWaypoints: toRouteWaypoints(waypoints, refuelPoints, unreadMarkets),
   refuelPoints,
   sites,
+  rows,
   ...shared,
 });
 
@@ -654,7 +657,8 @@ export class Planner {
       logFailure("planner_assignment_contracts_error", err);
       return [];
     }
-    return deliverableRows(accepted, offered, now);
+    const deadlines = new Map(offered.map((c) => [c.id, c.terms.deadline]));
+    return deliverableRows(accepted, offered, now).map((r) => ({ ...r, deadline: deadlines.get(r.contractId) }));
   }
 
   /**
@@ -840,8 +844,10 @@ export class Planner {
     // The operator's ruling (meta#193) bypasses the profit threshold only: with the contract weight at 0 contracts are off.
     const handAcceptedCounts = knobs["contract.taskWeight"] > 0;
     let best: ScoredContract | null = null;
-    for (const record of accepted) {
-      if (record.procurementMarket === null) continue; // evaluated as unworkable — nowhere to buy the good
+    for (const row of accepted) {
+      // A put-off contract (meta#607) is judged anew on the prices stored and seen; none above 0 in time, and it waits.
+      const record = row.putOffAt === undefined ? row : this.takenUp(row, ship, now, context);
+      if (!record?.procurementMarket) continue; // evaluated as unworkable — nowhere to buy the good
       if (this.isHeld(ship, record.contractId, now) || this.barsContracts(ship, now, record.tradeSymbol)) continue;
       // The one floor rule, shared with the contracts read's `waiting: reserve-floor`. A hand-accepted contract waits here too.
       if (contractBreachesReserveFloor({ contract: record, currentCredits: credits, reserveFloor: knobs["credit.reserveFloor"] })) continue;
@@ -851,11 +857,48 @@ export class Planner {
       const dearer = { ...record, expectedProfit: record.expectedProfit - scored.extraFuel * context.model.fuelCreditsPerUnitDistance };
       if (contractBreachesReserveFloor({ contract: dearer, currentCredits: credits, reserveFloor: knobs["credit.reserveFloor"] })) continue;
       const operatorAccepted = record.operatorAccepted && handAcceptedCounts;
-      if (!operatorAccepted && scored.score <= 0) continue;
+      // Taken up again means judged above 0 on the whole contract, whatever the rest alone would score.
+      if (!operatorAccepted && record.putOffAt === undefined && scored.score <= 0) continue;
       const candidate = { record, ...scored, operatorAccepted };
       if (best === null || beatsContract(candidate, best)) best = candidate;
     }
     return best;
+  }
+
+  /**
+   * A contract as `ship` would take it up again (meta#607): bought at the market with the best result for the whole of
+   * it, or null when none is above 0 in time. A price seen on the spot stands until that market is read anew. Stored
+   * reads only. `expectedProfit` and `travelDistance` are the row's baseline: every unit owed at that price, and this
+   * ship's trip. Without a deadline nothing can be judged.
+   */
+  takenUp(record: ContractRecord, ship: ShipSnapshot, now: Date, context: DecisionContext): ContractRecord | null {
+    if (record.deadline === undefined) return null;
+    const { model, routeWaypoints } = context;
+    const best = judgeMarkets({
+      contract: {
+        totalPayment: record.totalPayment,
+        goodsSpent: record.goodsSpent ?? 0,
+        tradeSymbol: record.tradeSymbol,
+        destinationWaypoint: record.destinationWaypoint,
+        owed: record.unitsRequired,
+        deadline: record.deadline,
+      },
+      ship,
+      markets: context.rows.values(),
+      seen: record.seenPrices ?? {},
+      routeWaypoints,
+      fuelCreditsPerUnitDistance: model.fuelCreditsPerUnitDistance,
+      now,
+    }).at(0);
+    if (best === undefined) return null;
+    const fuelCredits = best.distance * model.fuelCreditsPerUnitDistance;
+    return {
+      ...record,
+      procurementMarket: best.waypoint,
+      travelDistance: best.distance,
+      cycleHours: cycleHours({ distance: best.distance, speedUnitsPerHour: model.speedUnitsPerHour, overheadHours: model.transactOverheadHours }),
+      expectedProfit: contractResult({ totalPayment: record.totalPayment, goodsSpent: 0, unitsLeft: record.unitsRequired, price: best.price, fuelCredits }),
+    };
   }
 
   /**

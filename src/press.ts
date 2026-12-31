@@ -20,7 +20,7 @@ import {
   type PressIdentity,
 } from "./confirmedCycles";
 import { goneContract } from "./goneContract";
-import { ContractRepo } from "./contractRepo";
+import { ContractRepo, type TakeUp } from "./contractRepo";
 import { SELL_PHASES, startContractTask } from "./contractTask";
 import { evaluateShips, heldOf, UNBOUGHT_PHASES, type CopyReads, type EvaluationDeps } from "./evaluation";
 import type { Contract, ShipSnapshot } from "./gameClients";
@@ -89,6 +89,8 @@ interface Decision {
   settled: boolean;
   ship: ShipSnapshot;
   contracts: Map<string, Contract>;
+  /** What a put-off contract is taken up again with (meta#607). */
+  takeUp?: TakeUp;
 }
 
 export function createPress(deps: PressDeps): Press {
@@ -144,6 +146,17 @@ export function createPress(deps: PressDeps): Press {
       : names(evaluation.proposal) || [...evaluation.options, ...(evaluation.offOptions ?? [])].some(names);
     if (!offered) throw new PressRefusal("not-offered");
 
+    if (request.kind === "contract" && !continued) {
+      const row = await deps.evaluation.contracts.get(request.target);
+      if (row?.putOffAt !== undefined) {
+        const { planner } = deps.evaluation;
+        const context = await planner.loadContext(ship.nav.systemSymbol, ships);
+        const deadline = stored.get(request.target)?.terms.deadline;
+        const takeUp = planner.takenUp({ ...row, deadline }, ship, clock.now(), context);
+        if (takeUp === null) throw new PressRefusal("not-offered");
+        return { ...decision, takeUp };
+      }
+    }
     return decision;
   }
 
@@ -185,7 +198,7 @@ export function createPress(deps: PressDeps): Press {
     if (request.kind === "mining") return startMiningTask(idle, request.target);
     if (request.kind === "scout") return startScoutTask(idle, request.target);
     const contracts = new ContractRepo(client, deps.clock);
-    const claimed = await contracts.claim(request.target);
+    const claimed = await contracts.claim(request.target, decision.takeUp);
     if (claimed === null) throw new PressRefusal("not-offered");
     const owed = Math.max(owedIn(decision.contracts, request.target) ?? claimed.unitsRequired, 0);
     await contracts.lowerOwedWhileAssigned(request.target, owed);

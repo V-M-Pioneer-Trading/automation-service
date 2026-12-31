@@ -53,6 +53,10 @@ export interface ShipTask {
   unitsDelivered: number;
   /** Contract: what the last purchase of this task paid per unit, which the reserve floor counts for the next one (meta#472). */
   paidUnitPrice?: number | null;
+  /** Contract: what the purchase before the last paid per unit, at the same market (meta#607). */
+  prevUnitPrice?: number | null;
+  /** Contract: when this stop's market was read for the purchase (meta#607); null away from a market. */
+  stopReadAt?: Date | null;
   /**
    * Running tallies for the cycle in progress. A cycle spans many ticks and can
    * survive a restart, so what it earned and how long it took can only be known
@@ -107,7 +111,7 @@ export const hasPendingWait = (task: ShipTask): boolean => task.waitingUntil !==
  * assignment starts a new cycle, and carrying the previous one's revenue
  * forward would corrupt the observation written when this one completes.
  */
-export const idleTask = ({ paidUnitPrice: _ofTheTaskBefore, ...task }: ShipTask): ShipTask => ({
+export const idleTask = ({ paidUnitPrice: _paid, prevUnitPrice: _prev, stopReadAt: _readAt, ...task }: ShipTask): ShipTask => ({
   ...task,
   taskKind: "mining",
   phase: "TRAVEL_TO_ASTEROID",
@@ -131,7 +135,7 @@ export const idleTask = ({ paidUnitPrice: _ofTheTaskBefore, ...task }: ShipTask)
 
 const TASK_COLUMNS = `ship_symbol, task_kind, phase, waiting_until, survey, trade_symbol, market_waypoint,
        asteroid_waypoint, failure_count, unrelated_failure_count, contract_id, destination_waypoint, units_delivered,
-       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind, cycle_id, cycle_began_at, paid_unit_price`;
+       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind, cycle_id, cycle_began_at, paid_unit_price, prev_unit_price, stop_read_at`;
 
 interface TaskRow extends QueryResultRow {
   ship_symbol: string;
@@ -157,6 +161,8 @@ interface TaskRow extends QueryResultRow {
   cycle_id: string | null;
   cycle_began_at: Date | null;
   paid_unit_price: number | null;
+  prev_unit_price: number | null;
+  stop_read_at: Date | null;
 }
 
 function rowToTask(row: TaskRow): ShipTask {
@@ -176,6 +182,8 @@ function rowToTask(row: TaskRow): ShipTask {
     unitsDelivered: row.units_delivered,
     // Absent until a purchase wrote it (meta#472).
     ...(row.paid_unit_price === null ? {} : { paidUnitPrice: row.paid_unit_price }),
+    ...(row.prev_unit_price === null ? {} : { prevUnitPrice: row.prev_unit_price }),
+    ...(row.stop_read_at === null ? {} : { stopReadAt: row.stop_read_at }),
     cycleStartedAt: row.cycle_started_at,
     cycleRevenue: Number(row.cycle_revenue),
     cycleTravelDistance: Number(row.cycle_travel_distance),
@@ -278,7 +286,8 @@ export class ShipTaskRepo {
        SET task_kind = $2, phase = $3, waiting_until = $4, survey = $5, trade_symbol = $6, market_waypoint = $7,
            asteroid_waypoint = $8, failure_count = $9, contract_id = $10, destination_waypoint = $11,
            units_delivered = $12, cycle_started_at = $13, cycle_revenue = $14, cycle_travel_distance = $15,
-           cycle_units_extracted = $16, unrelated_failure_count = $17, updated_at = $18, cycle_id = $19, cycle_began_at = $20, paid_unit_price = $21
+           cycle_units_extracted = $16, unrelated_failure_count = $17, updated_at = $18, cycle_id = $19, cycle_began_at = $20, paid_unit_price = $21,
+           prev_unit_price = $22, stop_read_at = $23
        WHERE ship_symbol = $1`,
       [
         task.shipSymbol,
@@ -302,6 +311,8 @@ export class ShipTaskRepo {
         task.cycleId,
         task.cycleBeganAt,
         task.paidUnitPrice ?? null,
+        task.prevUnitPrice ?? null,
+        task.stopReadAt ?? null,
       ]
     );
   }

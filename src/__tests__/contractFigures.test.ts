@@ -13,6 +13,7 @@ import { createPool, migrate } from "../db";
 import type { MarketData, ShipSnapshot } from "../gameClients";
 import { autopilotRestored } from "../server";
 import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
+import { writeTradeNote } from "../tradeNote";
 import { forceFleetTick, stopBackgroundSchedulers } from "../testSupport/appHooks";
 import { bearer } from "../testSupport/authTokens";
 import { createTestApp } from "../testSupport/createTestApp";
@@ -62,7 +63,7 @@ describe("contract figures (meta#607)", () => {
 
     it("counts the payment less what was spent, the units left and the fuel of the trip, best first", () => {
       // NEAR: 20 units of fuel, FAR: 100 there and 80 to the delivery point.
-      expect(judge([market("FAR", 100), market("NEAR", 100)])).toEqual([
+      expect(judge([market("FAR", 100), market("NEAR", 100)])).toMatchObject([
         { waypoint: "NEAR", price: 100, result: 10_000 - 4_000 - 100 },
         { waypoint: "FAR", price: 100, result: 10_000 - 4_000 - 900 },
       ]);
@@ -83,6 +84,48 @@ describe("contract figures (meta#607)", () => {
       }
       expect(judge([market("NEAR", 100, "2026-06-01T00:00:01Z")], {}, ship(), seen)).toMatchObject([{ price: 100 }]);
       expect(judge([market("NEAR", 100)], {}, ship(), { NEAR: { price: 10, at: T0.toISOString() } })).toMatchObject([{ price: 10 }]);
+    });
+
+    const after = (seconds: number) => ({ deadline: new Date(T0.getTime() + seconds * 1000).toISOString() });
+    const flying = (flightMode: string, from = ship()): ShipSnapshot => ({ ...from, nav: { ...from.nav, flightMode } });
+
+    it("counts the flight to the market in the deadline, in the ship's mode", () => {
+      // FAR: 100 there and 80 to the delivery point, at speed 30: 98 s and 82 s. In BURN: 57 s and 48 s.
+      expect(judge([market("FAR", 100)], after(181))).toHaveLength(1);
+      expect(judge([market("FAR", 100)], after(180))).toHaveLength(0);
+      expect(judge([market("FAR", 100)], after(106), flying("BURN"))).toHaveLength(1);
+      expect(judge([market("FAR", 100)], after(105), flying("BURN"))).toHaveLength(0);
+    });
+
+    it("flies one load more where other goods take room", () => {
+      const half = { ...ship(), cargo: { units: 20, capacity: 40, inventory: [{ symbol: "COPPER", units: 20 }] } };
+      expect(judge([market("NEAR", 100)], after(33))).toHaveLength(1);
+      // 40 units in a hold of 20: there, back and there again, 3 flights of 32 s.
+      expect(judge([market("NEAR", 100)], after(96), half)).toHaveLength(0);
+      expect(judge([market("NEAR", 100)], after(97), half)).toHaveLength(1);
+    });
+
+    it("takes the delivery time of the planned way, over its refuel stop", () => {
+      const off = [at("NEAR", 0), at("DEST", 120), { symbol: "STOP", x: 60, y: 60, hasFuelStation: true }];
+      const low = { ...ship(0, 10), fuel: { current: 100, capacity: 100 } };
+      const judged = (seconds: number) =>
+        judgeMarkets({ contract: { ...contract, ...after(seconds) }, ship: low, markets: [market("NEAR", 100)], seen: {}, routeWaypoints: off, fuelCreditsPerUnitDistance: 0, now: T0 });
+      // Over the stop it is about 170, 440 s; the straight line, 120, would say 315 s.
+      expect(judged(400)).toHaveLength(0);
+      expect(judged(450)).toHaveLength(1);
+    });
+
+    it.each([
+      ["not sold there", { notSold: true }],
+      ["a price stored as null", { price: null }],
+    ])("never takes %s for free", (_what, seen) => {
+      const at = "2026-06-01T00:00:00Z";
+      expect(judge([market("NEAR", 100)], {}, ship(), { NEAR: { ...seen, at } as SeenPrice })).toHaveLength(0);
+      expect(judge([market("NEAR", 100, "2026-06-01T00:00:01Z")], {}, ship(), { NEAR: { ...seen, at } as SeenPrice })).toHaveLength(1);
+    });
+
+    it("never takes a stored row without a price for free", () => {
+      expect(judge([market("NEAR", null as unknown as number)])).toHaveLength(0);
     });
 
     it("leaves out a market that does not sell the good, or that the ship cannot fly to", () => {
@@ -228,6 +271,32 @@ describe("contract figures (meta#607)", () => {
       await tick(10);
 
       expect(await spent()).toBe(400);
+    });
+
+    it("books a lost purchase of a ship taken by hand meanwhile", async () => {
+      world.volume = 40;
+      await seed(40);
+      world.faults.push({ action: "purchase", carried: true, late: true });
+      await tick();
+      await request(app).post(`${BASE}/ships/${SHIP}/manual`).set("Authorization", bearer()).expect(200);
+
+      reconcile();
+      await tick(3);
+
+      expect(await spent()).toBe(400);
+    });
+
+    it("counts no lost sale as spent", async () => {
+      await seed(40);
+      // A contract's sale of other goods, carried out and unanswered: nothing of COPPER is aboard any more.
+      const note = { action: "sell", good: "COPPER", units: 5, waypoint: MARKET, heldBefore: 5, price: 10, contractId: CONTRACT, cycleId: null, more: false };
+      await writeTradeNote(pool, SHIP, { ...note, action: "sell", sentAt: clock.now().toISOString() });
+
+      reconcile();
+      await tick();
+
+      expect((await pool.query("SELECT 1 FROM event_log WHERE type = 'trade_unclear_settled' AND detail->>'happened' = 'true'")).rowCount).toBe(1);
+      expect(await spent()).toBe(0);
     });
 
     it("keeps what was spent when the contract goes back and is taken again", async () => {

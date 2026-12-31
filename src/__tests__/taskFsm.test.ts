@@ -129,7 +129,7 @@ describe("contract purchase", () => {
       { symbol: "X1-MARKET", type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
       { symbol: "X1-DEST", type: "PLANET", x, y: 0, traits: [] },
     ]);
-  const clientsWith = (stubs: Parameters<typeof fakeGameClients>[0]) => fakeGameClients({ getSystemWaypoints: getSystemWaypoints(), getStoredMarkets, ...stubs });
+  const clientsWith = (stubs: Parameters<typeof fakeGameClients>[0]) => fakeGameClients({ getSystemWaypoints: getSystemWaypoints(), getStoredMarkets, getFreshMarket: getStoredMarket, ...stubs });
   // The stored copy as the game shows it: nothing done by hand. A default stub, because an unstubbed read rejects and
   // the purchase would silently take the "copy unreadable, buy as today" path (meta#353).
   const gameContract = (overrides: Partial<Contract> = {}, delivered = 0): Contract => ({
@@ -179,7 +179,7 @@ describe("contract purchase", () => {
       }),
       contract,
     });
-    expect(purchase).toHaveBeenCalledWith("SHIP-1", "IRON_ORE", 5, { price: null, more: false });
+    expect(purchase).toHaveBeenCalledWith("SHIP-1", "IRON_ORE", 5, { price: 10, more: false });
     expect(result).toMatchObject({ event: "contract_purchase", task: { phase: "CONTRACT_TRAVEL_TO_DESTINATION" } });
   });
 

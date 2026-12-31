@@ -114,6 +114,7 @@ const stubs: Stubs = {
       { symbol: "X1-DEST", type: "PLANET", x: 60, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
     ]),
   getStoredMarket: (symbol) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
+  getFreshMarket: (symbol) => Promise.resolve({ symbol, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 1, purchasePrice: 50 }] }),
   getContracts: () => Promise.resolve([game()]),
   orbit: () => Promise.resolve({}),
   dock: () => Promise.resolve({}),
@@ -166,6 +167,8 @@ const GAME = ["orbit", "dock", "refuel", "navigate", "purchase", "deliverContrac
 const gameCalls = (calls: unknown[][]) => calls.filter(([name]) => GAME.includes(name as string));
 const names = (calls: unknown[][]) => calls.map(([name]) => name);
 const ID = { shipSymbol: "SHIP-1" };
+/** The stop's one live read, then the stored reads the result is judged with (meta#607). */
+const JUDGED = ["getFreshMarket", "getSystemWaypoints", "getStoredMarkets"];
 const C = { shipSymbol: "SHIP-1", contractId: "C-1" };
 
 describe("contract travel", () => {
@@ -282,21 +285,21 @@ describe("contract purchase", () => {
       detail: { ...ID, tradeSymbol: "IRON_ORE", units: 10, totalPrice: 500 },
       spent: 500,
     });
-    expect(names(calls)).toEqual(["getSystemWaypoints", "getContracts", "getStoredMarket", "beforePurchase", "purchase"]);
-    expect(calls.at(-1)).toEqual(["purchase", "SHIP-1", "IRON_ORE", 10, { price: null, more: false }]);
+    expect(names(calls)).toEqual(["getSystemWaypoints", "getContracts", ...JUDGED, "beforePurchase", "purchase"]);
+    expect(calls.at(-1)).toEqual(["purchase", "SHIP-1", "IRON_ORE", 10, { price: 50, more: false }]);
   });
 
   it("buys what is owed less what is aboard, within the room", async () => {
     const { calls } = await tick(at, ship({ held: 2, other: 3 }));
 
-    expect(gameCalls(calls)).toEqual([["purchase", "SHIP-1", "IRON_ORE", 5, { price: null, more: false }]]);
+    expect(gameCalls(calls)).toEqual([["purchase", "SHIP-1", "IRON_ORE", 5, { price: 50, more: false }]]);
   });
 
   it("buys all the same when the copy cannot be read", async () => {
     const { result, calls } = await tick(at, ship(), { clients: { getContracts: () => Promise.reject(new Error("down")) } });
 
     expect(result).toMatchObject({ event: "contract_purchase" });
-    expect(names(calls)).toEqual(["getSystemWaypoints", "getContracts", "getStoredMarket", "beforePurchase", "purchase"]);
+    expect(names(calls)).toEqual(["getSystemWaypoints", "getContracts", ...JUDGED, "beforePurchase", "purchase"]);
   });
 
   it("buys nothing for a contract settled by hand", async () => {

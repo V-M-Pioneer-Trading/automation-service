@@ -34,7 +34,7 @@ const MAX_PRESSES_IN_FLIGHT = 2;
 let pressesInFlight = 0;
 
 export type NotAcceptableReason = "not-workable" | "contracts-off" | "outcome-pending";
-export type WaitingReason = "not-workable" | "not-live" | "manual" | "pinned-away" | "reserve-floor";
+export type WaitingReason = "not-workable" | "not-live" | "manual" | "pinned-away" | "put-off" | "reserve-floor";
 
 /** One contract the autopilot declined, or an accepted one nobody works yet. */
 export interface ContractDecision {
@@ -157,6 +157,7 @@ export async function listContractDecisions(deps: ContractDecisionDeps): Promise
       else if (!live) waiting = "not-live";
       else if (allManual) waiting = "manual";
       else if (allPinnedAway) waiting = "pinned-away";
+      else if (row.putOffAt !== undefined) waiting = "put-off";
       else if (contractBreachesReserveFloor({ contract: row, currentCredits: credits, reserveFloor: knobValues["credit.reserveFloor"] })) {
         waiting = "reserve-floor";
       }

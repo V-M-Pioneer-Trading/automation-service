@@ -127,11 +127,15 @@ for callers who look there first.
   `committedSpend` and the floor at the purchase all count open notes; a new way to plan, move or spend must too.
   A gone ship's note goes only after a settled reconcile. The limit is `TRADE_UNCLEAR_LIMIT_MS`; what follows the
   alert is the one `takeShip` line in `limitTradeWait` (without it the ship keeps waiting and alerts again).
-- **A contract's money has one result function** (meta#607): `contractResult` and `fuelBurnt` in `contractFigures.ts`,
-  used by `Planner.evaluateContract`, `contractScoreOf` and `judgeMarkets`; price a contract nowhere else.
-  `contract.goods_spent` is written by `ContractRepo.addGoodsSpent` in two places only, each once per purchase: the
-  transaction that saves an answered one, and the gate's booking of an unanswered one. A new way to buy for a contract
-  must count too. `judgeMarkets`, `seen_prices`, `put_off_*`, `prev_unit_price` and `stop_read_at` have no caller yet.
+- **Never buy at a loss** (meta#607). One result (`resultAt`, `contractResult`, `fuelBurnt`, `deliverySeconds` in
+  `contractFigures.ts`) for the purchase (`lossAt` in `contractActions.ts`), the planner (`evaluateContract`,
+  `takenUp`) and the press: price or time a contract nowhere else. `buyOwed` judges before every batch (`quoteAt`); a
+  purchase path without it must not exist. A loss returns `tooDear` and writes nothing; `leaveDearMarket` keeps the seen
+  price, then changes market or puts off. `seen_prices` is what stops the circle: a market not sold at is `notSold`,
+  never a price. `put_off_at` rows stay `accepted`: every reader of accepted rows must go through `takenUp` or leave them
+  out (the discovery reserve does). `ship_task.stop_read_at`, `prev_unit_price` and `paid_unit_price` belong to one
+  market stop and are dropped on leaving it. `contract.goods_spent` is written by `ContractRepo.addGoodsSpent` in two
+  places only, once per purchase: the transaction that saves an answered one, and the gate's booking of an unanswered one.
 - **The tick walks every ship of the stored copy** (meta#198). One `getShips()` (agent-service's copy, no game call)
   per tick is the fleet: ships walked in turn, ordered by symbol, each step on that list's snapshot (no per-ship
   `getShip`). A ship new in the copy is walked from the next tick on, no restart; rows of ships not in the copy are
