@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## A new contract is judged on the stored market prices (meta#480)
+
+- Contract discovery takes the stored market rows, at any age, and reads live only a market nobody has stored. A live read from afar carries no prices and wiped the scouted ones.
+
 ## A worn ship is a problem (meta#527)
 
 - New anomaly `ship_condition_low` and knob `anomaly.shipConditionPercent` (default 50, 0 = off), from the stored ship copy.

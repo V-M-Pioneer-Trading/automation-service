@@ -212,19 +212,28 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
       deadlineToAccept: "2026-02-01T00:00:00Z",
     });
 
-    /** No stored read is stubbed: discovery's own market reads decide, on a cold store. */
-    const discover = async (waypoints: WaypointSummary[], markets: MarketData[], at: string, destination: string) => {
+    /** `markets` are what the game answers; `rows` is what is stored, empty on a cold store. A live read is stored. */
+    const discover = async (
+      waypoints: WaypointSummary[],
+      markets: MarketData[],
+      at: string,
+      destination: string,
+      acceptContract = () => Promise.resolve({} as never)
+    ) => {
       const marketReads: string[] = [];
       const clients = fakeGameClients({
+        getStoredMarket,
         getContracts: () => Promise.resolve([offer(destination)]),
         getSystemWaypoints: () => Promise.resolve(waypoints),
         getAgent: () => Promise.resolve({ credits: 1_000_000 }),
         getShips: () => Promise.resolve([shipAt(at)]),
         getMarket: (symbol: string) => {
           marketReads.push(symbol);
-          return Promise.resolve(markets.find((m) => m.symbol === symbol) ?? { symbol });
+          const market = markets.find((m) => m.symbol === symbol) ?? { symbol };
+          rows.set(symbol, market);
+          return Promise.resolve(market);
         },
-        acceptContract: () => Promise.resolve({} as never),
+        acceptContract,
       });
       const planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, new FakeClock(NOW)), contracts, new MarketIntelRepo(pool, new FakeClock(NOW)), new ShipTaskRepo(pool, new FakeClock(NOW)));
       await discoverAndEvaluateContracts({
@@ -239,6 +248,35 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
       const { marketReads, row } = await discover([HOME, SELL, FAR], markets, "X1-HOME", "X1-FAR");
       expect(row).toMatchObject({ status: "accepted", procurementMarket: "X1-HOME" });
       expect(marketReads.sort()).toEqual(["X1-FAR", "X1-HOME", "X1-SELL"]);
+    });
+
+    it("takes stored rows, scouted prices included, and reads no market live (meta#480)", async () => {
+      for (const row of [{ symbol: "X1-HOME", tradeGoods: goods }, fuelRow("X1-SELL"), fuelRow("X1-FAR")]) rows.set(row.symbol, row);
+      const { marketReads, row } = await discover([HOME, SELL, FAR], [], "X1-HOME", "X1-FAR");
+      expect(row).toMatchObject({ status: "accepted", procurementMarket: "X1-HOME" });
+      expect(marketReads).toEqual([]);
+    });
+
+    it("reads live only the markets nobody has stored (meta#480)", async () => {
+      rows.set("X1-HOME", { symbol: "X1-HOME", tradeGoods: goods });
+      const { marketReads, row } = await discover([HOME, SELL, FAR], [fuelRow("X1-SELL"), fuelRow("X1-FAR")], "X1-HOME", "X1-FAR");
+      expect(row).toMatchObject({ status: "accepted", procurementMarket: "X1-HOME" });
+      expect(marketReads.sort()).toEqual(["X1-FAR", "X1-SELL"]);
+    });
+
+    it("reads no market live again on the tick after a failed accept (meta#480)", async () => {
+      const markets: MarketData[] = [{ symbol: "X1-HOME", tradeGoods: goods }, fuelRow("X1-SELL"), fuelRow("X1-FAR")];
+      const refuse = () => Promise.reject(new UpstreamCallError("down", "unavailable"));
+      await expect(discover([HOME, SELL, FAR], markets, "X1-HOME", "X1-FAR", refuse)).rejects.toThrow("down");
+      const { marketReads, row } = await discover([HOME, SELL, FAR], markets, "X1-HOME", "X1-FAR");
+      expect(row).toMatchObject({ status: "accepted" });
+      expect(marketReads).toEqual([]);
+    });
+
+    it("ends the pass on a failed stored read, with no live read and no decision (meta#480)", async () => {
+      rows.set("X1-HOME", "failed");
+      await expect(discover([HOME, SELL, FAR], [], "X1-HOME", "X1-FAR")).rejects.toThrow("down");
+      expect(await contracts.get("C-1")).toBeNull();
     });
 
     it("declines a route whose only stop sells no FUEL", async () => {

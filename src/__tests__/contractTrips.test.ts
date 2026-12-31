@@ -78,11 +78,15 @@ describe("contract trips and the reserve floor at accept (meta#465)", () => {
   let fleet: ShipSnapshot[];
   let accepted: string[];
 
+  const storedMarket = (symbol: string) => ({
+    symbol,
+    exchange: [{ symbol: "FUEL" }],
+    tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 8, purchasePrice: 10 }],
+  });
+
   const clients = fakeGameClients({
     getSystemWaypoints: () => Promise.resolve(WAYPOINTS),
-    getStoredMarket: (symbol: string) => Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }] }),
-    getMarket: (symbol: string) =>
-      Promise.resolve({ symbol, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 8, purchasePrice: 10 }] }),
+    getStoredMarket: (symbol: string) => Promise.resolve(storedMarket(symbol)),
     getAgent: () => Promise.resolve({ credits }),
     getContracts: () => Promise.resolve(offered),
     getShips: () => Promise.resolve(fleet),
@@ -130,7 +134,7 @@ describe("contract trips and the reserve floor at accept (meta#465)", () => {
   describe("pricing", () => {
     it("prices three trips for 100 units in a hold of 40: the approach and five market-delivery legs", async () => {
       const context = await planner.loadContext("X1", []);
-      const markets = [await clients.getMarket("X1-MARKET")];
+      const markets = [storedMarket("X1-MARKET")];
       const evaluation = planner.evaluateContract({ contract: offer("C-1", 0, 5000), ship: ship("A", 40), context, markets });
       expect(evaluation.travelDistance).toBe(10 + 5 * 30);
       expect(evaluation.expectedProfit).toBe(5000 - 1000 - 160 * 5);

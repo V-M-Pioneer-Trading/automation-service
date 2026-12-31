@@ -38,7 +38,10 @@ interface Site {
   price?: number;
 }
 
-/** The waypoint and market answers of the sites; everything else is the `World`'s. `dark` rows fail their stored read. */
+/**
+ * The waypoint and market answers of the sites; everything else is the `World`'s. A `missing` row is not stored (the 401
+ * of a tokenless read), a `failing` one cannot be read.
+ */
 class Game {
   sites: Record<string, Site> = {
     [MARKET]: { x: 0, fuel: true },
@@ -46,7 +49,8 @@ class Game {
     [CHEAP]: { x: 200, price: 10 },
     [DEST]: { x: 50, fuel: true },
   };
-  readonly dark = new Set<string>();
+  readonly missing = new Set<string>();
+  readonly failing = new Set<string>();
   constructor(readonly world: World) {
     world.contract.fulfilled = true;
     world.addOffer(OFFER);
@@ -60,7 +64,10 @@ class Game {
     }
     const symbol = /^\/waypoints\/([^/]+)\/market$/.exec(url)?.[1];
     if (symbol === undefined) return this.world.answer(req);
-    if (this.dark.has(symbol) && req.headers.authorization === undefined) return { status: 500, body: { error: "down" } };
+    if (req.headers.authorization === undefined) {
+      if (this.failing.has(symbol)) return { status: 500, body: { error: "down" } };
+      if (this.missing.has(symbol)) return { status: 401, body: { error: "not stored" } };
+    }
     const { fuel, price } = this.sites[symbol];
     const body: MarketData = {
       symbol,
@@ -174,11 +181,11 @@ describe("contract discovery and the markets (meta#462, meta#500)", () => {
     expect(await offer()).toMatchObject({ procurementMarket: chosen });
   });
 
-  /** A ship with 10 fuel where it cannot refuel; the live read shows NEAR sells none, but its stored row fails. */
+  /** A ship with 10 fuel where it cannot refuel; the live read shows NEAR sells none, but its row is not stored. */
   const stuckOnLive = () => {
     world.ship.fuel.current = 10;
     game.sites = { [MARKET]: { x: 0, price: 10 }, [NEAR]: { x: 5 }, [DEST]: { x: 50, fuel: true } };
-    game.dark.add(NEAR);
+    game.missing.add(NEAR);
   };
 
   it("accepts nothing through a ship the live markets show cannot get away, and reads them once (meta#500)", async () => {
@@ -189,7 +196,7 @@ describe("contract discovery and the markets (meta#462, meta#500)", () => {
 
     expect(sent("accept")).toEqual([]);
     expect(await offer()).toBeNull();
-    expect(liveReads().sort()).toEqual([DEST, MARKET, NEAR].sort());
+    expect(liveReads()).toEqual([NEAR]);
   });
 
   it("asks a stuck ship again after an hour, or once it has moved", async () => {
@@ -199,11 +206,11 @@ describe("contract discovery and the markets (meta#462, meta#500)", () => {
 
     clock.advance(3_600_000);
     await run(2);
-    expect(liveReads()).toHaveLength(6);
+    expect(liveReads()).toHaveLength(2);
 
     world.ship.fuel.current = 9;
     await run(2);
-    expect(liveReads()).toHaveLength(9);
+    expect(liveReads()).toHaveLength(3);
   });
 
   it("asks a stuck ship switched to DRIFT on the next pass (meta#500)", async () => {
@@ -216,6 +223,20 @@ describe("contract discovery and the markets (meta#462, meta#500)", () => {
     await run(1);
 
     expect(sent("accept")).toHaveLength(1);
+  });
+
+  it("holds a stuck ship although a stored market read fails, with no live read (meta#480, meta#500)", async () => {
+    stuckOnLive();
+    game.failing.add(NEAR);
+    await arm("arm");
+
+    await run(20);
+
+    const errors = await pool.query("SELECT 1 FROM event_log WHERE type = 'contract_discovery_error'");
+    expect(errors.rowCount).toBe(1);
+    expect(sent("accept")).toEqual([]);
+    expect(await offer()).toBeNull();
+    expect(liveReads()).toEqual([]);
   });
 
   const HOME: WaypointSummary = { symbol: "X1-HOME", type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] };
@@ -236,6 +257,7 @@ describe("contract discovery and the markets (meta#462, meta#500)", () => {
       getSystemWaypoints: () => Promise.resolve([HOME, OTHER]),
       getAgent: () => Promise.resolve({ credits: 1_000_000 }),
       getShips: () => Promise.resolve([shipIn("X1")]),
+      getStoredMarket: () => Promise.resolve(null),
       getMarket: (symbol: string) =>
         symbol === OTHER.symbol ? Promise.reject(new UpstreamCallError("down", "unavailable")) : Promise.resolve({ symbol }),
     });

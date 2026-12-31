@@ -1105,8 +1105,9 @@ any `detail.actor` in the body.
   waypoint; otherwise navigation-service serves whatever it has cached.
 - **FUEL is sold where the market row says so** (meta#394, `refuelPoints.ts`): `exchange` or `exports` lists it
   (`imports` means the market buys it). The planner reads stored rows only (`getStoredMarket`, sent without
-  `Authorization` so navigation-service cannot call the game; no row or a failed read is no refuel stop, but a possible exit, meta#456); contract discovery uses the live reads
-  of its own pass. `refuelIfNeeded` lets a failed stored read throw, so a ship does not leave dry; so does travel when a failed read
+  `Authorization` so navigation-service cannot call the game; no row or a failed read is no refuel stop, but a possible exit, meta#456); contract discovery reads the same
+  rows and asks the game only for a marketplace with none, at any age and with no knob (meta#480: a live read from afar
+  replaces scouted prices with none); a failed stored read ends its pass, after a stuck ship is held (meta#500). `refuelIfNeeded` lets a failed stored read throw, so a ship does not leave dry; so does travel when a failed read
   leaves no route (`plannedTrip`, `tripOnward`), so an outage is not counted against the target; the scout's
   `readMarket` does not, its market read decides.
 - A ship `IN_TRANSIT` flips to `IN_ORBIT` by itself once `route.arrival`
@@ -1134,9 +1135,10 @@ any `detail.actor` in the body.
   try the whole sequence with exit, the needed part with exit, the whole alone, the needed part alone. The check
   before a purchase asks none. The known exit is tried first, over a better last stop if need be. Contract discovery
   (it accepts) takes no ship without an exit in reach (`Planner.canGetAway`, the walk's `systems`, cleared once
-  discovery has read markets live, a failed read too). A malformed waypoint answer is a no for that ship. Discovery
-  asks again on the live reads (`holdIfStuck`) and accepts nothing through a stuck ship; `canGetAway` then says no
-  for an hour while the ship stays put with that fuel, so a stored row that stays missing costs no repeated reads.
+  discovery has read a market live, a failed read too). A malformed waypoint answer is a no for that ship. Discovery
+  asks again on the markets it has in hand (`holdIfStuck`) and accepts nothing through a stuck ship; `canGetAway` then
+  says no for an hour while the ship stays put with that fuel, so a stored row that stays missing costs no repeated
+  reads. A failed stored read holds such a ship too, before it ends the pass (meta#480).
 - **A task may start from any nav state** (meta#191: the operator docks or flies a ship, then hands it back; neither
   the planner nor `stepShip` looks at `nav.status`). Three rules keep that safe: a `SURVEY` or `EXTRACT` step whose
   ship is not in orbit at the field goes back through the travel step (`returnToField`, meta#453); a mining task given to a ship docked

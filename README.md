@@ -449,11 +449,13 @@ Right before every assignment decision, any contract not yet seen is discovered
 and evaluated: for each in-system market selling the deliverable, fuel-aware
 route through it to the destination, `profit = payment − procurement − travel`.
 The reachable market with the highest profit is the contract's (meta#462), and
-it is bought there. A ship that the markets just read show cannot get away
+it is bought there. A ship that the markets of the pass show cannot get away
 accepts nothing (meta#500).
 Travel counts every trip the load needs with the ship's hold (meta#465): ship to
 market to destination, then back and forth for each further load. The estimate
 uses the one price the goods have when the contract is evaluated.
+The prices are the stored market rows, at any age (meta#480); only a market
+nobody has stored is read from the game, and the price's age is not logged.
 
 No purchase and no sale (mining, contract) is larger than the market's trade volume:
 it is split into batches, one a tick, and the rest follows. The reserve floor is checked
