@@ -29,6 +29,8 @@ const STATE_TABLES = [
   "maintenance_progress",
   "copy_difference_cursor",
   "universe_reset",
+  "construction_setting",
+  "construction_sample",
 ];
 
 export interface ResetOptions {

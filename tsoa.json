@@ -177,6 +177,30 @@
             }
           }
         },
+        "/api/automation/v1/construction/{systemSymbol}/ships": {
+          "put": {
+            "requestBody": {
+              "required": true,
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "required": [
+                      "ships"
+                    ],
+                    "properties": {
+                      "ships": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 5
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "/api/automation/v1/events": {
           "post": {
             "requestBody": {

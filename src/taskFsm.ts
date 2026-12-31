@@ -7,17 +7,15 @@ import { planTrip, planTripOut, straightTrip, toRouteWaypoints, type TripPlan } 
 import type { ShipTask, TaskPhase } from "./shipTaskRepo";
 
 /**
- * What every task state machine shares.
+ * What every kind of task shares.
  *
- * A task FSM advances one ship by **exactly one atomic action per call** —
- * dispatch a command, or resolve an elapsed wait, never both. That granularity
- * is what lets pause take effect between actions instead of mid-cycle. The
- * FSMs are free of database access: they take a ship and a task and return the
- * next task, and anything worth remembering rides out on the `TickResult` for
- * the scheduler to persist.
+ * A task advances one ship by **exactly one atomic action per call** — dispatch a command, or resolve an elapsed wait,
+ * never both. That granularity is what lets pause take effect between actions instead of mid-cycle. Advancing is free
+ * of database access: it takes a ship and a task and returns the next task, and anything worth remembering rides out on
+ * the `TickResult` for the scheduler to persist.
  *
- * Travelling, docking and refuelling are identical whatever the ship is doing
- * it for, so they live here rather than in any one FSM.
+ * Travelling, docking and refuelling are identical whatever the ship is doing it for, so they live here; the routines
+ * (`routine.ts`) say which step comes after which.
  */
 
 /** Something the fleet learned from this tick, for the scheduler to persist. See observations.ts. */
@@ -54,6 +52,10 @@ export interface FlightRecord {
 }
 
 export interface TickResult {
+  /** Set by a purchase that another batch follows (meta#472): the game answered this one, so its sent mark is cleared. */
+  moreToBuy?: boolean;
+  /** Set with `giveBack` (meta#472): the reserve floor holds back even the first batch. */
+  unaffordable?: boolean;
   task: ShipTask;
   event: string;
   detail: Record<string, unknown>;
@@ -61,16 +63,20 @@ export interface TickResult {
   /** Set by the step that navigated. Not an observation: the scheduler writes it even for a discarded result. */
   flight?: FlightRecord;
   /**
-   * Set only by the contract FSM, when the stored copy shows the operator settled the contract by hand before a
+   * Set only by the contract routine, when the stored copy shows the operator settled the contract by hand before a
    * purchase (meta#353). The task is unchanged and nothing was bought; the scheduler applies the outcome instead
    * of saving the task.
    */
   handWork?: HandWork;
   /**
-   * Set only by the contract FSM (meta#490): the ship cannot fly to the delivery point, so nothing was bought. The
+   * Set only by the contract routine (meta#490): the ship cannot fly to the delivery point, so nothing was bought. The
    * scheduler hands the contract back instead of saving the task.
    */
   giveBack?: boolean;
+  /** With `giveBack`: no market buys what fills the hold (meta#452), so the ship takes no contract while it is full. */
+  unsellable?: boolean;
+  /** With `giveBack`: the contract's deadline has passed (meta#452). */
+  expired?: boolean;
   /**
    * The ship cannot go on and nothing was done (meta#393). The scheduler does not save the task, so `ship_idle` still
    * sees it standing, and logs the event once per spell.
@@ -80,7 +86,7 @@ export interface TickResult {
   finished?: boolean;
 }
 
-/** Everything an FSM needs to advance one ship by one action. */
+/** Everything a task needs to advance one ship by one action. */
 export interface TaskContext {
   task: ShipTask;
   ship: ShipSnapshot;
@@ -88,12 +94,24 @@ export interface TaskContext {
   clock: Clock;
 }
 
+/** What the scheduler knows about this step's purchase (meta#484). */
+export interface PurchaseGuard {
+  /** A confirmed cycle already sent its purchase and the row has not moved on: its outcome is unknown, nothing is bought again. */
+  alreadySent?: boolean;
+  /** A purchase of this cycle was sent and no answer for it was seen, in any mode (meta#472). */
+  unanswered?: boolean;
+  /** `credit.reserveFloor`, read only before a purchase whose price is known (meta#472). */
+  reserveFloor?: () => Promise<number>;
+  /** Runs right before the purchase is sent; a throw sends nothing. */
+  beforePurchase?: () => Promise<void>;
+}
+
 export type EventPrefix = "mining" | "contract" | "scout";
 
 export const withWait = (task: ShipTask, waitingUntil: Date): ShipTask => ({ ...task, waitingUntil });
 export const withPhase = (task: ShipTask, phase: TaskPhase): ShipTask => ({ ...task, phase, waitingUntil: null });
 
-/** A task field the FSM cannot run without. Throwing here turns a corrupt row into a counted failure, not a silent stall. */
+/** A task field a task cannot run without. Throwing here turns a corrupt row into a counted failure, not a silent stall. */
 export function requireTarget<T>(value: T | null, what: string): T {
   if (value === null) throw new Error(`task is missing its ${what}`);
   return value;
@@ -103,10 +121,11 @@ export function requireTarget<T>(value: T | null, what: string): T {
  * Where each waiting phase goes once its wait elapses. A phase absent here
  * (EXTRACT's cooldown) just clears the wait and re-dispatches the same phase.
  */
-const PHASE_AFTER_WAIT: Partial<Record<TaskPhase, TaskPhase>> = {
+export const PHASE_AFTER_WAIT: Partial<Record<TaskPhase, TaskPhase>> = {
   TRAVEL_TO_ASTEROID: "SURVEY",
   SURVEY: "EXTRACT",
   TRAVEL_TO_MARKET: "SELL",
+  CONTRACT_TRAVEL_TO_SELL: "CONTRACT_SELL",
   CONTRACT_TRAVEL_TO_MARKET: "CONTRACT_PURCHASE",
   CONTRACT_TRAVEL_TO_DESTINATION: "CONTRACT_DELIVER",
   SCOUT_TRAVEL: "SCOUT_REFRESH",
@@ -119,6 +138,7 @@ function travelTarget(task: ShipTask): string | null {
     case "SCOUT_TRAVEL":
       return task.asteroidWaypoint;
     case "TRAVEL_TO_MARKET":
+    case "CONTRACT_TRAVEL_TO_SELL":
     case "CONTRACT_TRAVEL_TO_MARKET":
       return task.marketWaypoint;
     case "CONTRACT_TRAVEL_TO_DESTINATION":
@@ -138,7 +158,7 @@ function landedAtStop({ task, ship }: TaskContext, waitedUntil: Date): boolean {
 }
 
 /**
- * The wait check every FSM starts with: null while the wait is still pending
+ * The wait check every task starts with: null while the wait is still pending
  * (nothing to do this tick), otherwise the phase transition the elapsed wait
  * unlocks. Resolving is this tick's one action.
  */
@@ -278,6 +298,9 @@ async function tripOnward(
   throw unread.at(0) ?? (exit === "required" ? new NoWayOutError(`${failed.message} that leaves a way out`) : failed);
 }
 
+/** Standing at `waypoint`, not on the way there or from it. */
+export const isAt = ({ nav }: ShipSnapshot, waypoint: string | null): boolean => nav.waypointSymbol === waypoint && nav.status !== "IN_TRANSIT";
+
 /**
  * Moves the ship toward `destination` one action at a time: orbit if docked, then navigate, then wait for arrival.
  * A destination further than the fuel reaches is flown in hops over refuel points (meta#457), one action at a time
@@ -294,7 +317,7 @@ export async function travelTo(
   { onward = [], needed = onward, exit = "preferred" }: { onward?: string[]; needed?: string[]; exit?: Exit } = {}
 ): Promise<TickResult | null> {
   const { task, ship, clients, clock} = ctx;
-  if (ship.nav.waypointSymbol === destination && ship.nav.status !== "IN_TRANSIT") {
+  if (isAt(ship, destination)) {
     return {
       task: withPhase(task, arrivedPhase),
       event: `${prefix}_arrived`,

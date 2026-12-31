@@ -14,6 +14,36 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 - It asks for no replan, unlike the other anomalies: no ship changes its work because of wear.
 - Nothing is repaired. Automatic repair waits for observations of what a low condition costs.
 
+## A construction site is a project (meta#588)
+
+- New `GET /construction/:system` and `PUT /construction/:system/ships`; new tables `construction_setting`, `construction_sample`. No ship works on a site yet (meta#589).
+
+## No trade is larger than the market's trade volume (meta#472)
+
+- Purchases and sales are split into batches of the trade volume, one a tick; the reserve floor is checked before every purchase; a decline for it reads `reserve-floor`.
+
+## The dispatch lock survives a lost connection (meta#424)
+
+- A dropped database connection no longer ends the process or leaves this instance believing it holds the lock; a standby that takes over waits 60 s. The autopilot's own take checks it is still live and clears the ship's refusal count.
+
+## Contracts are judged at every market (meta#462, meta#500)
+
+- The reachable market with the highest expected profit is taken, not only the cheapest; a ship the live markets show cannot get away accepts nothing; a sale failing for a passing reason is tried three times.
+
+## A contract ship sells its other goods first (meta#452)
+
+- Two new phases, `CONTRACT_TRAVEL_TO_SELL` and `CONTRACT_SELL`. A hold full of other goods no longer skips purchase and delivery forever, a press takes such a ship, and nothing is bought past a contract's deadline.
+
+## Mining is a routine (meta#448)
+
+- The hand-written mining state machine is gone; the interpreter runs `miningRoutine`. Phases, events, game calls and stored rows are unchanged.
+- No kind of work has a state machine of its own any more.
+
+## Contract work is a routine (meta#447)
+
+- The hand-written contract state machine is gone; the interpreter runs `contractRoutine`. Phases, events, game calls and stored rows are unchanged.
+- Load now refuses a `goTo` that does not lead to the step its flight's wait picks (every kind but scout), and a contract word in another kind's routine.
+
 ## The autopilot asks for a new contract (meta#511)
 
 - When the game holds no contract, Live asks for one with a ship already at a faction waypoint. Shadow says that it would, and `POST /autopilot/contracts/negotiate` sends it.

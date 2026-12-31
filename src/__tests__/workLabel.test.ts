@@ -167,13 +167,14 @@ describe("the work label (meta#476)", () => {
       expect(routeOf(posts()[0])).toEqual(NONE);
     });
 
-    it("can send nothing but the reconcile without a label", async () => {
+    it("can send nothing but the reconcile and the site's refresh without a label", async () => {
+      const unlabelled: Record<string, string> = { reconcileCopy: "/copy/reconcile", refreshConstructionSite: "/waypoints/a/construction/refresh" };
       for (const [name, method] of Object.entries(clients())) {
         if (name === "forWork") continue;
         stub.calls.length = 0;
         await call(method);
         for (const c of stub.calls.filter((c) => c.method !== "GET")) {
-          expect([name, c.url, labelOf(c)]).toEqual(["reconcileCopy", "/copy/reconcile", { kind: undefined, cycle: undefined, contract: undefined }]);
+          expect([name, c.url, labelOf(c)]).toEqual([name, unlabelled[name], { kind: undefined, cycle: undefined, contract: undefined }]);
           expect([name, routeOf(c)]).toEqual([name, NONE]);
         }
       }

@@ -5,6 +5,8 @@ import type { SurveyData } from "./gameClients";
 
 export type MiningPhase = "TRAVEL_TO_ASTEROID" | "SURVEY" | "EXTRACT" | "TRAVEL_TO_MARKET" | "SELL";
 export type ContractPhase =
+  | "CONTRACT_TRAVEL_TO_SELL"
+  | "CONTRACT_SELL"
   | "CONTRACT_TRAVEL_TO_MARKET"
   | "CONTRACT_PURCHASE"
   | "CONTRACT_TRAVEL_TO_DESTINATION"
@@ -22,7 +24,7 @@ export interface ShipTask {
   survey: SurveyData | null;
   /** Mining: the extracted good. Contract: the deliverable good. */
   tradeSymbol: string | null;
-  /** Mining: the sell market. Contract: the procurement market. */
+  /** Mining: the sell market. Contract: the procurement market; on the selling phases the sell market, or null before one is picked. */
   marketWaypoint: string | null;
   /**
    * Where the planner sent the ship: an asteroid field to mine, or a market to
@@ -48,6 +50,8 @@ export interface ShipTask {
   contractId: string | null;
   destinationWaypoint: string | null;
   unitsDelivered: number;
+  /** Contract: what the last purchase of this task paid per unit, which the reserve floor counts for the next one (meta#472). */
+  paidUnitPrice?: number | null;
   /**
    * Running tallies for the cycle in progress. A cycle spans many ticks and can
    * survive a restart, so what it earned and how long it took can only be known
@@ -102,7 +106,7 @@ export const hasPendingWait = (task: ShipTask): boolean => task.waitingUntil !==
  * assignment starts a new cycle, and carrying the previous one's revenue
  * forward would corrupt the observation written when this one completes.
  */
-export const idleTask = (task: ShipTask): ShipTask => ({
+export const idleTask = ({ paidUnitPrice: _ofTheTaskBefore, ...task }: ShipTask): ShipTask => ({
   ...task,
   taskKind: "mining",
   phase: "TRAVEL_TO_ASTEROID",
@@ -126,7 +130,7 @@ export const idleTask = (task: ShipTask): ShipTask => ({
 
 const TASK_COLUMNS = `ship_symbol, task_kind, phase, waiting_until, survey, trade_symbol, market_waypoint,
        asteroid_waypoint, failure_count, unrelated_failure_count, contract_id, destination_waypoint, units_delivered,
-       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind, cycle_id, cycle_began_at`;
+       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind, cycle_id, cycle_began_at, paid_unit_price`;
 
 interface TaskRow extends QueryResultRow {
   ship_symbol: string;
@@ -151,6 +155,7 @@ interface TaskRow extends QueryResultRow {
   pinned_kind: TaskKind | null;
   cycle_id: string | null;
   cycle_began_at: Date | null;
+  paid_unit_price: number | null;
 }
 
 function rowToTask(row: TaskRow): ShipTask {
@@ -168,6 +173,8 @@ function rowToTask(row: TaskRow): ShipTask {
     contractId: row.contract_id,
     destinationWaypoint: row.destination_waypoint,
     unitsDelivered: row.units_delivered,
+    // Absent until a purchase wrote it (meta#472).
+    ...(row.paid_unit_price === null ? {} : { paidUnitPrice: row.paid_unit_price }),
     cycleStartedAt: row.cycle_started_at,
     cycleRevenue: Number(row.cycle_revenue),
     cycleTravelDistance: Number(row.cycle_travel_distance),
@@ -270,7 +277,7 @@ export class ShipTaskRepo {
        SET task_kind = $2, phase = $3, waiting_until = $4, survey = $5, trade_symbol = $6, market_waypoint = $7,
            asteroid_waypoint = $8, failure_count = $9, contract_id = $10, destination_waypoint = $11,
            units_delivered = $12, cycle_started_at = $13, cycle_revenue = $14, cycle_travel_distance = $15,
-           cycle_units_extracted = $16, unrelated_failure_count = $17, updated_at = $18, cycle_id = $19, cycle_began_at = $20
+           cycle_units_extracted = $16, unrelated_failure_count = $17, updated_at = $18, cycle_id = $19, cycle_began_at = $20, paid_unit_price = $21
        WHERE ship_symbol = $1`,
       [
         task.shipSymbol,
@@ -293,6 +300,7 @@ export class ShipTaskRepo {
         this.clock.now(),
         task.cycleId,
         task.cycleBeganAt,
+        task.paidUnitPrice ?? null,
       ]
     );
   }

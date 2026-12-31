@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import type { Clock } from "./clock";
+import { resetConstruction } from "./construction";
 import { EventLog } from "./eventLog";
 import { IntervalLoop } from "./intervalLoop";
 import { withTransaction } from "./transaction";
@@ -219,6 +220,7 @@ export class UniverseResetWatcher {
       const res = await client.query(`DELETE FROM ${table}`);
       deleted[table] = res.rowCount ?? 0;
     }
+    await resetConstruction(client, this.deps.clock);
     await new EventLog(client, this.deps.clock).append("universe_reset_dropped", {
       from: from === null ? null : from.toISOString(),
       to: to.toISOString(),

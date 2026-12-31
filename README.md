@@ -296,7 +296,7 @@ never left in a state the write path would reject.
 
 ## The work loops
 
-Each ship runs one task at a time as a resumable state machine. Per-ship
+Each ship runs one task at a time, resumable from its stored step. Per-ship
 progress persists to Postgres after every phase change, so a restart plus a
 live re-arm resumes from the last completed phase.
 
@@ -323,7 +323,7 @@ flowchart TD
     PW -->|yes| X
     PW -->|no| WE{wait still running?}
     WE -->|yes| X
-    WE -->|no| AD[advance the task's state machine<br/>by one action]
+    WE -->|no| AD[advance the task<br/>by one action]
     AD --> DS{aborted or switched to<br/>shadow meanwhile?}
     DS -->|yes| DC[discard result, log it] --> X
     DS -->|no| SV[save task → record what was learned → log event] --> X
@@ -332,8 +332,8 @@ flowchart TD
 A wait under way (a flight, a cooldown) costs no ship read: the tick returns
 before it asks for the ship, armed or paused alike.
 
-Mining and contract work are hand-written state machines. Scouting is a
-**routine**: a flat list of named steps, written as data and run by one
+Mining, scouting and contract work are
+**routines**: flat lists of named steps, written as data and run by one
 interpreter. All three kinds share their travel, docking and refuelling steps, and every
 one of them **tops up where it docks if the market sells FUEL** (meta#394): the
 sell market, the procurement market, the scouted market. A market that does not
@@ -351,6 +351,18 @@ or with a row unread and no buyer among the rest, the way back counts as long as
 the order of their best possible score until 10 are viable; a decision records the first 10 routed, the chosen one and
 `asteroidsConsidered`. A refused extraction is tried once more; refused again with ore aboard, such as on a used-up
 survey, the ship goes to sell it (`mining_extract_refused`). An outage changes nothing.
+
+Mining is a built-in routine (meta#448), each step named after its phase:
+
+```text
+TRAVEL_TO_ASTEROID  goTo assignedField
+SURVEY              survey
+EXTRACT             extract
+(switch)            cargoFull ? TRAVEL_TO_MARKET : SURVEY
+TRAVEL_TO_MARKET    goTo bestMarket
+SELL                sellHold
+(switch)            holdEmpty ? end : TRAVEL_TO_MARKET
+```
 
 ```mermaid
 stateDiagram-v2
@@ -414,6 +426,15 @@ smarter.
 ```mermaid
 stateDiagram-v2
     [*] --> CONTRACT_TRAVEL_TO_MARKET: planner assigns a contract
+    [*] --> CONTRACT_TRAVEL_TO_SELL: planner assigns a contract, other goods aboard
+    CONTRACT_TRAVEL_TO_SELL --> CONTRACT_SELL: arrived
+    CONTRACT_SELL --> CONTRACT_TRAVEL_TO_SELL: this market buys none of the rest
+    CONTRACT_SELL --> CONTRACT_TRAVEL_TO_MARKET: other goods sold
+    CONTRACT_TRAVEL_TO_SELL --> CONTRACT_TRAVEL_TO_MARKET: no sale possible, room left
+    CONTRACT_SELL --> CONTRACT_TRAVEL_TO_MARKET: sale failed, room left
+    CONTRACT_PURCHASE --> [*]: deadline passed, contract released
+    CONTRACT_TRAVEL_TO_SELL --> [*]: no buyer, hold full, contract released
+    CONTRACT_PURCHASE --> CONTRACT_TRAVEL_TO_SELL: other goods fill the hold
     CONTRACT_TRAVEL_TO_MARKET --> CONTRACT_PURCHASE: arrived
     CONTRACT_PURCHASE --> CONTRACT_TRAVEL_TO_DESTINATION: refuelled, bought what fits
     CONTRACT_TRAVEL_TO_DESTINATION --> CONTRACT_DELIVER: arrived
@@ -425,18 +446,26 @@ stateDiagram-v2
 ```
 
 Right before every assignment decision, any contract not yet seen is discovered
-and evaluated: cheapest in-system market selling the deliverable, fuel-aware
+and evaluated: for each in-system market selling the deliverable, fuel-aware
 route through it to the destination, `profit = payment − procurement − travel`.
+The reachable market with the highest profit is the contract's (meta#462), and
+it is bought there. A ship that the markets just read show cannot get away
+accepts nothing (meta#500).
 Travel counts every trip the load needs with the ship's hold (meta#465): ship to
 market to destination, then back and forth for each further load. The estimate
 uses the one price the goods have when the contract is evaluated.
+
+No purchase and no sale (mining, contract) is larger than the market's trade volume:
+it is split into batches, one a tick, and the rest follows. The reserve floor is checked
+before every purchase of a known price. A market that shows no trade volume is traded
+with in one go.
 
 Anything clearing `contract.minProfitThreshold` is accepted on the spot, unless
 its cost would take the credits below `credit.reserveFloor`: the balance plus the
 advance, less what assigned and accepted but unworked contracts have still to
 buy, less this contract's cost. Such a refusal is logged with
 `reason: "reserve-floor"` and is final, but the offer can be accepted by hand
-(the contracts read shows it as `below-threshold`).
+(the contracts read shows it as `reserve-floor`).
 
 This runs **inline, not as a background job**. An earlier version used a
 background scheduler and it raced the planner: a freshly discovered,
@@ -444,11 +473,32 @@ higher-scoring contract could lose to mining purely for being mid-evaluation.
 A discovery failure is logged and ignored rather than blocking mining;
 contracts are additive, never a dependency.
 
+A ship that takes a contract with other goods aboard sells them first (meta#452), at the market mining would choose.
+It never sells the contract's good, also not above what is owed. Only a buyer it can leave again counts. While it has
+room, or some of the good to deliver, no trouble with a sale holds it up: it keeps the rest and works the contract.
+A sale failing for a passing reason (5xx, timeout, 429, a rejected credential) is tried three times first.
+With neither and no buyer, the contract is released, and for an hour the ship takes none while the same goods fill its
+hold. Nothing is jettisoned. A contract whose deadline has passed is given back, not bought for.
+
 Each trip buys as much of the contract's good as the hold has room for,
 counting only that good toward what's still owed, and loops back to the market
 while units remain. The travel steps plan refuel stops for all loads still to
 buy, so a ship may refuel before it leaves although this trip alone would not
 need it.
+
+Contract work is a built-in routine (meta#447), each step named after its phase:
+
+```text
+CONTRACT_TRAVEL_TO_SELL         goTo contractBuyer
+CONTRACT_SELL                   sellOthers
+(switch)                        noOtherGoods ? CONTRACT_TRAVEL_TO_MARKET : CONTRACT_TRAVEL_TO_SELL
+CONTRACT_TRAVEL_TO_MARKET       goTo contractMarket
+CONTRACT_PURCHASE               buyOwed
+CONTRACT_TRAVEL_TO_DESTINATION  goTo contractDestination
+CONTRACT_DELIVER                deliver
+(switch)                        contractDelivered ? CONTRACT_FULFILL : CONTRACT_TRAVEL_TO_MARKET
+CONTRACT_FULFILL                fulfil, end
+```
 
 ### Asking for the next contract
 
@@ -500,8 +550,9 @@ and waits out the flight, `readMarket` includes the dock and the fuel top-up.
 There is no route, table or knob for routines.
 
 One limit: the phase after a flight is still picked by a fixed table in
-`taskFsm.ts`, not by the routine, so a `switch` may not follow a `goTo` while
-that table exists.
+`taskFsm.ts`, not by the routine, so while that table exists a `goTo` has to be
+followed by the step the table names. Load refuses anything else, except in the
+scout routine, which the spin guard's test still loops through a flight.
 
 ```mermaid
 stateDiagram-v2
@@ -872,7 +923,7 @@ yields, flight and dock times. Once a minute (`RESET_CHECK_INTERVAL_MS`, fixed, 
 poll at start) a loop reads auth-service's public `GET /auth/v1/status` for the
 game's `resetDate`. A date **later** than the stored one empties
 `market_intel`, `mining_observation`, `travel_observation`,
-`flight_observation` and `dwell_observation` in one transaction, stores the new date and appends a `universe_reset_dropped` event
+`flight_observation` and `dwell_observation` (and the construction tables, setting every number of ships back to 0) in one transaction, stores the new date and appends a `universe_reset_dropped` event
 (old and new date, rows deleted per table; it is in the digest). The tables
 refill by the normal path (scouting, mining, flying) and the planner scores on
 its cold-start priors until they have. The check makes **no SpaceTraders
@@ -972,7 +1023,7 @@ not limited.
 | `POST /autopilot/ships/:shipSymbol/manual` | Take manual control (meta#191): sets the ship's `manual` flag, creating its row if it has none. Operator only (`403` for any other kind, the service's own machine token included); `400` for a symbol outside `^[A-Z0-9][A-Z0-9-]{0,63}$`. Logs `ship_manual_control_taken` `{ shipSymbol, actor }`; a ship already manual is a `200` with no event. Answers `{ task }` only once the unit of work in flight (one ship's step, or a replan) has finished: that step lands (as with pause), and nothing more is dispatched for the ship. From then on the autopilot skips it: no assignment, no replan, no shadow decision, no `ship_idle` or `consecutive_failures`. Take then drops the task the ship holds, in every mode (`manual_task_dropped`), so both ship reads show it idle and `manual` once take has answered; a repeat take drops again if a task is left. Cargo stays aboard, and a claimed contract goes back to `accepted`, owing what the dropped task had not delivered yet. In live mode the autopilot takes a ship itself after five identical `denied` failures of that ship's own action in a row (meta#137: a stale `MINING_SHIP_SYMBOL` or a universe reset): the same flag, the same task drop (a claimed contract goes back to `accepted`) and the same skip, logged as `ship_manual_control_taken` `{ shipSymbol, actor: "system:autopilot", reason: "repeated_denied" }` (the operator's take has no `reason`). The operator gets the ship back with back-to-autopilot; it is taken again only after five more denials. A fleet-wide denial (a universe reset with the agent kept) takes every ship, and each comes back one by one. Shadow takes only a ship in a running confirmed cycle (meta#484), and a denial from the fleet read, the planner, discovery or a replan only alerts. |
 | `POST /autopilot/ships/:shipSymbol/autopilot` | Back to autopilot: clears `manual` and stamps `updatedAt`. Operator only, as above; `404` for a ship with no row. Logs `ship_manual_control_returned`; a ship not manual is a `200` with no event. First waits for the unit of work in flight (one ship's step, or a replan) to finish, then drops a task still held (left by a take whose drop failed), so it is never resumed and its contract is released by what was really delivered; the next assignment tick gives the ship a fresh task. The ship may be handed back docked or mid-flight: a mining task given to a ship docked at its field sends it into orbit first, and a task whose first step is travel to another waypoint does nothing while the ship is still flying somewhere else, then navigates it on once it has landed. |
 | `POST /autopilot/ships/:shipSymbol/pin` | Pin a ship to one kind of work (meta#192). Body `{ "kind": "mining" \| "contract" \| "scout" }`; anything else (`"trade"` included, nothing assigns it) is a `400` and writes nothing. From the next assignment on the planner gives the ship that kind or nothing, never another: a pinned ship with no viable work of its kind stays idle, logging `planner_no_viable_target` (with `pinnedKind`) once per ship and pin, not every tick. A hard pin, stored with the ship's row, so it survives a restart, a replan, a pause and manual control (it applies again after back to autopilot); it ends only with `unpin`. It preempts nothing: a task under way finishes, and an assignment already decided when the pin lands stands if it is of the pinned kind and is dropped (`planner_discarded_pin_changed`) if not. Pinning a pinned ship replaces the pin; the same kind again is a `200` with no event. Creates an idle row for a ship with none. Operator only (`403` for any other kind), `400` for a bad symbol. Logs `ship_pinned` `{ shipSymbol, kind, previousKind, actor }`. Answers `{ task }`. **Refuses a kind the stored ship cannot do** (meta#320) with `409` and the reason alone as the message, and writes nothing: `cannot mine: no mining mount` (no `MOUNT_MINING_LASER*` mount), `cannot mine: no surveyor mount` (a laser but no `MOUNT_SURVEYOR*`: the mining task surveys first), `cannot do contracts: no cargo hold` (cargo capacity 0); scouting is never refused. Only positive evidence refuses: a stored ship whose `mounts` are absent or null is unknown and passes, `[]` (a probe) does not. Every pin call is checked, a repeat of the same kind too. **One read of agent-service's stored copy (`GET /copy/ships/:s`), before anything is written, never a game call** (unpin and a bad kind or symbol read nothing): a ship the copy does not hold is `404`, a copy not filled yet `503`, any other failed read `502`, so a pin needs agent-service up. A ship pinned away from contracts also never causes a contract to be accepted: contract discovery is skipped for it. |
-| `GET /autopilot/contracts` | The contracts the autopilot looked at (meta#193): `{ contracts: [...] }`, in contract id order. A row for every `declined` contract whose offer is still open (in agent-service's stored copy, not accepted, `deadlineToAccept` in the future) and for every `accepted` contract no ship works yet. Per row: `contractId`, `status` (`declined` \| `accepted`), `tradeSymbol`, `destinationWaypoint`, `units`, `payment` (total), `expectedCost` (payment minus expected profit, the planner's estimate; `null` when unworkable), `expectedProfit` (`null` when unworkable), `reason` (declined rows: `unworkable`, nowhere to buy the good, or `below-threshold`, meaning below the minimum *when it was evaluated*: the knob may have moved since), `acceptBy` (the deadline to accept; `null` for an accepted row), `acceptable` and `notAcceptableReason` (declined rows: `not-workable`, `contracts-off` when `contract.taskWeight` is 0, or `outcome-pending` after a press whose outcome is not confirmed yet; accepted rows are `false` / `null`), `operatorAccepted`, and for accepted rows `waiting`, why no ship works it yet, checked in this order: `not-workable`, `not-live` (paused, aborted, disarmed or shadow), `manual` (every ship of the stored copy is flown by hand, meta#198), `pinned-away` (every ship the autopilot flies is pinned to mining or scout; a copy with no ships is neither), `reserve-floor` (the planner's own floor rule would refuse it), else `null`. **Stored reads only, no SpaceTraders call** (`GET /copy/contracts`, `GET /copy/agent`, `GET /copy/ships`, and `GET /copy` only when a press left a block or a contract request is `sent` or `offered` and more than 5 minutes old). The copy's own `503` (no copy yet) is answered `503`, any other failed read `502`. Public, like every read: it reads stores only, with this service's own machine token. It also carries `nextContract` (meta#511), what the autopilot is doing about the next contract: `{ state, reason, until, shipSymbol, waypoint, stamp, pressable }`. `state` is `off` (`reason`: `contracts-off`, `disarmed`, `paused`, `aborted`), `running` or `offered` (`until`: the contract's deadline, or the offer's accept deadline), `asking` (`shipSymbol`, `waypoint`; in shadow it would ask now), `waiting-for-ship` (`on-the-way`: a ship flies to a faction waypoint, named by `shipSymbol` and `waypoint`; `after-its-stop`: in Live, a busy scout goes when its stop ends; `needs-detour`: in shadow, a ship would have to fly there and nothing is sent; `no-free-ship`: nobody may go, because no ship is free, no faction waypoint has a marketplace, all refused lately, or there is no way or not enough above the reserve floor; `no-faction-waypoint`), `waiting-after-request` (`refused`, `outcome-unknown`, `offer-not-stored`; `until` is the end of the 5 minutes, null once only a reconcile is missing) or `unknown` (`stores-unreadable`; the list is still answered). `pressable` is true only for `asking` in armed shadow. No game call: waypoints and, while nobody is at a faction waypoint, stored markets are read without a token. Served only when the service has a fleet scheduler. |
+| `GET /autopilot/contracts` | The contracts the autopilot looked at (meta#193): `{ contracts: [...] }`, in contract id order. A row for every `declined` contract whose offer is still open (in agent-service's stored copy, not accepted, `deadlineToAccept` in the future) and for every `accepted` contract no ship works yet. Per row: `contractId`, `status` (`declined` \| `accepted`), `tradeSymbol`, `destinationWaypoint`, `units`, `payment` (total), `expectedCost` (payment minus expected profit, the planner's estimate; `null` when unworkable), `expectedProfit` (`null` when unworkable), `reason` (declined rows: `unworkable`, nowhere to buy the good, `reserve-floor`, accepting would have broken the reserve floor at that moment (meta#472; rows declined before say `below-threshold`), or `below-threshold`, meaning below the minimum *when it was evaluated*: the knob may have moved since), `acceptBy` (the deadline to accept; `null` for an accepted row), `acceptable` and `notAcceptableReason` (declined rows: `not-workable`, `contracts-off` when `contract.taskWeight` is 0, or `outcome-pending` after a press whose outcome is not confirmed yet; accepted rows are `false` / `null`), `operatorAccepted`, and for accepted rows `waiting`, why no ship works it yet, checked in this order: `not-workable`, `not-live` (paused, aborted, disarmed or shadow), `manual` (every ship of the stored copy is flown by hand, meta#198), `pinned-away` (every ship the autopilot flies is pinned to mining or scout; a copy with no ships is neither), `reserve-floor` (the planner's own floor rule would refuse it), else `null`. **Stored reads only, no SpaceTraders call** (`GET /copy/contracts`, `GET /copy/agent`, `GET /copy/ships`, and `GET /copy` only when a press left a block or a contract request is `sent` or `offered` and more than 5 minutes old). The copy's own `503` (no copy yet) is answered `503`, any other failed read `502`. Public, like every read: it reads stores only, with this service's own machine token. It also carries `nextContract` (meta#511), what the autopilot is doing about the next contract: `{ state, reason, until, shipSymbol, waypoint, stamp, pressable }`. `state` is `off` (`reason`: `contracts-off`, `disarmed`, `paused`, `aborted`), `running` or `offered` (`until`: the contract's deadline, or the offer's accept deadline), `asking` (`shipSymbol`, `waypoint`; in shadow it would ask now), `waiting-for-ship` (`on-the-way`: a ship flies to a faction waypoint, named by `shipSymbol` and `waypoint`; `after-its-stop`: in Live, a busy scout goes when its stop ends; `needs-detour`: in shadow, a ship would have to fly there and nothing is sent; `no-free-ship`: nobody may go, because no ship is free, no faction waypoint has a marketplace, all refused lately, or there is no way or not enough above the reserve floor; `no-faction-waypoint`), `waiting-after-request` (`refused`, `outcome-unknown`, `offer-not-stored`; `until` is the end of the 5 minutes, null once only a reconcile is missing) or `unknown` (`stores-unreadable`; the list is still answered). `pressable` is true only for `asking` in armed shadow. No game call: waypoints and, while nobody is at a faction waypoint, stored markets are read without a token. Served only when the service has a fleet scheduler. |
 | `POST /autopilot/contracts/negotiate` | Asks the game for a new contract in armed shadow (meta#511). Body `{ shipSymbol, stamp }`, both from `nextContract`. At most one game call; a stamp works once. Answers `{ contractId }`. Operator only (`403`). `400` (`shipSymbol and stamp are required`). `409` with the code as the message: `disarmed`, `paused`, `live`, `already-sent`, `changed` (read again), `refused`; `502 outcome-unknown` when the game did not answer; `503` while the stored copy does not exist; `502` also when a store the press reads did not answer. |
 | `POST /autopilot/contracts/:contractId/accept` | Accepts a declined contract by hand (meta#193), bypassing `contract.minProfitThreshold` only: `credit.reserveFloor` still holds when the planner assigns it, and `contract.taskWeight` 0 refuses the press. Operator only (`403` for any other kind). Answers `{ contractId, status, operatorAccepted, gameCall }`; `gameCall` is true only when this press sent the game call. **At most one game call per press, and a repeat press, a retry, a second tab or a replica never makes another**: the row is locked for the press, a contract that is no longer `declined` answers its state with no call and no event, and an offer the stored copy already shows accepted is recorded with no call. Refusals before any call, as `409` with the code as the message: `busy` (more than 2 presses at once in a process, answered before any database or game work), `expired` (the offer is gone from the copy or its deadline passed; the list should be read again), `not-workable`, `contracts-off`, `outcome-pending`. After a call that ended without success (`502 outcome-unknown`: the game did not answer; `409 refused`: the game refused) no press calls the game again until a copy reconcile has settled more than 135 s after that call started (`outcome-pending`; the block is written before the call, so a crash or restart mid-call keeps it); if the reconcile then shows the contract accepted it is recorded with no call, if not a new press may call once. `404` for an unknown contract, `503` while the stored copy does not exist. Allowed while paused, aborted or in shadow: assignment still waits for live. A hand-accepted contract is assigned on the next assignment ahead of mining and scouting whatever its score (a pin to another kind still wins, manual ships are not assigned). Logs `contract_accepted` `{ contractId, payment, expectedProfit, by: "operator", actor, previousStatus: "declined", gameCall }`, once per press, and, just before the game call, `contract_accept_attempted` `{ contractId, outcome, actor, attemptedAt }` (`started`, or `refused` after a game refusal): an attempt, not a failure, so a successful press leaves one too. Served only when the service has a fleet scheduler. |
 | `POST /autopilot/ships/:shipSymbol/unpin` | Releases the pin and stamps `updatedAt`. Operator only, as pin; `404` for a ship with no row; a ship with no pin is a `200` with no event. Logs `ship_unpinned` `{ shipSymbol, previousKind, actor }`. Answers `{ task }`. Makes no upstream call. |
@@ -989,6 +1040,24 @@ not limited.
 | `GET /planner/model` | What the planner currently believes, and whether each belief is measured or assumed. |
 | `POST /planner/replan` | Requests a replan, subject to the debounce. |
 | `GET /planner/evaluation?ships=A,B,C` | What each kind of work is worth to each named ship now (meta#192): `{ evaluations: [{ shipSymbol, status, pinnedKind, current, options, offOptions, stamp, proposal, unable }] }`, in the asked order, duplicates dropped. `options` has one entry per kind of work with something worthwhile (`mining`, `contract`, `scout`), best first, at most three: `{ kind, target, creditsPerHour, differencePercent }`, scored exactly as the planner scores them (`creditsPerHour` is its weighted currency; `differencePercent` is the gap to the best, one decimal, `0` for the best). A kind with nothing worthwhile is left out, so two options is a normal answer. `current` is what the ship is doing, scored the same way from where it is now (`null` with no task; its `creditsPerHour` is `null` when the target cannot be scored). `status`: `evaluated`; `manual` (the operator flies it, no options); `unknown-ship` (not in agent-service's stored copy); `system-not-charted` (navigation-service holds no stored walk of its system, no options). `pinnedKind` is always shown, and a pin does not narrow the options: they show what each kind is worth, and what the pin gives up. `proposal` (meta#484) is what the planner would assign to the ship now, `{ kind, target }`, pin and tie rules included, so it may differ from `options[0]`; `null` when it would assign nothing, for a ship with a running cycle or a Live task, and for a ship that is not `evaluated`. For a ship with an interrupted task it is that task if a press for it would be accepted, else what the planner would assign; it is also `null` for an interrupted contract task while the stored contracts cannot be read. `stamp` (meta#484) is an opaque string per ship that changes whenever a confirmed cycle of it starts, is interrupted or ends. `offOptions` (meta#484) holds what a task weight of `0` switches off, `{ kind, target, creditsPerHour }` scored as at weight 1, best first, under every other rule `options` obeys (scouting has no task weight, so it never appears there). An accepted contract the stored copy shows missing, fulfilled or past its deadline is in none of the three; if that copy cannot be read, nothing is filtered here, while the planner itself assigns no contract until it can. `unable` (meta#320) lists the kinds the stored ship cannot do, `{ kind, reason }` with the same reason phrases as the pin refusal, for every ship in the copy whatever its `status` (`[]` for a ship that can do all and for `unknown-ship`); options of those kinds are left out before the best and `differencePercent` are computed, so a probe lists only scout, measured against itself. `400` for an empty list, a symbol outside `^[A-Z0-9][A-Z0-9-]{0,63}$` or more than 100 distinct ships, before any read. **A read of stores only, no SpaceTraders call:** one `GET /copy/ships`, one `GET /copy/agent` and one `GET /systems` per request (the agent read is skipped when no ship needs scoring), and a system's waypoints only for a system `/systems` lists as charted, which navigation-service serves from its cache, plus one stored market read per marketplace there (meta#394), plus one `GET /copy/contracts` while a contract is accepted or an asked ship has an interrupted contract task (meta#484). It changes nothing: no task, no pin, no event. The copy's own `503` (no copy yet) is answered `503`, any other failed read `502`, both with fixed wording (a failed contracts read is no error: the answer is `200`, unfiltered). Public, like every read: stores only, this service's own machine token, never the caller's header; a visitor costs exactly what an operator does. Served only when the service has a fleet scheduler. |
+
+**Construction**
+
+| | |
+|---|---|
+| `GET /construction/:systemSymbol` | A system's construction site as a project (meta#588), `project: null` where there is none: the site and what it builds, per material required and supplied units, its state (`sold` with the cheapest market, the stored price, when a ship of ours read it and the least the rest costs; `no-seller`; `unknown` with the number of markets without stored prices), `supplied` in the last 6 hours, the least cost of the whole with the materials left out, and the ships set on it. Stored reads only, never a game call. |
+| `PUT /construction/:systemSymbol/ships` | `{ ships: 0..5 }` (default 0). `construction_ships_changed` with the actor, only on a change. A game reset sets it back to 0. |
+
+A material is sold where a stored market row prices it; a tie goes to the first market symbol. `supplied` comes from
+changes of the stored site's counts, kept with the times of the site reads that first and last showed them. It counts up
+to the site's `readAt`. `since` is 6 hours ago, or older where a rise is found after a gap (from when the earlier count
+was last seen), or later where the site was first seen later; `null` where nobody read the site within the 6 hours.
+
+While the number is above 0 and the autopilot is **armed** (Live or Shadow; never paused, aborted or disarmed), the
+service asks navigation-service to read the site again: at most once per system every 5 minutes, not while the stored
+read is younger than that. That is one game call, on st-gateway's background lane. It needs `universe:refresh`, which
+the service's machine token does not hold yet: until auth-service grants it the call is refused (one log line, no
+event), and the read shows the last stored site with its age.
 
 **Observability**
 
@@ -1059,10 +1128,11 @@ default token (`meta/scripts/mint-dev-token.mjs`) carries them. The
 | | Route | Requires |
 |---|---|---|
 | public | `GET /autopilot/status`, `/autopilot/events`, `/autopilot/ships`, `/autopilot/ships/:s`, `/autopilot/ships/:s/hand-control` | none |
-| public | `GET /planner/knobs`, `/planner/model`, `/planner/evaluation`, `/metrics/context`, `/anomalies/digest`, `GET /autopilot/contracts` | none |
+| public | `GET /planner/knobs`, `/planner/model`, `/planner/evaluation`, `/metrics/context`, `/anomalies/digest`, `GET /autopilot/contracts`, `GET /construction/:system` | none |
 | public | `GET /health`, `/api/automation/health`, `/api/automation/heartbeat` | none |
 | gated | `POST /autopilot/arm`, `/pause`, `/abort` | `fleet:control` |
 | gated | `POST /anomalies/acknowledge`, `/anomalies/unacknowledge` | `fleet:control` |
+| gated | `PUT /construction/:system/ships` | `fleet:control` |
 | gated | `POST /autopilot/ships/:s/manual`, `/autopilot/ships/:s/autopilot`, `/autopilot/ships/:s/pin`, `/autopilot/ships/:s/unpin`, `/autopilot/ships/:s/cycle` | `fleet:control`, and `kind: "operator"` |
 | gated | `POST /planner/replan` | `planner:advise` |
 | gated | `POST /autopilot/contracts/negotiate`, `POST /autopilot/contracts/:c/accept` | `fleet:control`, and `kind: "operator"` |
@@ -1191,7 +1261,7 @@ Everything the implementation deliberately doesn't do yet, in one place.
   in shadow mode each ship is previewed alone, so several may preview the same contract.
 - **One system.** Every candidate must be in the ship's current system.
 - **A contract's goods are estimated at one price** (meta#465): units times the
-  cheapest price seen at evaluation. A price that rises as we buy is not counted
+  chosen market's price at evaluation. A price that rises as we buy is not counted
   ([meta#472](https://github.com/V-M-Pioneer-Trading/meta/issues/472)).
 - **Contracts evaluate only their first deliverable.** Multi-good contracts
   aren't supported. Only the first deliverable's `unitsFulfilled` is read back from the game (meta#279), so a contract with two
@@ -1246,7 +1316,9 @@ Everything the implementation deliberately doesn't do yet, in one place.
 **Operations**
 
 - **Dispatch takes a Postgres advisory lock**, so a second replica stands by
-  rather than driving the same ship alongside the first.
+  rather than driving the same ship alongside the first. One that takes the lock
+  over from another instance dispatches nothing for 60 s (meta#424), so a call
+  the old holder still has on its way can land first.
 - **Retention covers the event log and flights only** ([Retention](#retention)).
   The two observation tables, `anomaly` and `contract` still grow
   indefinitely, much more slowly (one row per cycle, fired anomaly or
