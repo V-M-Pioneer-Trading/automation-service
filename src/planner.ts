@@ -51,10 +51,10 @@ export type { PlannerCandidate };
 
 export interface ContractEvaluation {
   /**
-   * Set for a ship that does not fly CRUISE (meta#545): what it would earn flying the whole contract in its own mode, or
-   * null when it cannot.
+   * Set for a ship that does not fly CRUISE (meta#545): the best market it can fly the whole contract from in its own
+   * mode, what it would earn so, and that market's CRUISE baseline to record; null when it can fly it from none.
    */
-  ownMode?: { expectedProfit: number } | null;
+  ownMode?: { expectedProfit: number; evaluation: ContractEvaluation } | null;
   /** Null if no market in the system sells the required good, or no route reaches the destination. */
   procurementMarket: string | null;
   expectedProfit: number;
@@ -266,7 +266,7 @@ function flightTo(ship: ShipSnapshot, context: DecisionContext, to: string): Rou
 const isStuck = (ship: ShipSnapshot, routeWaypoints: RouteWaypoint[]): boolean =>
   ship.fuel.capacity !== 0 && !exitInReach(routeWaypoints, ship.nav.waypointSymbol, ship.fuel.current, ship.nav.flightMode);
 
-const placeOf = (ship: ShipSnapshot): string => `${ship.nav.waypointSymbol} ${String(ship.fuel.current)}`;
+const placeOf = (ship: ShipSnapshot): string => `${ship.nav.waypointSymbol} ${String(ship.fuel.current)} ${ship.nav.flightMode ?? "CRUISE"}`;
 
 interface MiningScoring {
   chosen: ScoredCandidate | null;
@@ -371,14 +371,24 @@ export class Planner {
     this.refused.set(holdKey(shipSymbol, target), at);
   }
 
-  private notFlown = new Set<string>();
+  /** The offers each ship left for another because of its mode (meta#545), with where and how it was then. In memory. */
+  private left = new Map<string, { state: string; mode: string | undefined; at: Date }>();
 
-  /** Is this the first time this ship, in this mode, leaves this offer (meta#545)? Said once; in memory. */
-  firstNotFlown(ship: ShipSnapshot, contractId: string): boolean {
-    const key = holdKey(holdKey(ship.symbol, contractId), ship.nav.flightMode ?? "");
-    if (this.notFlown.has(key)) return false;
-    this.notFlown.add(key);
-    return true;
+  /**
+   * Has this ship left this offer and nothing of it changed since, for `REFUSED_HOLD_MS`? Then it is not judged again:
+   * no market read for it on every idle tick.
+   */
+  hasLeft(ship: ShipSnapshot, contractId: string, now: Date): boolean {
+    const held = this.left.get(holdKey(ship.symbol, contractId));
+    return held?.state === `${placeOf(ship)} ${goodsAboard(ship)}` && now.getTime() - held.at.getTime() < REFUSED_HOLD_MS;
+  }
+
+  /** Remembers that this ship leaves the offer; true the first time in this mode, for the one event that says so. */
+  leave(ship: ShipSnapshot, contractId: string, now: Date): boolean {
+    const key = holdKey(ship.symbol, contractId);
+    const first = this.left.get(key)?.mode !== ship.nav.flightMode;
+    this.left.set(key, { state: `${placeOf(ship)} ${goodsAboard(ship)}`, mode: ship.nav.flightMode, at: now });
+    return first;
   }
 
   /** What filled each hold no market took (meta#452). In memory: after a restart one more contract finds that out. */
@@ -436,8 +446,9 @@ export class Planner {
    * fleet reserves nothing; each snapshot's cargo says what its ship already bought and holds.
    */
   async loadShared(fleet: readonly ShipSnapshot[]): Promise<SharedContext> {
-    const [agent, knobs, committedCredits] = await Promise.all([this.clients.getAgent(), this.knobs.getValues(), this.contracts.committedSpend(fleet)]);
+    const [agent, knobs] = await Promise.all([this.clients.getAgent(), this.knobs.getValues()]);
     const model = await this.observations.calibrate(priorsFromKnobs(knobs));
+    const committedCredits = await this.contracts.committedSpend(fleet, model.fuelCreditsPerUnitDistance);
     return { credits: agent.credits, committedCredits, knobs, model };
   }
 
@@ -476,7 +487,7 @@ export class Planner {
    */
   async canGetAway(ship: ShipSnapshot, systems: PlannerWalk["systems"], now: Date): Promise<boolean> {
     if (this.barsContracts(ship, now)) return false;
-    if (!fliesStops(ship)) return true;
+    if (ship.fuel.capacity === 0) return true;
     if (this.isStuckOnLive(ship, now)) return false;
     try {
       const { waypoints, refuelPoints, unreadMarkets } = await this.systemOf(systems, ship.nav.systemSymbol);
@@ -501,7 +512,7 @@ export class Planner {
 
   /** The decision context of one ship inside a walk: the walk's shared read and system, this decision's committed spend. */
   private async walkContext(walk: PlannerWalk, systemSymbol: string, fleet: readonly ShipSnapshot[]): Promise<DecisionContext> {
-    const [read, committedCredits] = await Promise.all([this.systemOf(walk.systems, systemSymbol), this.contracts.committedSpend(fleet)]);
+    const [read, committedCredits] = await Promise.all([this.systemOf(walk.systems, systemSymbol), this.contracts.committedSpend(fleet, walk.shared.model.fuelCreditsPerUnitDistance)]);
     return contextOf(systemSymbol, read, { ...walk.shared, committedCredits });
   }
 
@@ -1031,55 +1042,60 @@ export class Planner {
     // The highest expected profit: it passes the threshold and the reserve floor if any market does. A tie keeps the first.
     const routed = sellers.flatMap(through).sort((x, y) => y.expectedProfit - x.expectedProfit);
     // meta#545: outside CRUISE the ship that would take it must also fly it all in its own mode, every load and the way
-    // out, on what is aboard. That judges the accept only: the row keeps the CRUISE baseline of the market chosen.
+    // out, on what is aboard. That judges the accept only, never a decline. Loads by the room left, as the assignment
+    // counts them.
     const flownHere = tank === 0 || fliesStops(ship) ? [] : routed.flatMap((candidate) => {
-      const targets = roundTrips(candidate.waypoint, deliverable.destinationSymbol, trips);
+      const loads = tripsFor(unitsRequired, contractHold(ship.cargo, deliverable.tradeSymbol));
+      const targets = roundTrips(candidate.waypoint, deliverable.destinationSymbol, loads);
       const trip = tripOutOf(ship)(routeWaypoints, ship.nav.waypointSymbol, targets, ship.fuel.current, tank);
       if (trip === null) return [];
       const burnt = tripFuel(ship.nav.flightMode, ship.nav.waypointSymbol, targets, trip.distance);
       return [{ candidate, expectedProfit: totalPayment - candidate.procurementCost - burnt * model.fuelCreditsPerUnitDistance }];
     }).sort((x, y) => y.expectedProfit - x.expectedProfit);
     const own = flownHere.at(0);
-    const best = own?.candidate ?? routed.at(0);
+    const best = routed.at(0);
     if (best === undefined) {
       const cheapest = sellers.reduce((x, y) => (y.price < x.price ? y : x));
       return unviable("unreachable route", { procurementMarket: cheapest.waypoint });
     }
-    const { volume, travelDistance, travelCost, procurementCost, expectedProfit } = best;
+    const judged = (chosen: typeof best): ContractEvaluation => {
+      const { volume, travelDistance, travelCost, procurementCost, expectedProfit } = chosen;
 
-    // A contract cycle docks, buys, flies and delivers — no survey, no
-    // extraction, no cooldown — so it is not charged the mining overhead.
-    const hours = cycleHours({
-      distance: travelDistance,
-      speedUnitsPerHour: model.speedUnitsPerHour,
-      overheadHours: model.transactOverheadHours,
-    });
+      // A contract cycle docks, buys, flies and delivers — no survey, no
+      // extraction, no cooldown — so it is not charged the mining overhead.
+      const hours = cycleHours({
+        distance: travelDistance,
+        speedUnitsPerHour: model.speedUnitsPerHour,
+        overheadHours: model.transactOverheadHours,
+      });
 
-    return {
-      ...(tank === 0 || fliesStops(ship) ? {} : { ownMode: own === undefined ? null : { expectedProfit: own.expectedProfit } }),
-      procurementMarket: best.waypoint,
-      expectedProfit,
-      cycleHours: hours,
-      travelDistance,
-      detail: {
-        contractId: contract.id,
-        tradeSymbol: deliverable.tradeSymbol,
-        unitsRequired,
-        trips,
-        // meta#472: the trades that take, each one tick. No price slope is counted (parked).
-        ...(volume === null ? {} : { purchases: purchasesNeeded(unitsRequired, ship.cargo.capacity, volume) }),
-        destinationWaypoint: deliverable.destinationSymbol,
-        procurementMarket: best.waypoint,
-        procurementPricePerUnit: best.price,
-        ...(best.readAt === undefined ? {} : { procurementPriceReadAt: best.readAt }),
-        procurementCost,
-        travelDistance,
-        travelCost,
-        cycleHours: hours,
-        totalPayment,
+      return {
+        procurementMarket: chosen.waypoint,
         expectedProfit,
-        model: modelSummary(model),
-      },
+        cycleHours: hours,
+        travelDistance,
+        detail: {
+          contractId: contract.id,
+          tradeSymbol: deliverable.tradeSymbol,
+          unitsRequired,
+          trips,
+          // meta#472: the trades that take, each one tick. No price slope is counted (parked).
+          ...(volume === null ? {} : { purchases: purchasesNeeded(unitsRequired, ship.cargo.capacity, volume) }),
+          destinationWaypoint: deliverable.destinationSymbol,
+          procurementMarket: chosen.waypoint,
+          procurementPricePerUnit: chosen.price,
+          ...(chosen.readAt === undefined ? {} : { procurementPriceReadAt: chosen.readAt }),
+          procurementCost,
+          travelDistance,
+          travelCost,
+          cycleHours: hours,
+          totalPayment,
+          expectedProfit,
+          model: modelSummary(model),
+        },
+      };
     };
+    if (tank === 0 || fliesStops(ship)) return judged(best);
+    return { ...judged(best), ownMode: own === undefined ? null : { expectedProfit: own.expectedProfit, evaluation: judged(own.candidate) } };
   }
 }

@@ -260,11 +260,17 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
       expired: true,
     });
   }
-  // Nor for a load that would arrive too late, flown in the ship's own mode (meta#545). An engine whose speed the stored
-  // ship does not say cannot be judged, and only the deadline itself counts.
+  // Nor where the contract cannot be delivered in time, flown in the ship's own mode (meta#545): every load still owed,
+  // this one and there and back for each further one, for a part of a contract pays nothing. An engine whose speed the
+  // stored ship does not say cannot be judged, and only the deadline itself counts.
   const speed = ship.engine?.speed;
   if (game !== undefined && speed !== undefined && speed > 0) {
-    const arrival = new Date(ctx.clock.now().getTime() + travelSeconds(ship.nav.flightMode, delivery, speed) * 1000);
+    const arrival = new Date(
+      ctx.clock.now().getTime() +
+        (2 * tripsFor(contract.unitsRequired - task.unitsDelivered, contractHold(ship.cargo, tradeSymbol)) - 1) *
+          travelSeconds(ship.nav.flightMode, delivery, speed) *
+          1000
+    );
     if (arrival.getTime() >= Date.parse(game.terms.deadline)) {
       return stay({
         task,

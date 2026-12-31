@@ -400,7 +400,8 @@ selling, the buyer after which the cycle has earned the most per hour (meta#393)
 - Buyers are taken in groups, and the first group with a buyer is ranked
   (meta#456): in one flight on the fuel aboard and can be left; over refuel stops
   and can be left; in one flight; over refuel stops. For a buyer over stops the
-  route length counts. A ship outside CRUISE, or without a tank, takes a
+  route length counts. A mining ship outside CRUISE with a tank takes a buyer
+  it can go on from before any other, where one is in reach (meta#545). A ship outside CRUISE, or without a tank, takes a
   direct flight only.
 - If no buyer comes out above 0, the largest amount wins instead of the best rate.
 - With no priced buyer in reach, a market that only lists the good counts at price 0, so the cheapest flight wins and
@@ -483,9 +484,10 @@ room, or some of the good to deliver, no trouble with a sale holds it up: it kee
 A sale failing for a passing reason (5xx, timeout, 429, a rejected credential) is tried three times first.
 With neither and no buyer, the contract is released, and for an hour the ship takes none while the same goods fill its
 hold. Nothing is jettisoned. Before every purchase, a contract whose deadline has passed is given back, not bought for
-(`contract_deadline_passed`), and so is one whose load would not arrive in time (`contract_deadline_unreachable`,
-meta#545): the flight to the delivery point in the ship's own mode, by the engine speed of the stored ship. A stored
-ship without one is judged on the deadline alone. Goods aboard stay, as above.
+(`contract_deadline_passed`), and so is one that cannot be delivered in time (`contract_deadline_unreachable`,
+meta#545): the flights of every load still owed (there, and back and there for each further one) in the ship's own mode,
+by the engine speed of the stored ship, for a part of a contract pays nothing. Every mode is judged so, CRUISE too. A
+stored ship without a speed is judged on the deadline alone. Goods aboard stay, as above.
 
 Each trip buys as much of the contract's good as the hold has room for,
 counting only that good toward what's still owed, and loops back to the market
@@ -1303,9 +1305,13 @@ Everything the implementation deliberately doesn't do yet, in one place.
   the distance (meta#490), the way out included, and the same figure is priced
   (meta#545). The flight mode is the operator's: the autopilot never changes it.
   Discovery judges the route as in CRUISE, so no flight mode declines a
-  contract. A ship in another mode accepts one only if it can fly every load and
-  the way out in that mode, at a profit there; else the offer stays unseen
-  (`contract_not_flyable`, once) for another ship or a later pass. Before a purchase a
+  contract: a decline rests on the CRUISE figures over every reachable market. A
+  ship in another mode accepts one only from a market it can fly every load (by
+  the room left in its hold) and the way out from, at a profit there; else the
+  offer stays unseen (`contract_not_flyable`, once per mode) and the tick's
+  discovery goes on to the next idle ship, as it does for a stuck one. That ship
+  does not judge the offer again for an hour unless it moved, its fuel, mode or
+  cargo changed. Before a purchase a
   contract ship checks that it can fly to the delivery point in its flight
   mode, with a full tank too. If it cannot, it buys nothing and gives the contract back (`delivery_out_of_range`), and is not
   offered it again for a while; goods already aboard stay aboard, the contract

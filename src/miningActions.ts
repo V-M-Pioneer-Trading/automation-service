@@ -3,7 +3,7 @@ import { listsGood } from "./miningSites";
 import { batchUnits, tradeVolumeOf } from "./tradeBatch";
 import { isMarketplace, storedRefuelPoints } from "./refuelPoints";
 import type { Outcome, Place } from "./routine";
-import { fuelAwareRoute, routeOut, toRouteWaypoints } from "./routeCost";
+import { exitInReach, fuelAwareRoute, routeOut, straightRoute, toRouteWaypoints } from "./routeCost";
 import { rankSellMarkets, type SellBuyer, type SellModel } from "./scoring";
 import type { ShipTask, TaskPhase } from "./shipTaskRepo";
 import type { EventPrefix, TaskContext, TickResult } from "./taskFsm";
@@ -230,6 +230,16 @@ async function chooseBuyer(
       exit === undefined
         ? buyers
         : buyers.filter((b) => tripOf(ship)(map, from.symbol, [b.waypoint, exit], ship.fuel.current, ship.fuel.capacity) !== null);
+    // meta#545: a mining ship takes a buyer it can go on from before any other, where one is in reach.
+    if (exit === undefined && ship.fuel.capacity !== 0) {
+      const onward = rank(
+        buyers.filter((b) => {
+          const leg = straightRoute(ship.nav.flightMode, map, from.symbol, b.waypoint, ship.fuel.current, ship.fuel.capacity);
+          return leg !== null && exitInReach(map, b.waypoint, leg.fuelLeft, ship.nav.flightMode);
+        })
+      );
+      if (onward.best !== null) return { ...onward, fuelRateSource: model.fuelRateSource };
+    }
     return { ...rank(flyable), fuelRateSource: model.fuelRateSource };
   }
   // meta#456: the first group with a buyer wins, in the order written here; `oneFlight` is the rule of meta#393.

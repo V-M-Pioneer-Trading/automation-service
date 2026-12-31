@@ -208,7 +208,7 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[], rea
     // back against it. Going on with it (`continuable`) and every other ship still count it.
     const replacing =
       taskContract !== null && interrupted.has(symbol)
-        ? { ...context, committedCredits: await contracts.committedSpend(copy.filter((s) => s.symbol !== symbol)) }
+        ? { ...context, committedCredits: await contracts.committedSpend(copy.filter((s) => s.symbol !== symbol), context.model.fuelCreditsPerUnitDistance) }
         : context;
     // `evaluateShip` drops the kinds `cannotDo` refuses itself, by the rule `assignTarget` masks them with (meta#198).
     const { current, options, offOptions, proposal: planned } = planner.evaluateShip({ ship, task, taskContract, context: replacing, accepted: offered, marketIntel: intel, claimedMarkets: claimedMarkets(rows, symbol, copy), now, interrupted: interrupted.has(symbol) });

@@ -10,7 +10,7 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 
 ## Ships outside CRUISE do not strand (meta#545)
 
-- Every flight mode refuels before departure where the trip needs it, needs a way out, and has its fuel priced at what it burns. A contract is not accepted by a ship that cannot fly it in its mode, and nothing is bought for a load that would arrive after the deadline.
+- Every flight mode refuels before departure where the trip needs it, needs a way out, and has its fuel priced at what it burns. A contract is not accepted by a ship that cannot fly it in its mode, and nothing is bought for a contract that cannot be delivered in time.
 
 ## Markets come from market-service (meta#480)
 
