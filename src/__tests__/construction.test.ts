@@ -46,16 +46,19 @@ describe("the construction project of a system (meta#588)", () => {
     world = new ConstructionWorld();
     await world.start();
     clock = new FakeClock(T0);
-    app = createTestApp(pool, clock, {
+    app = appNow();
+    await autopilotRestored(app);
+    world.site = { isComplete: false, readAt: hoursBefore(1), materials: [material("FAB_MATS", 100, 40)] };
+  });
+
+  const appNow = () =>
+    createTestApp(pool, clock, {
       navigationServiceUrl: world.url,
       agentServiceUrl: world.url,
       fleetServiceUrl: world.url,
       schedulerIntervalMs: 1_000_000_000,
       replanIntervalMs: 1_000_000_000,
     });
-    await autopilotRestored(app);
-    world.site = { isComplete: false, readAt: hoursBefore(1), materials: [material("FAB_MATS", 100, 40)] };
-  });
 
   afterEach(async () => {
     await stopBackgroundSchedulers(app);
@@ -159,20 +162,53 @@ describe("the construction project of a system (meta#588)", () => {
     await world.start();
   });
 
-  it("measures what was supplied in the last 6 hours from the changes of the stored count", async () => {
-    world.site = { isComplete: false, readAt: hoursBefore(9), materials: [material("FAB_MATS", 100, 10)] };
-    expect((await only()).supplied).toEqual({ units: 0, since: hoursBefore(6) });
+  /** The stored site shows `fulfilled` as read `hoursAgo`, and the project is read. */
+  const look = async (hoursAgo: number, fulfilled: number) => {
+    world.site = { isComplete: false, readAt: hoursBefore(hoursAgo), materials: [material("FAB_MATS", 1000, fulfilled)] };
+    return (await only()).supplied;
+  };
 
-    world.site = { isComplete: false, readAt: hoursBefore(2), materials: [material("FAB_MATS", 100, 40)] };
-    expect((await only()).supplied).toEqual({ units: 30, since: hoursBefore(6) });
+  it("measures what was supplied in the last 6 hours from the changes of the stored count", async () => {
+    await look(8, 10);
+    await look(3, 10);
+
+    expect(await look(1, 45)).toEqual({ units: 35, since: hoursBefore(6) });
+  });
+
+  it("books a rise after a gap from when the count was last seen, over a restart too", async () => {
+    await look(72, 10);
+    await stopBackgroundSchedulers(app);
+    app = appNow();
+    await autopilotRestored(app);
+
+    expect(await look(1, 500)).toEqual({ units: 490, since: hoursBefore(72) });
+  });
+
+  it("counts from the last time an unchanged count was seen, where that was before the window", async () => {
+    await look(9, 40);
+    await look(7, 40);
+
+    expect(await look(1, 45)).toEqual({ units: 5, since: hoursBefore(7) });
+  });
+
+  it("says nothing of a site nobody read within the window", async () => {
+    expect(await look(9, 10)).toBeNull();
+    expect(await look(9, 10)).toBeNull();
+  });
+
+  it("starts over where the count fell", async () => {
+    await look(9, 10);
+    await look(8, 90);
+
+    expect(await look(7, 30)).toBeNull();
+    expect(await look(1, 40)).toEqual({ units: 10, since: hoursBefore(7) });
+    expect(await look(0.5, 5)).toEqual({ units: 0, since: hoursBefore(0.5) });
+    expect(await look(0.25, 8)).toEqual({ units: 3, since: hoursBefore(0.5) });
   });
 
   it("counts supplies only from the first time it saw the site, and says since when", async () => {
-    world.site = { isComplete: false, readAt: hoursBefore(2), materials: [material("FAB_MATS", 100, 40)] };
-    await read();
-    world.site = { isComplete: false, readAt: hoursBefore(1), materials: [material("FAB_MATS", 100, 45)] };
-
-    expect((await only()).supplied).toEqual({ units: 5, since: hoursBefore(2) });
+    expect(await look(2, 40)).toEqual({ units: 0, since: hoursBefore(2) });
+    expect(await look(1, 45)).toEqual({ units: 5, since: hoursBefore(2) });
   });
 
   it("stores the number of ships, reads it back and makes one event per change with the actor", async () => {

@@ -28,8 +28,9 @@ function requireSystem(systemSymbol: string): void {
 export class ConstructionController extends Controller {
   /**
    * The system's construction project, null in a system without a site: what is built, each material with its state, the
-   * least the rest costs, what was supplied in the last 6 hours (from changes of the stored count; `since` says from when
-   * that was watched) and how many ships are set on it. From stored data only: never a game call.
+   * least the rest costs, what was supplied in the last 6 hours and how many ships are set on it. `supplied` comes from
+   * changes of the stored count, up to the site's `readAt`. Its `since` can be older than 6 hours: a rise found after
+   * nobody read the site counts from when the earlier count was last seen. Null where nobody read it within the 6 hours. From stored data only: never a game call.
    */
   @Extension("x-auth", "public")
   @Get("{systemSymbol}")

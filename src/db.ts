@@ -331,7 +331,7 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   `);
 
   // A construction site as a project (meta#588, construction.ts): the operator's number of ships per system, and each
-  // supplied count with the time of the site read that first showed it. Both go on a game reset.
+  // supplied count with the times of the site reads that first and last showed it. Both go on a game reset.
   await pool.query(`
     CREATE TABLE IF NOT EXISTS construction_setting (
       system_symbol TEXT PRIMARY KEY,
@@ -344,6 +344,7 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
       trade_symbol TEXT NOT NULL,
       fulfilled INTEGER NOT NULL,
       read_at TIMESTAMPTZ NOT NULL,
+      seen_at TIMESTAMPTZ NOT NULL,
       PRIMARY KEY (waypoint, trade_symbol, fulfilled)
     )
   `);

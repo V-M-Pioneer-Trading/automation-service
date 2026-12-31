@@ -20,7 +20,11 @@ export const SUPPLY_WINDOW_HOURS = 6;
 export const siteOf = (waypoints: WaypointSummary[]): WaypointSummary | undefined =>
   waypoints.filter((w) => w.isUnderConstruction === true).sort((a, b) => a.symbol.localeCompare(b.symbol))[0];
 
-/** Units supplied since `since`: the start of the window, or later where the site was first seen later. */
+/**
+ * Units supplied between `since` and the project's `readAt`. `since` is the start of the 6 hour window where the count
+ * there is known; else the last time the count before the rise was seen (older than the window, after a gap), or the
+ * first time the site was seen.
+ */
 export interface ConstructionSupplied {
   units: number;
   since: string;
@@ -52,14 +56,27 @@ export class ConstructionRepo {
     });
   }
 
-  /** Keeps each supplied count with the time of the site read that first showed it. */
+  /**
+   * Keeps each supplied count with the times of the site reads that first and last showed it. Counts only grow, so a
+   * lower one than an earlier read showed starts the material over.
+   */
   async record(waypoint: string, site: Pick<ConstructionSite, "readAt" | "materials">): Promise<void> {
-    await this.pool.query(
-      `INSERT INTO construction_sample (waypoint, trade_symbol, fulfilled, read_at)
-       SELECT $1, symbol, fulfilled, $4 FROM unnest($2::text[], $3::int[]) AS m(symbol, fulfilled)
-       ON CONFLICT DO NOTHING`,
-      [waypoint, site.materials.map((m) => m.tradeSymbol), site.materials.map((m) => m.fulfilled), site.readAt]
-    );
+    const values = [waypoint, site.materials.map((m) => m.tradeSymbol), site.materials.map((m) => m.fulfilled), site.readAt];
+    await withTransaction(this.pool, async (client) => {
+      await client.query(
+        `DELETE FROM construction_sample s USING construction_sample higher, unnest($2::text[], $3::int[]) AS m(symbol, fulfilled)
+         WHERE s.waypoint = $1 AND s.trade_symbol = m.symbol AND higher.waypoint = $1 AND higher.trade_symbol = m.symbol
+           AND higher.fulfilled > m.fulfilled AND higher.seen_at < $4`,
+        values
+      );
+      await client.query(
+        `INSERT INTO construction_sample AS s (waypoint, trade_symbol, fulfilled, read_at, seen_at)
+         SELECT $1, symbol, fulfilled, $4, $4 FROM unnest($2::text[], $3::int[]) AS m(symbol, fulfilled)
+         ON CONFLICT (waypoint, trade_symbol, fulfilled) DO UPDATE
+           SET read_at = LEAST(s.read_at, EXCLUDED.read_at), seen_at = GREATEST(s.seen_at, EXCLUDED.seen_at)`,
+        values
+      );
+    });
   }
 
   /** Every site a count was ever kept of. */
@@ -68,16 +85,21 @@ export class ConstructionRepo {
     return rows.map((r) => r.waypoint);
   }
 
-  /** `fulfilled` now, less what it was when the window began (or when first seen, if that was later). */
+  /**
+   * `fulfilled` now, less the newest count first seen at or before the window began (or the first ever seen). Null where
+   * that is the count now and nobody saw it within the window: nothing is known of the window then.
+   */
   async supplied(waypoint: string, tradeSymbol: string, fulfilled: number, windowStart: Date): Promise<ConstructionSupplied | null> {
-    const { rows } = await this.pool.query<{ fulfilled: number; read_at: Date }>(
-      "SELECT fulfilled, read_at FROM construction_sample WHERE waypoint = $1 AND trade_symbol = $2 ORDER BY fulfilled",
+    const { rows } = await this.pool.query<{ fulfilled: number; read_at: Date; seen_at: Date }>(
+      "SELECT fulfilled, read_at, seen_at FROM construction_sample WHERE waypoint = $1 AND trade_symbol = $2 ORDER BY read_at, fulfilled",
       [waypoint, tradeSymbol]
     );
     if (rows.length === 0) return null;
     const before = rows.filter((r) => r.read_at <= windowStart).pop();
-    const base = before ?? rows[0];
-    return { units: Math.max(0, fulfilled - base.fulfilled), since: (before === undefined ? base.read_at : windowStart).toISOString() };
+    if (before === undefined) return { units: Math.max(0, fulfilled - rows[0].fulfilled), since: rows[0].read_at.toISOString() };
+    const watched = before.seen_at >= windowStart;
+    if (!watched && before.fulfilled >= fulfilled) return null;
+    return { units: Math.max(0, fulfilled - before.fulfilled), since: (watched ? windowStart : before.seen_at).toISOString() };
   }
 }
 

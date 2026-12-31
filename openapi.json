@@ -732,7 +732,7 @@
         "additionalProperties": true
       },
       "ConstructionSupplied": {
-        "description": "Units supplied since `since`: the start of the window, or later where the site was first seen later.",
+        "description": "Units supplied between `since` and the project's `readAt`. `since` is the start of the 6 hour window where the count\nthere is known; else the last time the count before the rise was seen (older than the window, after a gap), or the\nfirst time the site was seen.",
         "properties": {
           "units": {
             "type": "number",
@@ -2143,7 +2143,7 @@
             }
           }
         },
-        "description": "The system's construction project, null in a system without a site: what is built, each material with its state, the\nleast the rest costs, what was supplied in the last 6 hours (from changes of the stored count; `since` says from when\nthat was watched) and how many ships are set on it. From stored data only: never a game call.",
+        "description": "The system's construction project, null in a system without a site: what is built, each material with its state, the\nleast the rest costs, what was supplied in the last 6 hours and how many ships are set on it. `supplied` comes from\nchanges of the stored count, up to the site's `readAt`. Its `since` can be older than 6 hours: a rise found after\nnobody read the site counts from when the earlier count was last seen. Null where nobody read it within the 6 hours. From stored data only: never a game call.",
         "tags": [
           "construction"
         ],

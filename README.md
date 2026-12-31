@@ -1038,8 +1038,9 @@ not limited.
 | `PUT /construction/:systemSymbol/ships` | `{ ships: 0..5 }` (default 0). `construction_ships_changed` with the actor, only on a change. A game reset sets it back to 0. |
 
 A material is sold where a stored market row prices it; a tie goes to the first market symbol. `supplied` comes from
-changes of the stored site's counts, kept with the time of the site read that first showed them, so it starts when the
-service first saw the site (`since`).
+changes of the stored site's counts, kept with the times of the site reads that first and last showed them. It counts up
+to the site's `readAt`. `since` is 6 hours ago, or older where a rise is found after a gap (from when the earlier count
+was last seen), or later where the site was first seen later; `null` where nobody read the site within the 6 hours.
 
 While the number is above 0 and the autopilot is **armed** (Live or Shadow; never paused, aborted or disarmed), the
 service asks navigation-service to read the site again: at most once per system every 5 minutes, not while the stored
