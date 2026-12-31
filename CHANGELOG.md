@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## A construction site is a project (meta#588)
+
+- New `GET /construction/:system` and `PUT /construction/:system/ships`; new tables `construction_setting`, `construction_sample`. No ship works on a site yet (meta#589).
+
 ## No trade is larger than the market's trade volume (meta#472)
 
 - Purchases and sales are split into batches of the trade volume, one a tick; the reserve floor is checked before every purchase; a decline for it reads `reserve-floor`.

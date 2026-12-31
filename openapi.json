@@ -701,6 +701,212 @@
         "type": "object",
         "additionalProperties": true
       },
+      "ConstructionSeller": {
+        "properties": {
+          "waypoint": {
+            "type": "string"
+          },
+          "price": {
+            "type": "number",
+            "format": "double",
+            "description": "The stored purchase price of one unit."
+          },
+          "readAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "When a ship of ours last read this market in person; null when none did."
+          },
+          "leastCost": {
+            "type": "number",
+            "format": "double",
+            "description": "The units still needed at this price."
+          }
+        },
+        "required": [
+          "waypoint",
+          "price",
+          "readAt",
+          "leastCost"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ConstructionSupplied": {
+        "description": "Units supplied between `since` and the project's `readAt`. `since` is the start of the 6 hour window where the count\nthere is known; else the last time the count before the rise was seen (older than the window, after a gap), or the\nfirst time the site was seen.",
+        "properties": {
+          "units": {
+            "type": "number",
+            "format": "double"
+          },
+          "since": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "units",
+          "since"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ConstructionMaterial": {
+        "properties": {
+          "tradeSymbol": {
+            "type": "string"
+          },
+          "required": {
+            "type": "number",
+            "format": "double"
+          },
+          "fulfilled": {
+            "type": "number",
+            "format": "double"
+          },
+          "remaining": {
+            "type": "number",
+            "format": "double"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "sold",
+              "no-seller",
+              "unknown"
+            ],
+            "description": "`sold`: in this system. `no-seller`: among the markets read, and all are. `unknown`: none found, some unread."
+          },
+          "seller": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ConstructionSeller"
+              }
+            ],
+            "nullable": true,
+            "description": "Set when `sold`."
+          },
+          "unreadMarkets": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Set when `unknown`: how many markets of the system have no stored prices."
+          },
+          "supplied": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ConstructionSupplied"
+              }
+            ],
+            "nullable": true,
+            "description": "Null when nobody read the site within the last 6 hours."
+          }
+        },
+        "required": [
+          "tradeSymbol",
+          "required",
+          "fulfilled",
+          "remaining",
+          "state",
+          "seller",
+          "unreadMarkets",
+          "supplied"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ConstructionProject": {
+        "properties": {
+          "waypoint": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "What it builds: the waypoint's type."
+          },
+          "readAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "When the stored site was read; null when nobody read it, and then there are no numbers."
+          },
+          "materials": {
+            "items": {
+              "$ref": "#/components/schemas/ConstructionMaterial"
+            },
+            "type": "array"
+          },
+          "leastCost": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "notInCost": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "Materials still needed that `leastCost` leaves out, having no seller."
+          }
+        },
+        "required": [
+          "waypoint",
+          "type",
+          "readAt",
+          "materials",
+          "leastCost",
+          "notInCost"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ConstructionAnswer": {
+        "properties": {
+          "systemSymbol": {
+            "type": "string"
+          },
+          "systemStored": {
+            "type": "boolean",
+            "description": "False when the system's waypoints are not stored: whether it has a site is then not known."
+          },
+          "ships": {
+            "type": "number",
+            "format": "double",
+            "description": "Ships set to work on the site, 0 to 5."
+          },
+          "project": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ConstructionProject"
+              }
+            ],
+            "nullable": true,
+            "description": "Null in a system without a site."
+          }
+        },
+        "required": [
+          "systemSymbol",
+          "systemStored",
+          "ships",
+          "project"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ConstructionShipsAnswer": {
+        "properties": {
+          "systemSymbol": {
+            "type": "string"
+          },
+          "ships": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "systemSymbol",
+          "ships"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
       "AutopilotStatus": {
         "type": "string",
         "enum": [
@@ -1905,6 +2111,69 @@
         "x-auth": "public"
       }
     },
+    "/api/automation/v1/construction/{systemSymbol}": {
+      "get": {
+        "operationId": "ConstructionProject",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConstructionAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "not a system symbol",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "a store the project reads did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "too many reads are waiting: Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "The system's construction project, null in a system without a site: what is built, each material with its state, the\nleast the rest costs, what was supplied in the last 6 hours and how many ships are set on it. `supplied` comes from\nchanges of the stored count, up to the site's `readAt`. Its `since` can be older than 6 hours: a rise found after\nnobody read the site counts from when the earlier count was last seen. Null where nobody read it within the 6 hours. From stored data only: never a game call.",
+        "tags": [
+          "construction"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "systemSymbol",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-auth": "public"
+      }
+    },
     "/api/automation/v1/autopilot/status": {
       "get": {
         "operationId": "Status",
@@ -3052,6 +3321,75 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 1000
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/automation/v1/construction/{systemSymbol}/ships": {
+      "put": {
+        "operationId": "SetConstructionShips",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConstructionShipsAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ships must be a whole number from 0 to 5; not a system symbol",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "How many ships work on the system's site, 0 to 5, 0 by default. The body is `{ \"ships\": number }`. An event only when\nit changes. While it is above 0 and the autopilot is armed, the service reads the site again at most every 5 minutes.",
+        "tags": [
+          "construction"
+        ],
+        "security": [
+          {
+            "clerk": [
+              "fleet:control"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "systemSymbol",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-auth": "fleet:control",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "ships"
+                ],
+                "properties": {
+                  "ships": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 5
                   }
                 }
               }

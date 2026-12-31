@@ -346,6 +346,25 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
     )
   `);
 
+  // A construction site as a project (meta#588, construction.ts): the operator's number of ships per system, and each
+  // supplied count with the times of the site reads that first and last showed it. Both go on a game reset.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS construction_setting (
+      system_symbol TEXT PRIMARY KEY,
+      ships SMALLINT NOT NULL CHECK (ships BETWEEN 0 AND 5)
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS construction_sample (
+      waypoint TEXT NOT NULL,
+      trade_symbol TEXT NOT NULL,
+      fulfilled INTEGER NOT NULL,
+      read_at TIMESTAMPTZ NOT NULL,
+      seen_at TIMESTAMPTZ NOT NULL,
+      PRIMARY KEY (waypoint, trade_symbol, fulfilled)
+    )
+  `);
+
   // Returned rather than logged here: db.ts has no event log and the caller
   // does. See `KnobClamp` for why a silent clamp is worth an audit entry.
   return knobClamps;
