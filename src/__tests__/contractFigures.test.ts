@@ -124,6 +124,16 @@ describe("contract figures (meta#607)", () => {
       expect(judge([market("NEAR", 100, "2026-06-01T00:00:01Z")], {}, ship(), { NEAR: { ...seen, at } as SeenPrice })).toHaveLength(1);
     });
 
+    // NEAR: 40 units, 20 of fuel, 100 credits of it.
+    it.each([
+      ["nothing is bought yet: the whole contract, break even included", { goodsSpent: 0 }, 1],
+      ["goods were bought: the rest against what is still to come, not the whole", { goodsSpent: 1, onFulfilled: 4_101 }, 1],
+      ["goods were bought and the rest costs exactly what is still to come", { goodsSpent: 1, onFulfilled: 4_100 }, 0],
+      ["goods were bought and the row does not know what is still to come", { goodsSpent: 1 }, 0],
+    ])("judges where %s", (_what, figures, kept) => {
+      expect(judge([market("NEAR", 100)], { totalPayment: 4_101, ...figures })).toHaveLength(kept);
+    });
+
     it("never takes a stored row without a price for free", () => {
       expect(judge([market("NEAR", null as unknown as number)])).toHaveLength(0);
     });

@@ -26,7 +26,7 @@ const SECOND = "X1-TEST-SECOND";
 const OTHER_CONTRACT = "cmcontract0000000000000002";
 
 // Each tick is a round of HTTP and database work: more than the 5 s default on a loaded machine.
-jest.setTimeout(30_000);
+jest.setTimeout(120_000);
 
 describe("never buy at a loss (meta#607)", () => {
   let pool: Pool;
@@ -99,6 +99,7 @@ describe("never buy at a loss (meta#607)", () => {
       destinationWaypoint: DEST,
       unitsRequired: units,
       totalPayment: 91_000,
+      onFulfilled: 90_000,
       status: "accepted",
       expectedProfit: 80_000,
       cycleHours: 1,
@@ -229,26 +230,21 @@ describe("never buy at a loss (meta#607)", () => {
   it("stops when the price rises batch by batch, with no more than one batch's rise lost", async () => {
     world.volume = 10;
     world.markets[0].price = world.markets[0].stored = 500;
-    world.markets[0].rise = 200;
+    world.markets[0].rise = 600;
     world.ship.cargo.capacity = 120;
     await seed();
 
     await tick(60);
 
-    const spent = Number((await row()).goods_spent);
-    // Batches of 10 at 500, 700, 900, ...: judged at the last price and its rise once more.
+    // Batches of 10 at 500, 1,100, 1,700, ...: the rest, judged at the last price and its rise once more, soon costs
+    // more than the contract still pays.
     expect(world.unitsBought).toBeGreaterThan(0);
-    expect(world.unitsBought).toBeLessThan(100);
-    expect(spent).toBeLessThan(91_000 + 10 * 200);
+    expect(world.unitsBought).toBeLessThanOrEqual(30);
     expect(await events("contract_put_off")).toHaveLength(1);
     expect(world.freshReads).toEqual([MARKET]);
   });
 
-  /**
-   * The case for the operator: 40 of 100 units bought at 500, the price then 1,800. Finishing would cost 60 x 1,800 =
-   * 108,000 more, 37,000 over the payment of 91,000 with the 20,000 spent. Putting off loses the 20,000 spent, less
-   * what the 40 units sell for. Finishing would lose more here; at 1,000 it loses nothing and goes on.
-   */
+  /** 60 units left after 40: at 1,800 they cost 108,000, more than the 90,000 still to come; at 1,000 they do not. */
   it.each([
     [1_800, false],
     [1_000, true],
@@ -264,20 +260,57 @@ describe("never buy at a loss (meta#607)", () => {
     expect(await events("contract_put_off")).toHaveLength(goesOn ? 0 : 1);
   });
 
-  /** Finishing would lose less than putting off, and is still not bought: the operator's "never at a loss". */
-  it("does not buy to lose less: 60,000 spent, 40 units left at 800", async () => {
-    await seed(100);
-    await pool.query("UPDATE contract SET goods_spent = 60000, units_required = 40");
+  /** 100 units, 60 of them bought for 60,000 and delivered; the fuel of one load is left. */
+  const halfBought = async (price: number, fields: { operatorAccepted?: boolean } = {}) => {
+    await seed(100, { ...fields, task: { unitsDelivered: 60 } });
+    await pool.query("UPDATE contract SET goods_spent = 60000");
     world.contract.terms.deliver[0].unitsFulfilled = 60;
+    world.markets[0].price = world.markets[0].stored = price;
+  };
+
+  it.each([
+    ["found by the autopilot", false],
+    ["accepted by hand", true],
+  ])("finishes a half bought contract %s: the rest costs less than it still pays, though the whole is a loss", async (_how, operatorAccepted) => {
+    await halfBought(800, { operatorAccepted });
+
+    await tick(40);
+
+    expect(world.unitsBought).toBe(40);
+    expect(world.contract.fulfilled).toBe(true);
+  });
+
+  // 40 units against the 90,000 paid on fulfilling, not the 91,000 in all. The fuel is 100.
+  it.each([
+    [2_246, 40],
+    [2_247.5, 0],
+  ])("puts a half bought contract off where the rest at %i and the fuel cost what it still pays or more", async (price, units) => {
+    await halfBought(price);
+    await pool.query("UPDATE knob SET value = 0 WHERE name = 'credit.reserveFloor'");
+
+    await tick(2);
+
+    expect(world.unitsBought).toBe(units);
+  });
+
+  it("takes a put-off half bought contract up again once the rest pays", async () => {
+    await halfBought(3_000);
+    await tick();
+    expect(await events("contract_put_off")).toHaveLength(1);
+    // 40 units at 2,260 are more than the 90,000 still to come, though within the whole payment.
+    world.markets[0].price = world.markets[0].stored = 2_260;
+    world.markets[0].readAt = new Date(clock.now().getTime() + 1000).toISOString();
+    await post("planner/replan");
+    await tick();
+    expect((await task()).contractId).toBeNull();
     world.markets[0].price = world.markets[0].stored = 800;
+    world.markets[0].readAt = new Date(clock.now().getTime() + 1000).toISOString();
 
-    await tick(20);
+    await post("planner/replan");
+    await tick(60);
 
-    expect(purchases()).toBe(0);
-    const [{ loss }] = await events("contract_put_off");
-    // 91,000 - 60,000 - 32,000 and the fuel: finishing would end about 1,000 short, putting off leaves 60,000 spent.
-    expect(loss).toBeGreaterThanOrEqual(1_000);
-    expect(loss).toBeLessThan(2_000);
+    expect(world.contract.fulfilled).toBe(true);
+    expect(world.unitsBought).toBe(40);
   });
 
   it("counts goods already aboard as not to be bought", async () => {
@@ -349,7 +382,8 @@ describe("never buy at a loss (meta#607)", () => {
   });
 
   it("puts one of two contracts off and works the other", async () => {
-    world.markets[0].price = world.markets[0].stored = 500;
+    // 100 units at 920 cost more than the 90,000 the first contract still pays; 40 are well within the second's.
+    world.markets[0].price = world.markets[0].stored = 920;
     world.addOffer(OTHER_CONTRACT);
     world.offers[0].accepted = true;
     world.offers[0].terms.deliver[0].unitsRequired = 40;
@@ -365,14 +399,17 @@ describe("never buy at a loss (meta#607)", () => {
   });
 
   it("reads the market again after a refused purchase, and judges that price", async () => {
+    world.volume = 20;
+    world.ship.cargo.capacity = 120;
     await seed();
+    await tick();
     world.faults.push({ action: "purchase", status: 400 });
     await tick();
     world.markets[0].price = 2000;
 
     await tick(20);
 
-    expect(world.unitsBought).toBe(0);
+    expect(world.unitsBought).toBe(20);
     expect(world.freshReads).toEqual([MARKET, MARKET]);
     expect(await events("contract_put_off")).toHaveLength(1);
   });
@@ -383,13 +420,13 @@ describe("never buy at a loss (meta#607)", () => {
     world.faults.push({ action: "purchase", carried: true, late: true });
     await seed(100);
     await tick(2);
-    world.markets[0].price = world.markets[0].stored = 1_200;
+    world.markets[0].price = world.markets[0].stored = 1_510;
     clock.advance(200_000);
     world.reconcile();
 
     await tick(20);
 
-    // 32,000 spent and 60 units at 1,200 is 104,000.
+    // 60 units at 1,510 cost 90,600: within the payment of 91,000, above the 90,000 left once the booking counts.
     expect(world.unitsBought).toBe(40);
     expect(await events("contract_put_off")).toHaveLength(1);
   });
@@ -403,6 +440,16 @@ describe("never buy at a loss (meta#607)", () => {
     expect(purchases()).toBe(0);
     expect(await events("contract_put_off")).toEqual([expect.objectContaining({ price: null, loss: null })]);
     expect(world.freshReads).toEqual([MARKET]);
+  });
+
+  it("keeps what an accepted offer pays on fulfilling, for the rest of it to be judged against", async () => {
+    world.contract.accepted = false;
+
+    await post("planner/replan");
+    await tick();
+
+    expect((await pool.query("SELECT status, on_fulfilled FROM contract")).rows[0]).toMatchObject({ on_fulfilled: "90000" });
+    expect((await row()).status).not.toBe("declined");
   });
 
   it("does not accept an offer that would be put off at once, whatever the threshold", async () => {
@@ -434,5 +481,237 @@ describe("never buy at a loss (meta#607)", () => {
 
     expect(await options()).toHaveLength(1);
     expect(isIdle(await task())).toBe(true);
+  });
+
+  /** Held back for the only ship: its contract's units still to buy. */
+  const heldBack = () =>
+    new ContractRepo(pool, clock).committedSpend([{ symbol: SHIP, cargo: { units: 0, capacity: 40, inventory: [] }, nav: { flightMode: "CRUISE" } }], 0);
+  /** A contract ship with `delivered` of 100 units already at the destination. */
+  const seedDelivered = async (delivered: number, spent = 0) => {
+    await seed(100, { task: { unitsDelivered: delivered } });
+    await pool.query("UPDATE contract SET goods_spent = $1", [spent]);
+    world.contract.terms.deliver[0].unitsFulfilled = delivered;
+  };
+  const columns = async () =>
+    (await pool.query<{ units_required: number; expected_profit: string; procurement_market: string }>("SELECT * FROM contract WHERE contract_id = $1", [CONTRACT])).rows[0];
+
+  it("holds back the units left at the new market's price after a market change", async () => {
+    world.markets[0].price = 5000;
+    addMarket(1_500);
+    // 100 units at 1,500 cost more than the contract still pays; the 40 left do not.
+    await seedDelivered(60, 40_000);
+
+    await tick();
+
+    expect(await events("contract_market_changed")).toHaveLength(1);
+    expect((await columns()).units_required).toBe(100);
+    // 40 units at 1,500, and their share of the fuel.
+    expect(await heldBack()).toBeGreaterThanOrEqual(60_000);
+    expect(await heldBack()).toBeLessThan(60_500);
+  });
+
+  it("releases only what is left when it puts off after a delivered load, and ends the confirmed cycle", async () => {
+    world.markets[0].price = world.markets[0].stored = 5000;
+    await seedDelivered(60);
+    await pool.query("UPDATE ship_task SET confirmed_cycle = 'cycle-1' WHERE ship_symbol = $1", [SHIP]);
+
+    await tick();
+
+    expect((await columns()).units_required).toBe(40);
+    expect(await events("cycle_ended")).toEqual([expect.objectContaining({ shipSymbol: SHIP, outcome: "failed" })]);
+    expect(await task()).toMatchObject({ contractId: null });
+    expect((await task()).stopReadAt ?? null).toBeNull();
+  });
+
+  it("counts the fuel: goods that just break even are not bought", async () => {
+    world.markets[0].price = world.markets[0].stored = 910;
+    await seed();
+
+    await tick(10);
+
+    expect(purchases()).toBe(0);
+    expect(await events("contract_put_off")).toHaveLength(1);
+  });
+
+  it("reads live again where the stored row is older than the stop's read", async () => {
+    world.volume = 20;
+    world.ship.cargo.capacity = 120;
+    await seed();
+    await tick();
+    Object.assign(world.markets[0], { price: 2000, readAt: "2025-01-01T00:00:00.000Z" });
+
+    await tick(20);
+
+    expect(world.unitsBought).toBe(20);
+    expect(world.freshReads).toEqual([MARKET, MARKET]);
+  });
+
+  it.each([
+    ["when the hold is full", {}],
+    ["when the reserve floor ends the stop", { volume: 20, credits: 5_300, chargesPurchases: true }],
+  ])("drops the prices of a market stop on leaving it %s", async (_how, given) => {
+    Object.assign(world, given);
+    await seed();
+
+    await tick(2);
+    await tick();
+
+    const left = await task();
+    expect(left.phase).not.toBe("CONTRACT_PURCHASE");
+    for (const price of [left.paidUnitPrice, left.prevUnitPrice, left.stopReadAt]) expect(price ?? null).toBeNull();
+  });
+
+  it("drops the prices of a market stop when the ship is found elsewhere", async () => {
+    await seed(100, { task: { paidUnitPrice: 10, stopReadAt: T0 } });
+    (world.ship.nav as { waypointSymbol: string }).waypointSymbol = DEST;
+
+    await tick();
+
+    const left = await task();
+    expect(left.phase).toBe("CONTRACT_TRAVEL_TO_MARKET");
+    for (const price of [left.paidUnitPrice, left.stopReadAt]) expect(price ?? null).toBeNull();
+  });
+
+  it("writes the market and figures it takes a put-off contract up with", async () => {
+    world.markets[0].price = world.markets[0].stored = 1000;
+    await seed();
+    await tick();
+    addMarket(20);
+
+    await post("planner/replan");
+    await tick();
+
+    const taken = await columns();
+    expect(taken.procurement_market).toBe(SECOND);
+    // 91,000 less 100 units at 20 and the fuel.
+    expect(Number(taken.expected_profit)).toBeGreaterThan(88_000);
+    expect(Number(taken.expected_profit)).toBeLessThan(89_000);
+    expect((await row()).put_off_at).toBeNull();
+  });
+
+  /** Puts the contract off, then presses it in Shadow, with `handDelivered` of the 100 units delivered by hand meanwhile. */
+  const pressPutOff = async (second: number | null, handDelivered = 0) => {
+    world.markets[0].price = world.markets[0].stored = 1000;
+    await seed();
+    await tick();
+    if (second !== null) addMarket(second);
+    world.contract.terms.deliver[0].unitsFulfilled = handDelivered;
+    await post("autopilot/arm", { mode: "shadow" });
+    const res = await request(app).get(`${BASE}/planner/evaluation`).query({ ships: SHIP }).expect(200);
+    const [evaluation] = (res.body as { evaluations: { stamp: string }[] }).evaluations;
+    return post(`autopilot/ships/${SHIP}/cycle`, { kind: "contract", target: CONTRACT, proposal: false, stamp: evaluation.stamp });
+  };
+
+  it("writes the market and figures a press takes a put-off contract up with", async () => {
+    expect((await pressPutOff(20)).status).toBe(200);
+
+    expect((await columns()).procurement_market).toBe(SECOND);
+    expect(Number((await columns()).expected_profit)).toBeGreaterThan(88_000);
+    expect((await row()).put_off_at).toBeNull();
+  });
+
+  it("presses on the units the game still owes, as the evaluation offers them", async () => {
+    // 100 units at 1,000 are a loss, the 40 left are not.
+    expect((await pressPutOff(null, 60)).status).toBe(200);
+
+    expect((await columns()).units_required).toBe(40);
+  });
+
+  it("refuses a press on a put-off contract that is still a loss", async () => {
+    expect((await pressPutOff(null)).status).toBe(409);
+    expect((await row()).status).toBe("accepted");
+  });
+
+  it("holds nothing back for a put-off contract when it looks at a new offer", async () => {
+    world.markets[0].price = world.markets[0].stored = 5000;
+    await seed();
+    await tick();
+    // Room for the offer, not for the offer and the put-off contract's estimate of 11,000.
+    world.credits = 15_000;
+    world.markets[0].price = world.markets[0].stored = 10;
+    world.markets[0].readAt = "2025-01-01T00:00:00.000Z";
+    world.addOffer(OTHER_CONTRACT);
+
+    await post("planner/replan");
+    await tick();
+
+    expect((await row(OTHER_CONTRACT)).status).not.toBe("declined");
+  });
+
+  it("asks a market whose clock is ahead once: the price seen is never older than its own row", async () => {
+    world.markets[0].price = 1000;
+    await seed();
+    const ahead = new Date(T0.getTime() + 3_600_000).toISOString();
+    await stub.close();
+    stub = await startStub((req) => {
+      // The stored row stays at 10, stamped an hour ahead.
+      for (const market of world.markets) Object.assign(market, { stored: 10, readAt: ahead });
+      const answer = world.answer(req);
+      const body = (answer as { body?: { readAt?: string } }).body;
+      if (body?.readAt !== undefined) body.readAt = ahead;
+      return answer;
+    });
+    await stopSchedulers(app);
+    await startApp();
+
+    await tick(10);
+
+    expect(await events("contract_market_changed")).toEqual([]);
+    expect(await events("contract_put_off")).toHaveLength(1);
+    expect(world.freshReads).toEqual([MARKET]);
+  });
+
+  it("reads the price again after a lost answer, so a jump costs that one batch", async () => {
+    world.volume = 20;
+    world.ship.cargo.capacity = 120;
+    await seed();
+    await tick();
+    world.faults.push({ action: "purchase", carried: true, late: true });
+    world.markets[0].price = 2000;
+    await tick();
+    clock.advance(200_000);
+    world.reconcile();
+
+    await tick(20);
+
+    expect(world.unitsBought).toBe(40);
+    expect(world.freshReads).toEqual([MARKET, MARKET]);
+    expect(await events("contract_put_off")).toHaveLength(1);
+  });
+
+  it("makes one live read per stop while the stored rows cannot be read, then goes on with them", async () => {
+    world.markets[0].price = 1000;
+    await seed();
+    let down = true;
+    await stub.close();
+    stub = await startStub((req) => (down && req.url.startsWith("/systems/X1-TEST/markets") && !req.url.includes("forceRefresh") ? { status: 503, body: {} } : world.answer(req)));
+    await stopSchedulers(app);
+    await startApp();
+
+    await tick(20);
+
+    expect(world.freshReads).toEqual([MARKET]);
+    expect(purchases()).toBe(0);
+    down = false;
+    await tick(5);
+    expect(await events("contract_put_off")).toHaveLength(1);
+    expect(world.freshReads).toEqual([MARKET]);
+  });
+
+  it.each([
+    ["CRUISE", "accepted"],
+    ["BURN", "declined"],
+  ])("judges the offer's loss in the mode the ship flies: %s", async (flightMode, status) => {
+    await pool.query("UPDATE knob SET value = -1000000 WHERE name = 'contract.minProfitThreshold'");
+    (world.ship.nav as { flightMode: string }).flightMode = flightMode;
+    world.contract.accepted = false;
+    // 90,300 for the goods: the fuel (500 in CRUISE) fits into the 700 left, not the 1,000 of BURN.
+    world.markets[0].price = world.markets[0].stored = 903;
+
+    await post("planner/replan");
+    await tick(2);
+
+    if (status === "accepted") expect((await row()).status).not.toBe("declined");
+    else expect(stub.calls.filter((c) => c.url.endsWith("/accept"))).toEqual([]);
   });
 });

@@ -16,7 +16,7 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 
 ## Never buy at a loss (meta#607)
 
-- A contract ship reads the price on the spot and buys nothing where the whole contract would lose money: it goes to another market, or the contract is put off until a newer price makes it pay. Also for contracts accepted by hand. New events `contract_market_changed` and `contract_put_off`, waiting reason `put-off`. One live market read per purchase stop.
+- A contract ship reads the price on the spot and buys nothing where the whole contract would lose money, or, once goods are bought, where the rest would not cost less than the contract still pays. Then it goes to another market, or the contract is put off until a newer price makes it pay. Also for contracts accepted by hand. New events `contract_market_changed` and `contract_put_off`, waiting reason `put-off`. One live market read per purchase stop.
 
 ## Contracts know what their goods cost (meta#607)
 

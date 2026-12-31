@@ -22,7 +22,7 @@ import {
 import { goneContract } from "./goneContract";
 import { ContractRepo, type TakeUp } from "./contractRepo";
 import { SELL_PHASES, startContractTask } from "./contractTask";
-import { evaluateShips, heldOf, UNBOUGHT_PHASES, type CopyReads, type EvaluationDeps } from "./evaluation";
+import { asTheGameHasIt, evaluateShips, heldOf, UNBOUGHT_PHASES, type CopyReads, type EvaluationDeps } from "./evaluation";
 import type { Contract, ShipSnapshot } from "./gameClients";
 import { startMiningTask } from "./miningTask";
 import type { FleetScheduler } from "./scheduler";
@@ -151,9 +151,11 @@ export function createPress(deps: PressDeps): Press {
       if (row?.putOffAt !== undefined) {
         const { planner } = deps.evaluation;
         const context = await planner.loadContext(ship.nav.systemSymbol, ships);
-        const deadline = stored.get(request.target)?.terms.deadline;
-        const takeUp = planner.takenUp({ ...row, deadline }, ship, clock.now(), context);
-        if (takeUp === null) throw new PressRefusal("not-offered");
+        // The units and deadline as the evaluation judged them.
+        const takeUp = asTheGameHasIt(row, stored.get(request.target), clock.now())
+          .map((r) => planner.takenUp(r, ship, clock.now(), context))
+          .at(0);
+        if (takeUp === undefined || takeUp === null) throw new PressRefusal("not-offered");
         return { ...decision, takeUp };
       }
     }

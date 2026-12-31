@@ -131,12 +131,14 @@ for callers who look there first.
   alert is the one `takeShip` line in `limitTradeWait` (without it the ship keeps waiting and alerts again).
 - **Never buy at a loss** (meta#607). One result (`resultAt`, `contractResult`, `fuelBurnt`, `deliverySeconds` in
   `contractFigures.ts`) for the purchase (`lossAt` in `contractActions.ts`), the planner (`evaluateContract`,
-  `takenUp`) and the press: price or time a contract nowhere else. `buyOwed` judges before every batch (`quoteAt`); a
+  `takenUp`) and the press: price or time a contract nowhere else. The buy rule is in `resultAt` only (`buys`): whole contract while
+  `goods_spent` is 0, else the rest against `on_fulfilled`. `buyOwed` judges before every batch (`quoteAt`); a
   purchase path without it must not exist. A loss returns `tooDear` and writes nothing; `leaveDearMarket` keeps the seen
   price, then changes market or puts off. `seen_prices` is what stops the circle: a market not sold at is `notSold`,
   never a price. `put_off_at` rows stay `accepted`: every reader of accepted rows must go through `takenUp` or leave them
   out (the discovery reserve does). `ship_task.stop_read_at`, `prev_unit_price` and `paid_unit_price` belong to one
-  market stop and are dropped on leaving it. `contract.goods_spent` is written by `ContractRepo.addGoodsSpent` in two
+  market stop and are dropped on leaving it; the gate clears `stop_read_at` when it books a lost purchase, and
+  `leaveDearMarket` saves it before it reads anything (one live read per stop). `contract.goods_spent` is written by `ContractRepo.addGoodsSpent` in two
   places only, once per purchase: the transaction that saves an answered one, and the gate's booking of an unanswered one.
 - **The tick walks every ship of the stored copy** (meta#198). One `getShips()` (agent-service's copy, no game call)
   per tick is the fleet: ships walked in turn, ordered by symbol, each step on that list's snapshot (no per-ship
