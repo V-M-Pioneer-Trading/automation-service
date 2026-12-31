@@ -322,7 +322,7 @@ flowchart TD
     PW -->|yes| X
     PW -->|no| WE{wait still running?}
     WE -->|yes| X
-    WE -->|no| AD[advance the task's state machine<br/>by one action]
+    WE -->|no| AD[advance the task<br/>by one action]
     AD --> DS{aborted or switched to<br/>shadow meanwhile?}
     DS -->|yes| DC[discard result, log it] --> X
     DS -->|no| SV[save task → record what was learned → log event] --> X
@@ -331,8 +331,8 @@ flowchart TD
 A wait under way (a flight, a cooldown) costs no ship read: the tick returns
 before it asks for the ship, armed or paused alike.
 
-Mining and contract work are hand-written state machines. Scouting is a
-**routine**: a flat list of named steps, written as data and run by one
+Mining work is a hand-written state machine. Scouting and contract work are
+**routines**: flat lists of named steps, written as data and run by one
 interpreter. All three kinds share their travel, docking and refuelling steps, and every
 one of them **tops up where it docks if the market sells FUEL** (meta#394): the
 sell market, the procurement market, the scouted market. A market that does not
@@ -449,6 +449,17 @@ while units remain. The travel steps plan refuel stops for all loads still to
 buy, so a ship may refuel before it leaves although this trip alone would not
 need it.
 
+Contract work is a built-in routine (meta#447), each step named after its phase:
+
+```text
+CONTRACT_TRAVEL_TO_MARKET       goTo contractMarket
+CONTRACT_PURCHASE               buyOwed
+CONTRACT_TRAVEL_TO_DESTINATION  goTo contractDestination
+CONTRACT_DELIVER                deliver
+(switch)                        contractDelivered ? CONTRACT_FULFILL : CONTRACT_TRAVEL_TO_MARKET
+CONTRACT_FULFILL                fulfil, end
+```
+
 ### Asking for the next contract
 
 The game holds at most one contract at a time, offered or running. When it holds none, and `contract.taskWeight` is
@@ -499,8 +510,9 @@ and waits out the flight, `readMarket` includes the dock and the fuel top-up.
 There is no route, table or knob for routines.
 
 One limit: the phase after a flight is still picked by a fixed table in
-`taskFsm.ts`, not by the routine, so a `switch` may not follow a `goTo` while
-that table exists.
+`taskFsm.ts`, not by the routine, so while that table exists a `goTo` has to be
+followed by the step the table names. Load refuses anything else, except in the
+scout routine, which the spin guard's test still loops through a flight.
 
 ```mermaid
 stateDiagram-v2
