@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## No trade is larger than the market's trade volume (meta#472)
+
+- Purchases and sales are split into batches of the trade volume, one a tick; the reserve floor is checked before every purchase; a decline for it reads `reserve-floor`.
+
 ## Contracts are judged at every market (meta#462, meta#500)
 
 - The reachable market with the highest expected profit is taken, not only the cheapest; a ship the live markets show cannot get away accepts nothing; a sale failing for a passing reason is tried three times.

@@ -659,10 +659,9 @@ export class FleetScheduler {
     }
 
     // meta#484: a confirmed cycle buys at most once, also when the answer was lost.
-    const alreadySent =
-      task.phase === "CONTRACT_PURCHASE" &&
-      this.deps.confirmed.runs(shipSymbol, task.cycleId) &&
-      (await purchaseWasSent(this.deps.pool, shipSymbol, task.cycleId));
+    // meta#472: in any mode, a load of several purchases must not repeat one whose answer was lost.
+    const unanswered = task.phase === "CONTRACT_PURCHASE" && (await purchaseWasSent(this.deps.pool, shipSymbol, task.cycleId));
+    const alreadySent = unanswered && this.deps.confirmed.runs(shipSymbol, task.cycleId);
 
     // A Pause landing during the awaits above must not start a new step (meta#197): the status read at the top of the
     // step is stale by now. Only a recorded wait may still be resolved. An abort is not handled here: its dispatch
@@ -685,7 +684,7 @@ export class FleetScheduler {
     }
     // A detour to sell is no dock time of the contract (meta#452).
     if (SELL_PHASES.has(task.phase)) this.dwell.drop(shipSymbol);
-    // The mark is written in Live too: a task left by Live can be continued by a press. Live never reads it.
+    // The mark is written in Live too: a task left by Live can be continued by a press, and a split load reads it (meta#472).
     const { cycleId } = task;
     let mark: "none" | "failed" | "new" | "earlier" = "none";
     const confirmedStep = this.deps.confirmed.runs(shipSymbol, cycleId);
@@ -697,7 +696,12 @@ export class FleetScheduler {
     };
     let result: TickResult | null;
     try {
-      result = await this.advance(task, ship, { alreadySent, beforePurchase });
+      result = await this.advance(task, ship, {
+        alreadySent,
+        unanswered,
+        beforePurchase,
+        reserveFloor: () => this.deps.knobs.get("credit.reserveFloor"),
+      });
     } catch (err) {
       this.dwell.drop(shipSymbol);
       // Like a failed `ensureCycle`: nothing was sent, so nothing counts against the target.
@@ -713,6 +717,9 @@ export class FleetScheduler {
       return;
     }
     if (result === null) return; // still waiting
+
+    // An answered batch with more to follow (meta#472): the next one may be sent. Whether or not the result is kept.
+    if (result.moreToBuy === true) await clearPurchaseMark(this.deps.pool, shipSymbol);
 
     // Before the discard check below and the task save: the ship has flown either way (meta#392).
     await this.recordFlight(result.flight);
@@ -815,7 +822,7 @@ export class FleetScheduler {
     await withTransaction(pool, async (client) => {
       if (contractId !== null) await new ContractRepo(client, clock).release(contractId, task.unitsDelivered);
       await new ShipTaskRepo(client, clock).save(idleTask(task));
-      await endConfirmedCycle(client, clock, shipSymbol, result.unsellable === true || result.expired === true ? "failed" : "out-of-range");
+      await endConfirmedCycle(client, clock, shipSymbol, result.unsellable === true || result.expired === true || result.unaffordable === true ? "failed" : "out-of-range");
     });
     // An unsellable hold (meta#452) bars the ship while it is full, not the contract for a while.
     if (result.unsellable === true) planner.holdUnsellable(ship, clock.now());

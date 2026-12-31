@@ -9,6 +9,7 @@ import { priorsFromKnobs } from "./observations";
 import type { NoRoute, RouteResult, RouteWaypoint } from "./routeCost";
 import { exitInReach, fuelAwareRoute, hopFuel, planTripOut, routeOut, straightRoute, toRouteWaypoints } from "./routeCost";
 import { breachesReserveFloor, contractBreachesReserveFloor, contractHold, cycleHours, floorCredits, contractScore, isViableCandidate, miningScore, roundTrips, scoutScore, tripsFor } from "./scoring";
+import { purchasesNeeded, tradeVolumeOf } from "./tradeBatch";
 import type { MiningDecisionRecord, PlannerCandidate } from "./plannerDecision";
 import { decisionDetail } from "./plannerDecision";
 import { miningSites, type SellLeg } from "./miningSites";
@@ -972,7 +973,7 @@ export class Planner {
 
     const sellers = markets.flatMap((market) => {
       const good = market.tradeGoods?.find((g) => g.symbol === deliverable.tradeSymbol);
-      return good === undefined ? [] : [{ waypoint: market.symbol, price: good.purchasePrice }];
+      return good === undefined ? [] : [{ waypoint: market.symbol, price: good.purchasePrice, volume: tradeVolumeOf(market, deliverable.tradeSymbol) }];
     });
     if (sellers.length === 0) return unviable(`no market in ${context.systemSymbol} sells ${deliverable.tradeSymbol}`);
 
@@ -988,7 +989,7 @@ export class Planner {
     // meta#490: and judged as in CRUISE, for the same reason: a flight mode is the ship's state, not the contract's.
     const cruising = { ...ship, nav: { ...ship.nav, flightMode: "CRUISE" } };
     const totalPayment = contract.terms.payment.onAccepted + contract.terms.payment.onFulfilled;
-    const through = ({ waypoint, price }: (typeof sellers)[number]) => {
+    const through = ({ waypoint, price, volume }: (typeof sellers)[number]) => {
       const toMarket = fuelAwareRoute(routeWaypoints, ship.nav.waypointSymbol, waypoint, tank, tank);
       if (toMarket === null) return [];
       const onward = roundTrips(waypoint, deliverable.destinationSymbol, trips).slice(1);
@@ -998,7 +999,7 @@ export class Planner {
       const travelCost = travelDistance * model.fuelCreditsPerUnitDistance;
       const procurementCost = unitsRequired * price;
       const expectedProfit = totalPayment - procurementCost - travelCost;
-      return [{ waypoint, price, travelDistance, travelCost, procurementCost, expectedProfit }];
+      return [{ waypoint, price, volume, travelDistance, travelCost, procurementCost, expectedProfit }];
     };
     // The highest expected profit: it passes the threshold and the reserve floor if any market does. A tie keeps the first.
     const best = sellers.flatMap(through).sort((x, y) => y.expectedProfit - x.expectedProfit).at(0);
@@ -1006,7 +1007,7 @@ export class Planner {
       const cheapest = sellers.reduce((x, y) => (y.price < x.price ? y : x));
       return unviable("unreachable route", { procurementMarket: cheapest.waypoint });
     }
-    const { travelDistance, travelCost, procurementCost, expectedProfit } = best;
+    const { volume, travelDistance, travelCost, procurementCost, expectedProfit } = best;
 
     // A contract cycle docks, buys, flies and delivers — no survey, no
     // extraction, no cooldown — so it is not charged the mining overhead.
@@ -1026,6 +1027,8 @@ export class Planner {
         tradeSymbol: deliverable.tradeSymbol,
         unitsRequired,
         trips,
+        // meta#472: the trades that take, each one tick. No price slope is counted (parked).
+        ...(volume === null ? {} : { purchases: purchasesNeeded(unitsRequired, ship.cargo.capacity, volume) }),
         destinationWaypoint: deliverable.destinationSymbol,
         procurementMarket: best.waypoint,
         procurementPricePerUnit: best.price,

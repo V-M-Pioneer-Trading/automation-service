@@ -108,7 +108,7 @@ export async function discoverAndEvaluateContracts(deps: {
     await events.append("contract_evaluated", { accepted: accept, ...evaluation.detail, ...(breaches ? { reason: "reserve-floor" } : {}) });
 
     if (!accept) {
-      await contracts.record({ ...record, status: "declined" });
+      await contracts.record({ ...record, status: "declined", ...(breaches ? { declineReason: "reserve-floor" as const } : {}) });
       continue;
     }
     // Checked again right before the spend: the evaluation event above is an await a Pause can land in.
