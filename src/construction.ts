@@ -18,6 +18,14 @@ export const MAX_CONSTRUCTION_SHIPS = 5;
 /** "What was supplied in the last hours": how many hours. */
 export const SUPPLY_WINDOW_HOURS = 6;
 
+/**
+ * Holds the system's number for the transaction. Who also locks a ship's row takes this first (`setShips` locks the
+ * number, then members' rows).
+ */
+export async function lockNumber(db: PoolClient, systemSymbol: string): Promise<void> {
+  await db.query("SELECT 1 FROM construction_setting WHERE system_symbol = $1 FOR UPDATE", [systemSymbol]);
+}
+
 /** The waypoint a system's project is about: the first by symbol, though a system has one (its jump gate). */
 export const siteOf = (waypoints: WaypointSummary[]): WaypointSummary | undefined =>
   waypoints.filter((w) => w.isUnderConstruction === true).sort((a, b) => a.symbol.localeCompare(b.symbol))[0];
@@ -270,7 +278,7 @@ export interface ConstructionProject {
   workers: ConstructionWorker[];
   /**
    * Why a place stays empty: the site was not read (or must be read again), no material left has a seller, the money
-   * above the reserve floor buys no batch, or no ship can take it. Null with every place taken, with all that is left
+   * above the reserve floor does not cover a load and one batch, or no ship can take it. Null with every place taken, with all that is left
    * on its way, with the number at 0, or where it cannot be told.
    */
   waitingFor: SiteWaitingReason | null;

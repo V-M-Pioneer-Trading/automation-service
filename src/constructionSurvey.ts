@@ -41,24 +41,6 @@ export interface Survey {
   ended: SiteEnd;
 }
 
-/** What the planner would earn per hour with each ship, were it idle: what ranks the ships of a site. */
-export function idleScore(input: {
-  planner: Planner;
-  context: DecisionContext;
-  accepted: ContractRecord[];
-  marketIntel: MarketIntel[];
-  rows: ShipTask[];
-  fleet: readonly ShipSnapshot[];
-  now: Date;
-}): (ship: ShipSnapshot) => number | null {
-  const { planner, context, accepted, marketIntel, rows, fleet, now } = input;
-  return (ship) => {
-    const asIdle = planner.evaluateShip({ ship, task: null, taskContract: null, context, accepted, marketIntel, claimedMarkets: claimedMarkets(rows, ship.symbol, fleet), now });
-    const chosen = asIdle.proposal;
-    return chosen === null ? null : (asIdle.options.find((o) => o.kind === chosen.kind && o.target === chosen.target)?.creditsPerHour ?? null);
-  };
-}
-
 /** Null in a system without a site. */
 export async function surveyConstruction(input: SurveyInput): Promise<Survey | null> {
   const { clients, repo, context, fleet, rows, cycleState, scoreOf, held } = input;
@@ -101,6 +83,7 @@ export async function surveyConstruction(input: SurveyInput): Promise<Survey | n
           (task === undefined || (!task.manual && task.pinnedKind === null && task.taskKind !== "contract" && cycleState(task) === "none")),
         startable: idle,
         room: ship.cargo.capacity - ship.cargo.units,
+        cargo: ship.cargo.units,
         aboard: (good) => heldOf(ship, good),
         score: scoreOf?.(ship) ?? null,
         reaches: (market) =>
@@ -126,4 +109,31 @@ export async function surveyConstruction(input: SurveyInput): Promise<Survey | n
     if (needed.some((m) => m.seller !== null)) return "open";
     return context.rows.size === 0 || ships.some((s) => s.member === "working") ? null : "no-seller";
   }
+}
+
+/**
+ * The one way a site is asked, by the proposals, the construction read and Live, so that they cannot differ. The ships
+ * are ranked by what the planner would earn with each, per hour, were it idle; one the planner holds off the site
+ * (meta#457) is not picked.
+ */
+export async function surveySite(input: {
+  clients: GameReads;
+  repo: ConstructionRepo;
+  planner: Planner;
+  context: DecisionContext;
+  fleet: readonly ShipSnapshot[];
+  rows: ShipTask[];
+  accepted: ContractRecord[];
+  marketIntel: MarketIntel[];
+  now: Date;
+  cycleState: (task: ShipTask) => ConfirmedCycleState;
+}): Promise<Survey | null> {
+  const { clients, repo, planner, context, fleet, rows, accepted, marketIntel, now, cycleState } = input;
+  const scoreOf = (ship: ShipSnapshot): number | null => {
+    const asIdle = planner.evaluateShip({ ship, task: null, taskContract: null, context, accepted, marketIntel, claimedMarkets: claimedMarkets(rows, ship.symbol, fleet), now });
+    const chosen = asIdle.proposal;
+    return chosen === null ? null : (asIdle.options.find((o) => o.kind === chosen.kind && o.target === chosen.target)?.creditsPerHour ?? null);
+  };
+  const gate = siteOf(context.waypoints)?.symbol ?? "";
+  return surveyConstruction({ clients, repo, context, fleet, rows, cycleState, scoreOf, held: (ship) => planner.isHeld(ship, gate, now) });
 }

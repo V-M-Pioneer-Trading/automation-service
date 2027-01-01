@@ -37,9 +37,9 @@ import {
 } from "./tradeNote";
 import type { NextContractKeeper } from "./nextContract";
 import { advanceConstructionTask, constructionCargoAtStake } from "./constructionTask";
-import { blockMaterial, ConstructionRepo, recordSite, siteOf } from "./construction";
+import { blockMaterial, ConstructionRepo, lockNumber, recordSite } from "./construction";
 import { beginConstruction, type ConstructionOrder } from "./constructionAssign";
-import { idleScore, surveyConstruction } from "./constructionSurvey";
+import { surveySite } from "./constructionSurvey";
 import { constructionGuard } from "./constructionWork";
 import { advanceContractTask, contractCargoAtStake, SELL_PHASES, startContractTask, type PurchaseGuard } from "./contractTask";
 import { EventLog } from "./eventLog";
@@ -969,7 +969,8 @@ export class FleetScheduler {
     // reading them can trust the state they describe is already visible.
     await this.recordObservations(result.observations, shipSymbol);
     if (!isIdle(task) && isIdle(result.task)) await this.recordDwell(task);
-    await events.append(result.event, result.detail);
+    // A hand-over wrote its event already, in its own transaction.
+    if (result.handOver === undefined) await events.append(result.event, result.detail);
     if (result.also !== undefined) await events.append(result.also.event, result.also.detail);
     // Last, after the save and the event (meta#492), with the task as it was before the step.
     if (result.finished === true) await this.reportFinished(task);
@@ -1002,7 +1003,7 @@ export class FleetScheduler {
    * goes back owing what was not delivered (a fulfilled one is no longer `assigned`) and the ship is free. Not
    * confirmed any more (Live took the task over meanwhile), it is the plain save.
    */
-  private async saveCycleEnd(task: ShipTask, fulfilled: string | null, traded: boolean, { supplied, handOver }: TickResult): Promise<void> {
+  private async saveCycleEnd(task: ShipTask, fulfilled: string | null, traded: boolean, { supplied, handOver, event, detail }: TickResult): Promise<void> {
     const { pool, clock } = this.deps;
     await withTransaction(pool, async (client) => {
       const repo = new ShipTaskRepo(client, clock);
@@ -1012,8 +1013,13 @@ export class FleetScheduler {
       if (fulfilled !== null) await new ContractRepo(client, clock).setStatus(fulfilled, "fulfilled");
       const confirmed = (await confirmedShips(client)).includes(task.shipSymbol);
       // With the end of the task or not at all (meta#589): no other work may see the goods first.
-      if (handOver !== undefined && (await repo.takeManualControl(task.shipSymbol)).changed) {
-        await new EventLog(client, clock).append("ship_manual_control_taken", { shipSymbol: task.shipSymbol, actor: AUTOPILOT_ACTOR, reason: handOver });
+      if (handOver !== undefined) {
+        const log = new EventLog(client, clock);
+        if ((await repo.takeManualControl(task.shipSymbol)).changed) {
+          await log.append("ship_manual_control_taken", { shipSymbol: task.shipSymbol, actor: AUTOPILOT_ACTOR, reason: handOver });
+        }
+        // The step's event raises the operator's alert, so it is written with the hand-over or not at all.
+        await log.append(event, detail);
       }
       // After the save (meta#589): a supply that finishes the site drops every idle member, this ship among them.
       if (!confirmed) {
@@ -1466,17 +1472,18 @@ export class FleetScheduler {
       const context = await planner.walkContext(plannerWalk, systemSymbol, walk.ships);
       const [rows, listed, intel] = await Promise.all([tasks.listAll(), contracts.listAccepted(), marketIntel.getAll()]);
       const accepted = await planner.stillDeliverable(listed, now);
-      const gate = siteOf(context.waypoints)?.symbol ?? "";
-      const survey = await surveyConstruction({
+      const survey = await surveySite({
         clients,
         repo,
+        planner,
         context,
         fleet: walk.ships,
         rows,
+        accepted,
+        marketIntel: intel,
+        now,
         // Live has no confirmed cycles: every task on a row is driven.
         cycleState: () => "none",
-        scoreOf: idleScore({ planner, context, accepted, marketIntel: intel, rows, fleet: walk.ships, now }),
-        held: (s) => planner.isHeld(s, gate, now),
       });
       if (survey === null) return null;
       if (survey.ended !== null && this.isArmedLive()) await repo.markEnded(systemSymbol, survey.waypoint, survey.ended);
@@ -1491,10 +1498,11 @@ export class FleetScheduler {
     }
   }
 
-  /** The construction cycle, with an assignment's checks under the ship's row lock: ship first, then the number. */
+  /** The construction cycle, with an assignment's checks under the locks: the number first, then the ship's row. */
   private async assignConstruction(task: ShipTask, ship: ShipSnapshot, { waypoint, order }: SitePick): Promise<void> {
     const { clock, pool } = this.deps;
     const written = await withTransaction(pool, async (client) => {
+      await lockNumber(client, ship.nav.systemSymbol);
       const repo = new ShipTaskRepo(client, clock);
       const row = await repo.getForUpdate(task.shipSymbol);
       if (!this.isArmedLive() || row === null || row.manual || row.pinnedKind !== null || !isIdle(row)) return false;

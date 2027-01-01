@@ -16,9 +16,9 @@ export interface ConstructionOrder {
 }
 
 /**
- * The task to save, or null where the number has no place left. Under the lock of the system's number, so that it cannot
- * change between the check and the write; the caller holds the ship's row. The units are checked again before every
- * purchase.
+ * The task to save, or null where the number has no place left. The caller holds the number's lock (`lockNumber`, taken
+ * before the ship's row), so that it cannot change between the check and the write. The units are checked again before
+ * every purchase.
  */
 export async function beginConstruction(
   client: PoolClient,
@@ -28,7 +28,7 @@ export async function beginConstruction(
   order: ConstructionOrder,
   ship: ShipSnapshot
 ): Promise<ShipTask | null> {
-  const { rows } = await client.query<{ ships: number }>("SELECT ships FROM construction_setting WHERE system_symbol = $1 FOR UPDATE", [
+  const { rows } = await client.query<{ ships: number }>("SELECT ships FROM construction_setting WHERE system_symbol = $1", [
     ship.nav.systemSymbol,
   ]);
   const working = await client.query(
