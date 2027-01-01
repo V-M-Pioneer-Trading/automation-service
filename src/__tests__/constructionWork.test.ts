@@ -288,6 +288,57 @@ describe("work on a construction site (meta#589)", () => {
     expect(world.credits).toBe(1400);
   });
 
+  /** From now on the spot read is refused; the reads made, whatever their answer. */
+  const marketUnreadable = () => {
+    const answer = world.answer;
+    const reads: string[] = [];
+    world.answer = (req) => {
+      if (!req.url.includes("forceRefresh=true")) return answer(req);
+      reads.push(req.url);
+      return { status: 503, body: { error: { message: "down" } } };
+    };
+    return reads;
+  };
+  const MINUTES_6 = 6 * 60_000;
+
+  it("reads the market at most twice a stop, then waits with an empty hold for a newer row (meta#607)", async () => {
+    await setUp(40);
+    const reads = marketUnreadable();
+    const app = await startApp();
+    await settle(app);
+    expect(reads).toHaveLength(2);
+    expect(bought()).toEqual([]);
+    expect((await row()).phase).toBe("CONSTRUCTION_BUY");
+    // Somebody else's read lands in the store.
+    world.markets[0].readAt = clock.now().toISOString();
+    await drive(app, () => bought().length > 0);
+    expect(reads).toHaveLength(2);
+  });
+
+  it("reads a price older than 5 minutes again before the next batch (meta#607)", async () => {
+    await setUp();
+    const app = await startApp();
+    await drive(app, () => bought().length === 1);
+    clock.advance(MINUTES_6);
+    await drive(app, () => bought().length === 2);
+    expect(world.freshReads).toHaveLength(2);
+  });
+
+  it("brings what is aboard where the price is old and cannot be read again (meta#607)", async () => {
+    await setUp();
+    const app = await startApp();
+    await drive(app, () => bought().length === 1);
+    const reads = marketUnreadable();
+    clock.advance(MINUTES_6);
+    await drive(app, () => reads.length === 1);
+    // The failed read was the stop's last; five minutes on, what was paid before it no longer stands in.
+    clock.advance(MINUTES_6);
+    await drive(app, () => world.unitsSupplied > 0);
+    expect(reads).toHaveLength(1);
+    expect(bought()).toEqual([20]);
+    expect(world.unitsSupplied).toBe(20);
+  });
+
   it("buys nothing at a market that shows no trade volume", async () => {
     await setUp();
     world.volume = undefined;

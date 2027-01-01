@@ -265,10 +265,10 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
       copyShips = [worker(), MINER]; // the Contracts read takes its ship's snapshot from the copy
       const state = new AutopilotState();
       state.arm("live");
-      const decisions = await listContractDecisions({ pool, clock, clients, knobs: new KnobRepo(pool), state, tasks: new ShipTaskRepo(pool, clock) });
+      const decisions = await listContractDecisions({ pool, clock, clients, knobs: new KnobRepo(pool), state, tasks: new ShipTaskRepo(pool, clock), planner });
       expect(decisions.find((d) => d.contractId === "C-B")?.waiting).toBe("reserve-floor");
       credits = 300_000;
-      const later = await listContractDecisions({ pool, clock, clients, knobs: new KnobRepo(pool), state, tasks: new ShipTaskRepo(pool, clock) });
+      const later = await listContractDecisions({ pool, clock, clients, knobs: new KnobRepo(pool), state, tasks: new ShipTaskRepo(pool, clock), planner });
       expect(later.find((d) => d.contractId === "C-B")?.waiting).toBeNull();
     });
 
@@ -277,7 +277,7 @@ describe("planner guards for a many-ship fleet (meta#198)", () => {
       credits = 100_000;
       const state = new AutopilotState();
       state.arm("live");
-      const read = () => listContractDecisions({ pool, clock, clients, knobs: new KnobRepo(pool), state, tasks: new ShipTaskRepo(pool, clock) });
+      const read = () => listContractDecisions({ pool, clock, clients, knobs: new KnobRepo(pool), state, tasks: new ShipTaskRepo(pool, clock), planner });
       copyShips = [worker(30)];
       expect((await read()).find((d) => d.contractId === "C-B")?.waiting).toBeNull();
       copyShips = [worker(0)];
