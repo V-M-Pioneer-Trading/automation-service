@@ -106,9 +106,13 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS cycle_began_at TIMESTAMPTZ`);
   // meta#472: what the last purchase paid per unit; NULL until one did.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS paid_unit_price DOUBLE PRECISION`);
-  // meta#607, not read or written yet: the price paid before the last one, and when this stop's market was read.
+  // meta#607: the price paid before the last one, and when this stop's market was read.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS prev_unit_price DOUBLE PRECISION`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS stop_read_at TIMESTAMPTZ`);
+  // meta#607: the live reads of this stop's market, counted before each is made; never above 2.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS stop_reads INTEGER`);
+  // meta#607: when a price was last seen at this stop: an answered read or purchase. A read only counted is none.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS stop_seen_at TIMESTAMPTZ`);
   // meta#484: a confirmed cycle (confirmedCycles.ts, the only writer). Nothing here says a cycle runs: that is memory.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirmed_cycle TEXT`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirm_stamp INTEGER NOT NULL DEFAULT 0`);
@@ -322,14 +326,16 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS operator_accepted BOOLEAN NOT NULL DEFAULT FALSE`);
   // meta#472: `reserve-floor` for a contract declined for that alone. Rows from before say nothing.
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS decline_reason TEXT`);
-  // meta#607. `goods_spent`: every good ever bought for the contract. The other three are not read or written yet: prices
-  // seen on the spot, and when and at what loss the contract was put off.
+  // meta#607. `goods_spent`: every good ever bought for the contract. The other three: prices seen on the spot, and when
+  // and at what loss the contract was put off.
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS goods_spent BIGINT NOT NULL DEFAULT 0`);
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS seen_prices JSONB`);
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS put_off_at TIMESTAMPTZ`);
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS put_off_loss BIGINT`);
   // The part of the payment still to come once accepted: what the rest of a half-bought contract is judged against.
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS on_fulfilled BIGINT`);
+  // Set once `expected_profit` is that of the rest of a half-bought contract: the units still to buy it was judged over.
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS rest_units INTEGER`);
 
   // Progress of one-off background maintenance (legacyScrub.ts): where a walk
   // over a large table got to, and when it finished. Lets a restart resume

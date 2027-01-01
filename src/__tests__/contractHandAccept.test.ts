@@ -7,6 +7,9 @@ import { createPool, migrate } from "../db";
 import { EventLog } from "../eventLog";
 import { CopyNotFilledError, UpstreamCallError, type Contract, type CopyStatus } from "../gameClients";
 import { KnobRepo } from "../knobs";
+import { MarketIntelRepo } from "../marketIntelRepo";
+import { ObservationRepo } from "../observations";
+import { Planner } from "../planner";
 import { ShipTaskRepo } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients, type FakeClients } from "../testSupport/fakeGameClients";
@@ -110,6 +113,7 @@ describe("Contracts read and hand accept (meta#193)", () => {
     knobs: new KnobRepo(pool),
     state,
     tasks: new ShipTaskRepo(pool, clock),
+    planner: new Planner(clients(), new KnobRepo(pool), new ObservationRepo(pool, clock), new ContractRepo(pool, clock), new MarketIntelRepo(pool, clock), new ShipTaskRepo(pool, clock)),
   });
   const press = (id = "C-1") => acceptByHand(deps(), id, ACTOR);
   const list = (state?: AutopilotState) => listContractDecisions(deps(state));

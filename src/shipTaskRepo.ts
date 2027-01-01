@@ -75,6 +75,10 @@ export interface ShipTask {
   prevUnitPrice?: number | null;
   /** Contract: when this stop's market was read for the purchase (meta#607); null away from a market. */
   stopReadAt?: Date | null;
+  /** Live reads of this stop's market, each counted before it is made (meta#607). */
+  stopReads?: number | null;
+  /** When a price was last seen at this stop (meta#607): an answered read or purchase. */
+  stopSeenAt?: Date | null;
   /**
    * Running tallies for the cycle in progress. A cycle spans many ticks and can
    * survive a restart, so what it earned and how long it took can only be known
@@ -133,6 +137,8 @@ export const idleTask = ({
   paidUnitPrice: _paid,
   prevUnitPrice: _prev,
   stopReadAt: _readAt,
+  stopReads: _reads,
+  stopSeenAt: _seenAt,
   constructionSite: _site,
   constructionUnits: _units,
   constructionPrice: _price,
@@ -162,7 +168,7 @@ export const idleTask = ({
 
 const TASK_COLUMNS = `ship_symbol, task_kind, phase, waiting_until, survey, trade_symbol, market_waypoint,
        asteroid_waypoint, failure_count, unrelated_failure_count, contract_id, destination_waypoint, units_delivered,
-       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind, cycle_id, cycle_began_at, paid_unit_price, prev_unit_price, stop_read_at,
+       cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind, cycle_id, cycle_began_at, paid_unit_price, prev_unit_price, stop_read_at, stop_reads, stop_seen_at,
        construction_site, construction_units, construction_price, construction_refusals`;
 
 interface TaskRow extends QueryResultRow {
@@ -191,6 +197,8 @@ interface TaskRow extends QueryResultRow {
   paid_unit_price: number | null;
   prev_unit_price: number | null;
   stop_read_at: Date | null;
+  stop_seen_at: Date | null;
+  stop_reads: number | null;
   construction_site: string | null;
   construction_units: number | null;
   construction_price: number | null;
@@ -216,6 +224,8 @@ function rowToTask(row: TaskRow): ShipTask {
     ...(row.paid_unit_price === null ? {} : { paidUnitPrice: row.paid_unit_price }),
     ...(row.prev_unit_price === null ? {} : { prevUnitPrice: row.prev_unit_price }),
     ...(row.stop_read_at === null ? {} : { stopReadAt: row.stop_read_at }),
+    ...(row.stop_reads === null ? {} : { stopReads: row.stop_reads }),
+    ...(row.stop_seen_at === null ? {} : { stopSeenAt: row.stop_seen_at }),
     ...(row.construction_site === null ? {} : { constructionSite: row.construction_site }),
     ...(row.construction_units === null ? {} : { constructionUnits: row.construction_units }),
     ...(row.construction_price === null ? {} : { constructionPrice: row.construction_price }),
@@ -338,10 +348,10 @@ export class ShipTaskRepo {
            asteroid_waypoint = $8, failure_count = $9, contract_id = $10, destination_waypoint = $11,
            units_delivered = $12, cycle_started_at = $13, cycle_revenue = $14, cycle_travel_distance = $15,
            cycle_units_extracted = $16, unrelated_failure_count = $17, updated_at = $18, cycle_id = $19, cycle_began_at = $20, paid_unit_price = $21,
-           prev_unit_price = $22, stop_read_at = $23, construction_site = CASE
-             WHEN $8::text IS NULL AND $10::text IS NULL THEN CASE WHEN manual OR pinned_kind IS NOT NULL THEN NULL ELSE $24::text END
-             WHEN $2 = 'construction' THEN $24::text
-           END, construction_units = $25, construction_price = $26, construction_refusals = $27
+           prev_unit_price = $22, stop_read_at = $23, stop_reads = $24, stop_seen_at = $25, construction_site = CASE
+             WHEN $8::text IS NULL AND $10::text IS NULL THEN CASE WHEN manual OR pinned_kind IS NOT NULL THEN NULL ELSE $26::text END
+             WHEN $2 = 'construction' THEN $26::text
+           END, construction_units = $27, construction_price = $28, construction_refusals = $29
        WHERE ship_symbol = $1`,
       [
         task.shipSymbol,
@@ -367,6 +377,8 @@ export class ShipTaskRepo {
         task.paidUnitPrice ?? null,
         task.prevUnitPrice ?? null,
         task.stopReadAt ?? null,
+        task.stopReads ?? null,
+        task.stopSeenAt ?? null,
         task.constructionSite ?? null,
         task.constructionUnits ?? null,
         task.constructionPrice ?? null,
@@ -452,6 +464,18 @@ export class ShipTaskRepo {
         WHERE construction_site IS NOT NULL AND asteroid_waypoint IS NULL AND contract_id IS NULL AND NOT (ship_symbol = ANY($1))`,
       [fleet]
     );
+  }
+
+  /** Counts a live read of the stop's market before it is made (meta#607), so that a failed one counts too. */
+  async noteStopRead(task: ShipTask): Promise<void> {
+    await this.pool.query(`UPDATE ship_task SET stop_read_at = $2, stop_reads = $3, stop_seen_at = $6 WHERE ship_symbol = $1 AND task_kind = $5 AND contract_id IS NOT DISTINCT FROM $4`, [
+      task.shipSymbol,
+      task.stopReadAt ?? null,
+      task.stopReads ?? null,
+      task.contractId,
+      task.taskKind,
+      task.stopSeenAt ?? null,
+    ]);
   }
 
   /**

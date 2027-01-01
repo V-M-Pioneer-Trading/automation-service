@@ -102,7 +102,7 @@ export function constructionSeller({ task }: Ctx): Place {
 export const constructionSite = ({ task }: Ctx): Place => ({ waypoint: site(task) });
 
 /** The task away from the seller: the next purchase starts with a fresh read. The price paid stays with the cycle. */
-const leftTheSeller = ({ stopReadAt: _readAt, ...task }: ShipTask): ShipTask => task;
+const leftTheSeller = ({ stopReadAt: _readAt, stopReads: _reads, stopSeenAt: _seenAt, ...task }: ShipTask): ShipTask => task;
 
 /** Nothing more is bought: what is aboard goes to the site, and with nothing aboard the ship is released. */
 function noMore(ctx: Ctx, reason: ReleaseReason): Outcome {
@@ -157,6 +157,11 @@ export async function buyMaterial(ctx: Ctx): Promise<Outcome> {
 
   // No price or no trade volume: the floor cannot be checked, nothing is bought.
   const quote = await quoteAt(ctx, seller, tradeSymbol);
+  // meta#607: no read left and nothing recent. What is aboard goes to the site; with nothing aboard the ship waits.
+  if (quote === null) {
+    if (aboard > 0) return noMore(ctx, "nothing-to-bring");
+    throw new UpstreamCallError(`the price at ${seller} is too old to buy on`, "unavailable");
+  }
   if (quote.price === null || quote.volume === null) return noMore(ctx, "nothing-to-bring");
   const price = Math.max(quote.price, task.paidUnitPrice ?? 0);
   const units = (await construction.reserve(aboard + room, price)) - aboard;
@@ -183,6 +188,7 @@ export async function buyMaterial(ctx: Ctx): Promise<Outcome> {
   const { totalPrice } = res.data.transaction;
   const bought: ShipTask = {
     ...quote.task,
+    stopSeenAt: ctx.clock.now(),
     constructionUnits: aboard + units,
     constructionPrice: price,
     prevUnitPrice: task.paidUnitPrice ?? null,
