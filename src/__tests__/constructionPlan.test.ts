@@ -1,6 +1,8 @@
 /** @file meta#589: which ships work on a site and with what, the one rule of evaluation, press, read and Live. */
 
 import { leavingMembers, planConstruction, type PlanInput, type PlanMaterial, type PlanShip } from "../constructionPlan";
+import { surveyConstruction, type SurveyInput } from "../constructionSurvey";
+import type { WaypointSummary } from "../gameClients";
 
 const ship = (symbol: string, over: Partial<PlanShip> = {}): PlanShip => ({
   symbol,
@@ -132,5 +134,39 @@ describe("what they bring", () => {
     expect(plan({ ships: [] }).waitingFor).toBe("no-ship");
     expect(plan({ site: { complete: true, materials: [] } })).toEqual({ leaving: [], picks: [], waitingFor: null });
     expect(plan({ number: 0, site: null }).waitingFor).toBeNull();
+  });
+});
+
+describe("the end of a site whose waypoint is no longer under construction", () => {
+  const survey = async (waypoint: Partial<WaypointSummary>, site: { isComplete: boolean } | null) => {
+    const read: string[] = [];
+    const answer = await surveyConstruction({
+      clients: {
+        getStoredConstruction: (symbol: string) => {
+          read.push(symbol);
+          return Promise.resolve({ symbol, site });
+        },
+      },
+      repo: { ships: () => Promise.resolve(1) },
+      context: { systemSymbol: "X1-A", waypoints: [{ symbol: "X1-A-I1", type: "JUMP_GATE", isUnderConstruction: false, ...waypoint }] },
+      fleet: [],
+      rows: [],
+      cycleState: () => "none",
+    } as unknown as SurveyInput);
+    return { ended: answer?.ended ?? null, read };
+  };
+
+  it("is complete where the jump gate's stored site says so", async () => {
+    expect((await survey({}, { isComplete: true })).ended).toBe("complete");
+  });
+
+  it("is not said of a gate whose site was never read, or is stored incomplete", async () => {
+    expect((await survey({}, null)).ended).toBeNull();
+    expect((await survey({}, { isComplete: false })).ended).toBeNull();
+  });
+
+  it("asks nothing about another waypoint, or a gate that never said whether it is built", async () => {
+    expect(await survey({ type: "PLANET" }, { isComplete: true })).toEqual({ ended: null, read: [] });
+    expect(await survey({ isUnderConstruction: undefined }, { isComplete: true })).toEqual({ ended: null, read: [] });
   });
 });

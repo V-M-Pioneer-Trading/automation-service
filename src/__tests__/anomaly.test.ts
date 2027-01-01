@@ -477,18 +477,39 @@ describe("automation-service anomaly detection (meta#15)", () => {
     await expectNoAnomaly(gateway, "earnings_stalled", 0);
   }, 10_000);
 
-  it.each([
-    ["stays quiet while every ship with work is on a construction site", ["construction", "construction", null], false],
-    ["counts as before with one ship on other work", ["construction", "mining"], true],
-    ["counts as before with no ship at work", [null], true],
-  ])("stalled earnings: %s", async (_what, kinds, fires) => {
+  /** A ship's row: its work, or none; `member`: it has a place on a site, its row last changed `quietMinutes` ago. */
+  interface Row {
+    work?: "construction" | "mining" | "contract" | "scout";
+    member?: boolean;
+    manual?: boolean;
+    quietMinutes?: number;
+  }
+  const site: Row = { work: "construction", member: true };
+
+  it.each<[string, Row[], boolean]>([
+    ["quiet while ships work on a site, one without work beside them", [site, site, {}], false],
+    ["quiet with a probe on scout duty beside the site", [site, { work: "scout" }], false],
+    ["quiet whatever a manual ship does", [site, { work: "mining", manual: true }], false],
+    ["quiet while a member is between two cycles", [{ member: true, quietMinutes: 9 }], false],
+    ["as before once a member stands still for longer", [{ member: true, quietMinutes: 11 }], true],
+    ["as before with one ship mining", [site, { work: "mining" }], true],
+    ["as before with one ship on a contract", [{ member: true }, { work: "contract" }], true],
+    ["as before with only a scout at work", [{ work: "scout" }], true],
+    ["as before with a manual ship alone on the site", [{ ...site, manual: true }], true],
+    ["as before with no ship at work", [{}], true],
+  ])("stalled earnings: %s", async (_what, ships, fires) => {
     const gateway = app({ withMining: true });
     await request(gateway).post("/api/automation/v1/autopilot/arm").set("Authorization", bearer()).send({});
     await forceAnomalyTick(gateway);
     clock.advance(2 * 60 * 60 * 1000 + 60_000);
-    for (const [i, kind] of kinds.entries()) {
-      await new ShipTaskRepo(pool, clock).getOrCreate(`SHIP-${String(i)}`);
-      if (kind !== null) await pool.query("UPDATE ship_task SET task_kind = $2, asteroid_waypoint = 'X1-A' WHERE ship_symbol = $1", [`SHIP-${String(i)}`, kind]);
+    for (const [i, { work, member, manual, quietMinutes }] of ships.entries()) {
+      const symbol = `SHIP-${String(i)}`;
+      await new ShipTaskRepo(pool, clock).getOrCreate(symbol);
+      await pool.query(
+        `UPDATE ship_task SET task_kind = COALESCE($2, task_kind), asteroid_waypoint = $3, construction_site = $4, manual = $5, updated_at = $6
+          WHERE ship_symbol = $1`,
+        [symbol, work ?? null, work === undefined ? null : "X1-A", member === true ? "X1-A" : null, manual === true, new Date(clock.now().getTime() - (quietMinutes ?? 0) * 60_000)]
+      );
     }
     credits = 90_000;
     await forceAnomalyTick(gateway);

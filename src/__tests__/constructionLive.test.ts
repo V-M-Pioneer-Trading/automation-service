@@ -11,6 +11,7 @@ import { ContractRepo } from "../contractRepo";
 import { createPool, migrate } from "../db";
 import { autopilotRestored, stopSchedulers } from "../server";
 import { ShipTaskRepo } from "../shipTaskRepo";
+import { writeTradeNote } from "../tradeNote";
 import { forceFleetTick, stopBackgroundSchedulers } from "../testSupport/appHooks";
 import { bearer } from "../testSupport/authTokens";
 import { createTestApp } from "../testSupport/createTestApp";
@@ -266,15 +267,25 @@ describe("ships work on a construction site by themselves in Live (meta#589)", (
     }
   };
 
-  it.each([
-    ["aborted", "abort", undefined],
-    ["paused", "pause", undefined],
-    ["taken by hand", `ships/${SHIP}/manual`, undefined],
-    ["pinned", `ships/${SHIP}/pin`, { kind: "mining" }],
-  ])("writes nothing when the ship or the autopilot is %s during the assignment", async (_what, path, body) => {
+  const post = (app: Express, path: string, body?: object) => () =>
+    request(app).post(`${BASE}/${path}`).set("Authorization", bearer()).send(body).expect(200);
+  it.each<[string, (app: Express) => () => Promise<unknown>]>([
+    ["the autopilot is aborted", (app) => post(app, "abort")],
+    ["the autopilot is paused", (app) => post(app, "pause")],
+    ["the ship is taken by hand", (app) => post(app, `ships/${SHIP}/manual`)],
+    ["the ship is pinned", (app) => post(app, `ships/${SHIP}/pin`, { kind: "mining" })],
+    [
+      "a trade of the ship is noted as unanswered",
+      () => () =>
+        writeTradeNote(pool, SHIP, {
+          action: "supply", good: "IRON_ORE", units: 40, waypoint: DEST, heldBefore: 40, price: null,
+          contractId: null, cycleId: null, more: false, sentAt: clock.now().toISOString(),
+        }),
+    ],
+  ])("writes nothing when %s during the assignment", async (_what, act) => {
     await setNumber(1);
     const app = await newApp();
-    await whileAssigning(app, () => request(app).post(`${BASE}/${path}`).set("Authorization", bearer()).send(body).expect(200));
+    await whileAssigning(app, act(app));
     expect(await assigned()).toEqual([]);
     expect((await tasks().get(SHIP))?.constructionSite).toBeUndefined();
   });

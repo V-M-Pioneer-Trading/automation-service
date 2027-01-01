@@ -236,13 +236,19 @@ export class ShipTaskRepo {
   // larger atomic transaction.
   constructor(private pool: Pool | PoolClient, private clock: Clock) {}
 
-  /** Whether at least one ship the autopilot drives has work, and every such work is on a construction site (meta#589). */
-  async allWorkOnConstruction(): Promise<boolean> {
-    const { rows } = await this.pool.query<{ all: boolean | null }>(
-      `SELECT bool_and(task_kind = 'construction') AS "all" FROM ship_task
-        WHERE NOT manual AND (asteroid_waypoint IS NOT NULL OR contract_id IS NOT NULL)`
+  /**
+   * Whether at least one ship the autopilot drives works on a construction site and none has work that earns (meta#589):
+   * mining or a contract. A scout earns nothing either. A member without work, between two cycles, counts as on the site
+   * while its row changed after `memberSince`.
+   */
+  async onSiteAndNoneEarning(memberSince: Date): Promise<boolean> {
+    const { rows } = await this.pool.query<{ quiet: boolean | null }>(
+      `SELECT bool_or(CASE WHEN working THEN task_kind = 'construction' ELSE construction_site IS NOT NULL AND updated_at > $1 END)
+          AND NOT bool_or(working AND task_kind IN ('mining', 'contract')) AS quiet
+         FROM (SELECT *, asteroid_waypoint IS NOT NULL OR contract_id IS NOT NULL AS working FROM ship_task WHERE NOT manual) driven`,
+      [memberSince]
     );
-    return rows[0].all === true;
+    return rows[0].quiet === true;
   }
 
   async getOrCreate(shipSymbol: string): Promise<ShipTask> {

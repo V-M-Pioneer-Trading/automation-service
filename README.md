@@ -270,7 +270,7 @@ change lands in the event log with the caller's verified `sub` as its actor.
 |---|---|---|
 | `anomaly.shipIdleMinutes` | `10` | Minutes without progress (outside a known wait) before a ship is flagged idle. |
 | `anomaly.profitDropFraction` | `0.5` | Earnings stalled if the newest hour's earnings fall below this fraction of the mean of the earlier hours of the last 6. |
-| `anomaly.creditsFlatWindowHours` | `2` | Earnings also stalled if credits show no net increase across this window. What was paid for construction material counts as if still there. No `earnings_stalled` at all while every ship with work is on a construction site (meta#589). |
+| `anomaly.creditsFlatWindowHours` | `2` | Earnings also stalled if credits show no net increase across this window. What was paid for construction material counts as if still there. No `earnings_stalled` at all while ships work on a construction site and nothing else earns (meta#589). |
 | `anomaly.noEarningsMinutes` | `60` | Earnings also stalled if nothing at all sells across this window while armed or paused. |
 | `anomaly.consecutiveFailureLimit` | `3` | Consecutive failures on one ship that raise an anomaly. |
 | `anomaly.errorRateThreshold` | `0.1` | Error fraction of recent ship-task events — any task kind — that flags the fleet as failing. |
@@ -871,7 +871,7 @@ armed. A broken ship stays worth reporting while an operator investigates.
 | `trade_unclear` | A purchase or sale stayed unclear for 30 minutes and the ship was taken out of autopilot ([An unclear purchase or sale](#an-unclear-purchase-or-sale-meta606)). |
 | `repeated_denied` | The fleet scheduler saw the same `denied` failure five times in a row from one source (replan or tick). One anomaly per ship per dedupe cooldown. In live mode the fifth denial of a ship's own action also takes the ship out of autopilot (see the take route, meta#137). |
 
-It is not raised while every ship with work is on a construction site (meta#589): then nobody can earn, as the operator asked. One ship on other work and it counts as always.
+`earnings_stalled` is not raised while at least one ship works on a construction site and no ship has work that earns (mining, contract; a scout earns nothing), as the operator asked (meta#589). A ship with a place on the site counts as working there for 10 minutes after its last cycle.
 
 `earnings_stalled` covers three readings of one problem, reported in
 `detail.reasons` and separately tunable. `profit_drop` and `credits_flat` were

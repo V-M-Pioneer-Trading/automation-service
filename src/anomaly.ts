@@ -162,6 +162,12 @@ function rowToAnomaly(row: AnomalyRow): Anomaly {
 interface Reason { reason: string; detail: Record<string, unknown> }
 
 /**
+ * How long a site's member without work counts as between two cycles (meta#589): the next tick gives it the next one,
+ * and after a lost supply answer the site is read within five minutes. One that stands longer has stopped.
+ */
+const MEMBER_BETWEEN_CYCLES_MS = 10 * 60_000;
+
+/**
  * Seven health checks, each answering a different question about the fleet:
  *
  * | Check | Question |
@@ -326,8 +332,8 @@ export class AnomalyChecker {
    *    firing for as long as the problem lasts.
    */
   private async checkEarningsStalled(now: Date, knobs: KnobValues): Promise<AnomalyCandidate | null> {
-    // meta#589: a fleet whose every working ship is on a construction site earns nothing, as the operator asked.
-    if (await this.tasks.allWorkOnConstruction()) return null;
+    // meta#589: a fleet that works on a construction site and has nothing else that earns does so as the operator asked.
+    if (await this.tasks.onSiteAndNoneEarning(new Date(now.getTime() - MEMBER_BETWEEN_CYCLES_MS))) return null;
     const readings = await Promise.all([
       this.detectProfitDrop(knobs),
       this.detectCreditsFlat(now, knobs),
