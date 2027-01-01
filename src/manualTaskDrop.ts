@@ -51,6 +51,26 @@ export async function dropGoneShipTask(client: PoolClient, clock: Clock, shipSym
   await endTask(client, clock, task, "gone_ship_task_dropped", { contractReleased: contract === "live" });
 }
 
+/**
+ * After a universe reset (meta#634) every task is one of the universe that is gone: the ships keep their symbols, but
+ * their holds are empty and the task's markets, sites and contract no longer exist. Each ends the way a gone ship's does,
+ * and what waited on an old trade (its note, its purchase mark) goes too. Contract rows are left: an old one is not in
+ * the stored copy, so it is neither offered nor counted. One transaction, once per reset (`universe_reset.tasks_due`).
+ */
+export async function dropOldUniverseTasks(client: PoolClient, clock: Clock): Promise<void> {
+  const { rows } = await client.query<{ tasks_due: boolean }>("SELECT tasks_due FROM universe_reset WHERE id = 1 FOR UPDATE");
+  if (rows.at(0)?.tasks_due !== true) return;
+  const repo = new ShipTaskRepo(client, clock);
+  for (const { shipSymbol } of await repo.listAll()) {
+    const task = await repo.getForUpdate(shipSymbol);
+    if (task === null || isIdle(task)) continue;
+    await endConfirmedCycle(client, clock, shipSymbol, "universe-reset");
+    await endTask(client, clock, task, "universe_reset_task_dropped");
+  }
+  await client.query("UPDATE ship_task SET trade_note = NULL, bought_cycle = NULL WHERE trade_note IS NOT NULL OR bought_cycle IS NOT NULL");
+  await client.query("UPDATE universe_reset SET tasks_due = false WHERE id = 1");
+}
+
 /** Idles the row and logs `event`, on the transaction that holds the row's lock. */
 async function endTask(client: PoolClient, clock: Clock, task: ShipTask, event: string, extra: Record<string, unknown> = {}): Promise<void> {
   await new ShipTaskRepo(client, clock).save(idleTask(task));

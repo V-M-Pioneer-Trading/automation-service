@@ -215,6 +215,8 @@ export class UniverseResetWatcher {
   }
 
   private async drop(client: PoolClient, from: Date | null, to: Date): Promise<void> {
+    // meta#634: the tasks are the scheduler's to end, between its steps, so that no step saves one back.
+    await client.query("UPDATE universe_reset SET tasks_due = true WHERE id = 1");
     const deleted: Record<string, number> = {};
     for (const table of DROPPED_TABLES) {
       const res = await client.query(`DELETE FROM ${table}`);

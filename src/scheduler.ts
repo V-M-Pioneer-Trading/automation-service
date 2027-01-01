@@ -43,7 +43,7 @@ import { UNRELATED_FAILURE_KINDS, UpstreamCallError } from "./gameClients";
 import { REPEATED_DENIED_EVENT } from "./fleetEvents";
 import { IntervalLoop } from "./intervalLoop";
 import type { KnobRepo } from "./knobs";
-import { dropGoneShipTask, dropManualTask, type GoneContract } from "./manualTaskDrop";
+import { dropGoneShipTask, dropOldUniverseTasks, dropManualTask, type GoneContract } from "./manualTaskDrop";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import { advanceMiningTask, miningCargoAtStake, startMiningTask } from "./miningTask";
 import { priorsFromKnobs, type ObservationRepo } from "./observations";
@@ -506,6 +506,10 @@ export class FleetScheduler {
     if (this.standbyLogged) this.quietUntil = new Date(this.deps.clock.now().getTime() + TAKEOVER_QUIET_MS);
     this.standbyLogged = false;
     if (this.quietUntil !== null && this.deps.clock.now() < this.quietUntil) return;
+
+    // First of all (meta#634): no step of this tick works a task of a universe that is gone.
+    if (!(await this.dispatchLock.confirm())) return;
+    await withTransaction(this.deps.pool, (client) => dropOldUniverseTasks(client, this.deps.clock));
 
     // The fleet is the copy's ship list (meta#198 W1): one store read per tick, no game call, ordered by symbol. A ship
     // new in the copy is walked from the next tick on; each step uses this list's snapshot (no per-ship getShip).
