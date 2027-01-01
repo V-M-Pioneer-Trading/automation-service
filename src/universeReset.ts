@@ -201,7 +201,9 @@ export class UniverseResetWatcher {
       }
       if (observed.getTime() > previous.getTime()) {
         await this.drop(client, previous, observed);
-        await client.query("UPDATE universe_reset SET reset_date = $1 WHERE id = 1", [observed]);
+        // meta#634: tasks end only on a date seen to change, never on the first run's guess from old rows. They are the
+        // scheduler's to end, between its steps, so that no step saves one back.
+        await client.query("UPDATE universe_reset SET reset_date = $1, tasks_due = true WHERE id = 1", [observed]);
         return observed;
       }
       if (observed.getTime() < previous.getTime()) olderLogged.value = true;
@@ -215,8 +217,6 @@ export class UniverseResetWatcher {
   }
 
   private async drop(client: PoolClient, from: Date | null, to: Date): Promise<void> {
-    // meta#634: the tasks are the scheduler's to end, between its steps, so that no step saves one back.
-    await client.query("UPDATE universe_reset SET tasks_due = true WHERE id = 1");
     const deleted: Record<string, number> = {};
     for (const table of DROPPED_TABLES) {
       const res = await client.query(`DELETE FROM ${table}`);

@@ -4,7 +4,7 @@ import { ConfirmedCycles, startConfirmedCycle } from "../confirmedCycles";
 import { ContractRepo } from "../contractRepo";
 import { createPool, migrate } from "../db";
 import { EventLog } from "../eventLog";
-import type { ShipSnapshot } from "../gameClients";
+import type { GameClients, ShipSnapshot } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
 import { ObservationRepo } from "../observations";
@@ -43,6 +43,8 @@ describe("the tasks of the old universe after a reset (meta#634)", () => {
   let pool: Pool;
   let status: Stub;
   let resetDate: string;
+  /** Replaces the status answer built from `resetDate`. */
+  let reply: { status: number; body: string } | null;
   let clock: FakeClock;
   let state: AutopilotState;
   let schedulers: FleetScheduler[];
@@ -62,14 +64,15 @@ describe("the tasks of the old universe after a reset (meta#634)", () => {
     schedulers = [];
     sent = [];
     resetDate = OLD;
-    status = await startStub(() => ({ status: 200, body: JSON.stringify({ resetDate }) }));
+    reply = null;
+    status = await startStub(() => reply ?? { status: 200, body: JSON.stringify({ resetDate }) });
   });
   afterEach(async () => {
     for (const s of schedulers) await s.stop();
     await status.close();
   });
 
-  const build = (): FleetScheduler => {
+  const build = (over: Partial<GameClients> = {}): FleetScheduler => {
     const send = (name: string) => (): Promise<never> => {
       sent.push(name);
       return Promise.reject(new Error(`${name} is not expected`));
@@ -88,6 +91,7 @@ describe("the tasks of the old universe after a reset (meta#634)", () => {
         purchase: send("purchase"),
         sell: send("sell"),
         deliverContract: send("deliver"),
+        ...over,
       }),
       clock,
       planner: {
@@ -199,6 +203,129 @@ describe("the tasks of the old universe after a reset (meta#634)", () => {
 
     expect(await tasks().get(SHIP)).toMatchObject({ asteroidWaypoint: "X1-BELT" });
     expect(await events("universe_reset_task_dropped")).toEqual([]);
+  });
+
+  /** A ship at work with goods aboard: what a wrong drop would strand. */
+  const loaded: Partial<ShipTask> = { ...contract, waitingUntil: new Date(NOW.getTime() + 3_600_000) };
+  const body = (resetDate: unknown) => JSON.stringify({ resetDate });
+
+  it.each<[string, { status: number; body: string }]>([
+    ["an error answer", { status: 500, body: body(NEW) }],
+    ["a redirect", { status: 302, body: "" }],
+    ["a cut body", { status: 200, body: body(NEW).slice(0, 20) }],
+    ["a body without the date (a token stored anew)", { status: 200, body: "{}" }],
+    ["a null date", { status: 200, body: body(null) }],
+    ["half a date", { status: 200, body: body("2026-12") }],
+    ["an older date, late", { status: 200, body: body("2026-11-01T00:00:00Z") }],
+    ["the same date written otherwise (a renewed token)", { status: 200, body: body("2026-12-01") }],
+  ])("keeps a loaded task on %s, and on the same date after it", async (_, answer) => {
+    state.arm("live");
+    const s = build();
+    await seed(loaded);
+    const w = watcher();
+    await w.forceTick();
+    reply = answer;
+    await w.forceTick();
+    reply = null;
+    await w.forceTick();
+    await w.stop();
+
+    await s.forceTick();
+
+    expect(await tasks().get(SHIP)).toMatchObject({ contractId: "C-1", tradeSymbol: "IRON_ORE" });
+    expect(await events("universe_reset_task_dropped")).toEqual([]);
+  });
+
+  it("keeps a loaded task when the status call fails or times out", async () => {
+    state.arm("live");
+    const s = build();
+    await seed(loaded);
+    await watcher().forceTick();
+    resetDate = NEW;
+    const w = new UniverseResetWatcher({
+      pool,
+      clock,
+      statusUrl: status.url,
+      log: () => undefined,
+      fetchImpl: () => Promise.reject(new DOMException("timed out", "TimeoutError")),
+    });
+    await w.forceTick();
+
+    await s.forceTick();
+
+    expect(await tasks().get(SHIP)).toMatchObject({ contractId: "C-1" });
+  });
+
+  it("fires once: after a restart the same date ends nothing", async () => {
+    state.arm("live");
+    await resetHappens();
+    await build().forceTick();
+    await seed(loaded);
+
+    const w = watcher();
+    await w.forceTick();
+    await w.stop();
+    await build().forceTick();
+
+    expect(await tasks().get(SHIP)).toMatchObject({ contractId: "C-1" });
+    expect(await events("universe_reset_dropped")).toHaveLength(1);
+  });
+
+  it("the first run drops old numbers but no task", async () => {
+    state.arm("live");
+    const s = build();
+    await seed(loaded);
+    await pool.query("INSERT INTO travel_observation (observed_at, distance, hours) VALUES ($1, 10, 1)", [new Date("2026-11-01T00:00:00Z")]);
+    await watcher().forceTick();
+
+    await s.forceTick();
+
+    expect(await events("universe_reset_dropped")).toHaveLength(1);
+    expect(await tasks().get(SHIP)).toMatchObject({ contractId: "C-1" });
+  });
+
+  it.each([
+    ["answers", true],
+    ["fails", false],
+  ])("a game call under way when the reset is seen %s: nothing of it is written or counted", async (_, succeeds) => {
+    state.arm("live");
+    const s = build({
+      getShips: () => Promise.resolve([{ ...reborn, nav: { ...reborn.nav, status: "IN_ORBIT" } }]),
+      getSystemWaypoints: () =>
+        Promise.resolve([
+          { symbol: "X2-HQ", type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
+          { symbol: "X2-B", type: "MOON", x: 3, y: 4, traits: [{ symbol: "MARKETPLACE" }] },
+        ]),
+      getStoredMarket: (symbol) => Promise.resolve({ symbol, imports: [], exports: [], exchange: [{ symbol: "FUEL" }] }),
+      navigate: async () => {
+        await resetHappens();
+        if (!succeeds) throw new Error("the game is gone");
+        return {
+          data: { nav: { route: { arrival: NOW.toISOString() }, flightMode: "CRUISE" }, fuel: { consumed: { amount: 5 } } },
+        } as unknown as Awaited<ReturnType<GameClients["navigate"]>>;
+      },
+    });
+    await seed({ ...scout, asteroidWaypoint: "X2-B" });
+
+    await s.forceTick();
+
+    expect(await tasks().get(SHIP)).toMatchObject({ phase: "SCOUT_TRAVEL", waitingUntil: null, failureCount: 0 });
+    expect(await events("scout_navigate")).toEqual([]);
+    expect(await events("mining_tick_error")).toEqual([]);
+    const { rows } = await pool.query("SELECT 1 FROM flight_observation");
+    expect(rows).toEqual([]);
+  });
+
+  it("leaves manual control and the pin as they are", async () => {
+    state.arm("live");
+    const s = build();
+    await seed(mining);
+    await pool.query("UPDATE ship_task SET manual = true, pinned_kind = 'mining'");
+    await resetHappens();
+
+    await s.forceTick();
+
+    expect(await tasks().get(SHIP)).toMatchObject({ manual: true, pinnedKind: "mining", asteroidWaypoint: null });
   });
 
   it("no reset, no drop: the first date seen is only stored", async () => {

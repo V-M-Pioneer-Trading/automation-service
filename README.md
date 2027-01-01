@@ -969,7 +969,7 @@ refill by the normal path (scouting, mining, flying) and the planner scores on
 its cold-start priors until they have. The check makes **no SpaceTraders
 request**, asks for no replan and no reconcile; it sends no credential.
 
-The same drop ends every ship task of the old universe (meta#634): the next tick
+A drop for a date seen to change (not the first run) also ends every ship task of the old universe (meta#634): the next tick
 while armed or paused, in Live or Shadow, idles each one (`universe_reset_task_dropped`),
 ends its confirmed cycle and forgets an unclear trade. Contract rows are left as they are.
 

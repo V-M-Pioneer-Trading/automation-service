@@ -43,7 +43,7 @@ import { UNRELATED_FAILURE_KINDS, UpstreamCallError } from "./gameClients";
 import { REPEATED_DENIED_EVENT } from "./fleetEvents";
 import { IntervalLoop } from "./intervalLoop";
 import type { KnobRepo } from "./knobs";
-import { dropGoneShipTask, dropOldUniverseTasks, dropManualTask, type GoneContract } from "./manualTaskDrop";
+import { dropGoneShipTask, dropOldUniverseTasks, oldTasksDue, dropManualTask, type GoneContract } from "./manualTaskDrop";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import { advanceMiningTask, miningCargoAtStake, startMiningTask } from "./miningTask";
 import { priorsFromKnobs, type ObservationRepo } from "./observations";
@@ -741,6 +741,8 @@ export class FleetScheduler {
     // Take already dropped the task (meta#289); in live mode a task still held, say after a take whose
     // drop failed, is dropped here as the backstop and its contract released;
     // shadow leaves the row alone, unless it holds a confirmed cycle (meta#484).
+    // meta#634: a reset seen during this walk: the row is the old universe's and the next tick ends it.
+    if (await oldTasksDue(this.deps.pool)) return;
     const current = await tasks.get(shipSymbol);
     // meta#606: before everything else. Manual and shadow ships are settled too; only reads and our own rows.
     const passed = current === null ? ship : await this.passTradeGate(current, ship);
@@ -858,6 +860,8 @@ export class FleetScheduler {
       );
     } catch (err) {
       this.dwell.drop(shipSymbol);
+      // Nothing of a call for the old universe is counted or written (meta#634).
+      if (await oldTasksDue(this.deps.pool)) return;
       // Like a failed `ensureCycle`: nothing was sent, so nothing counts against the target.
       // (The casts undo the compiler's narrowing: the callback assigns `mark`.)
       if ((mark as string) === "failed") throw err;
@@ -875,6 +879,12 @@ export class FleetScheduler {
       return;
     }
     if (result === null) return; // still waiting
+    // A reset seen while the call was under way (meta#634): its answer is about the old universe.
+    if (await oldTasksDue(this.deps.pool)) {
+      this.dwell.drop(shipSymbol);
+      await events.append("universe_reset_result_discarded", { shipSymbol, event: result.event });
+      return;
+    }
 
     // An answered batch with more to follow (meta#472): the next one may be sent. Whether or not the result is kept.
     if (result.moreToBuy === true) await clearPurchaseMark(this.deps.pool, shipSymbol);

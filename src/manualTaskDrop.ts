@@ -1,4 +1,4 @@
-import type { PoolClient } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { Clock } from "./clock";
 import { endConfirmedCycle } from "./confirmedCycles";
 import { ContractRepo } from "./contractRepo";
@@ -69,6 +69,12 @@ export async function dropOldUniverseTasks(client: PoolClient, clock: Clock): Pr
   }
   await client.query("UPDATE ship_task SET trade_note = NULL, bought_cycle = NULL WHERE trade_note IS NOT NULL OR bought_cycle IS NOT NULL");
   await client.query("UPDATE universe_reset SET tasks_due = false WHERE id = 1");
+}
+
+/** Whether a reset has been seen whose tasks are not ended yet (meta#634): the tasks on the rows are then the old universe's. */
+export async function oldTasksDue(pool: Pool): Promise<boolean> {
+  const { rows } = await pool.query("SELECT 1 FROM universe_reset WHERE id = 1 AND tasks_due");
+  return rows.length > 0;
 }
 
 /** Idles the row and logs `event`, on the transaction that holds the row's lock. */
