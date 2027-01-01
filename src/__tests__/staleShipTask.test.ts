@@ -314,7 +314,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       await a.forceTick();
       expect(await anomalyCount()).toBe(1);
       expect(await errorDetails(events)).toHaveLength(REPEATED_DENIED_THRESHOLD); // one per replan; the clean ticks log only mining_wait_resolved
-    });
+    }, 20_000); // meta#468: 300 real ticks, some 3900 queries: 0.5 s alone, past 5 s on a cold first run on a busy machine
 
     it("a replan that completes ends the replan run: 4 denied replans, 1 good, 1 denied does not page", async () => {
       const TICKS_PER_REPLAN = 5;
