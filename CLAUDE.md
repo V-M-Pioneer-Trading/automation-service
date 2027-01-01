@@ -50,7 +50,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `taskFsm.ts` | Shared task pieces: `TickResult`, `TaskContext`, travel (with its refuel stops, meta#457)/dock/refuel/wait resolution | gameClients, shipTaskRepo, routeCost, refuelPoints |
 | `routine.ts` | The routine interpreter (meta#425): `loadRoutine(kind, document)` validates a routine and returns that kind's advance function; the format types, the closed lists of actions, places and conditions, the travel and market actions, the spin guard, the `goTo` rule. Never imports a `<kind>Task` file (import cycle) | taskFsm, shipTaskRepo, miningActions, contractActions |
 | `miningActions.ts` | The mining words of the interpreter (meta#448): `survey`, `extract`, `sellHold`, the places `assignedField` (orbit where docked, no way out) and `bestMarket` (the pick of a buyer). `GATHERING`: the phases of the two kinds that gather and sell (meta#515), which `sellHold` and both places take by the routine's kind | taskFsm, gameClients, routeCost, refuelPoints, miningSites, scoring; routine (types only) |
-| `siphonActions.ts`, `siphonTask.ts` | Siphoning gas (meta#515): the word `siphon` (mining's `extract` without a survey), `advanceSiphonTask`, `startSiphonTask`. Nothing starts it yet | miningActions, builtInRoutines, routine |
+| `siphonActions.ts`, `siphonTask.ts` | Siphoning gas (meta#515): the word `siphon` (mining's `extract` without a survey), `advanceSiphonTask`, `startSiphonTask`. Nothing starts it yet | miningActions, siphonRoutine, routine |
 | `contractActions.ts` | The contract words of the interpreter (meta#447): `buyOwed`, `deliver`, `fulfil`, the places `contractMarket` and `contractDestination` (with their onward targets), `allDelivered`, and the selling before the purchase (meta#452): `contractBuyer`, `sellOthers`, `noOtherGoods` | taskFsm, contractHandWork, miningActions, gameClients, scoring; routine (types only) |
 | `builtInRoutines.ts` (scout), `miningRoutine.ts`, `siphonRoutine.ts`, `contractRoutine.ts` | The built-in routines, data only, one file per kind so a test replaces one without the others | routine (types only) |
 | `miningTask.ts`, `contractTask.ts`, `scoutTask.ts` | Per kind: `start*Task` (how one begins), `advance*Task(ctx)` (one action per call), `*CargoAtStake(task)` (what it means by the shared columns). All three answer for the kind; none of them lives in the scheduler. Every advance function is that kind's routine, loaded by the interpreter | routine and its routine file, shipTaskRepo |
@@ -245,7 +245,7 @@ for callers who look there first.
   is logged once per spell, from memory like `reportedNoTarget`; the ship's next
   other result ends the spell. The entry (`stalls`) also holds the step back for
   `STALLED_REPICK_WAIT_MS` (10 min) unless its `stallKey` changed, because a
-  pick reads every market. The wait gates a sell-market pick, the mining `SELL` step and `CONTRACT_SELL`: in any other state the entry is dropped.
+  pick reads every market. The wait gates a sell-market pick, the sell steps of mining and siphoning (`SELL`, `SIPHON_SELL`) and `CONTRACT_SELL`: in any other state the entry is dropped.
 - **Persist order: task → observations → event.** Readers of an event can
   trust the state it describes is already visible. Observation writes are
   best-effort (caught, logged as `observation_write_error`); the task save is

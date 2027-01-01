@@ -887,7 +887,7 @@ armed. A broken ship stays worth reporting while an operator investigates.
 | `trade_unclear` | A purchase or sale stayed unclear for 30 minutes and the ship was taken out of autopilot ([An unclear purchase or sale](#an-unclear-purchase-or-sale-meta606)). |
 | `repeated_denied` | The fleet scheduler saw the same `denied` failure five times in a row from one source (replan or tick). One anomaly per ship per dedupe cooldown. In live mode the fifth denial of a ship's own action also takes the ship out of autopilot (see the take route, meta#137). |
 
-`earnings_stalled` is not raised while at least one ship works on a construction site and no ship has work that earns (mining, contract; a scout earns nothing), as the operator asked (meta#589). A ship with a place on the site counts as working there for 10 minutes after its last cycle.
+`earnings_stalled` is not raised while at least one ship works on a construction site and no ship has work that earns (mining, siphoning, contract; a scout earns nothing), as the operator asked (meta#589). A ship with a place on the site counts as working there for 10 minutes after its last cycle.
 
 `earnings_stalled` covers three readings of one problem, reported in
 `detail.reasons` and separately tunable. `profit_drop` and `credits_flat` were

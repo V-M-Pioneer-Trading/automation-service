@@ -7,6 +7,7 @@ import type { Express } from "express";
 import type { Pool } from "pg";
 import request from "supertest";
 import { createPool, migrate } from "../db";
+import { EventLog } from "../eventLog";
 import { ObservationRepo } from "../observations";
 import { autopilotRestored } from "../server";
 import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
@@ -246,6 +247,77 @@ describe("siphoning gas (meta#515)", () => {
     expect(await row()).toMatchObject({ phase: "SIPHON_TRAVEL_TO_MARKET", marketWaypoint: null, failureCount: 0 });
     expect(await events("siphon_no_market_found")).toHaveLength(1);
     expect(posts("sell")).toHaveLength(0);
+  });
+
+  it("orbits before it siphons when docked at the gas giant mid-cycle", async () => {
+    world.ship.nav.waypointSymbol = GIANT;
+    const app = await newApp();
+    await seed({ phase: "SIPHON_EXTRACT" });
+
+    await tick(app);
+
+    expect(posts("orbit")).toHaveLength(1);
+    expect(posts("siphon")).toHaveLength(0);
+  });
+
+  it("marks the gas aboard as not yet sold", async () => {
+    world.siphonYields.push({ symbol: "LIQUID_HYDROGEN", units: 5 });
+    const app = await newApp();
+    await seed();
+
+    await until(app, () => posts("siphon").length === 1);
+
+    expect(await row()).toMatchObject({ tradeSymbol: "LIQUID_HYDROGEN", cycleUnitsExtracted: 5 });
+  });
+
+  it("never gives the target up with gas aboard, however often the sale is refused", async () => {
+    world.refused.set("sell", 400);
+    const app = await newApp();
+    await seed();
+
+    for (let i = 0; i < 30; i++) await tick(app);
+
+    expect(posts("sell").length).toBeGreaterThan(5);
+    expect(await events("mining_task_failed")).toHaveLength(0);
+    expect(await row()).toMatchObject({ taskKind: "siphon", asteroidWaypoint: GIANT });
+  });
+
+  it("waits, and says so once, at a docked market without prices (meta#532)", async () => {
+    world.unpriced = true;
+    world.load(world.ship, 40);
+    const app = await newApp();
+    await seed({ phase: "SIPHON_SELL", tradeSymbol: "IRON_ORE", marketWaypoint: MARKET });
+
+    for (let i = 0; i < 10; i++) await tick(app);
+
+    expect(await events("siphon_no_market_found")).toHaveLength(1);
+  });
+
+  it("flies on from a stop on the way to the market (meta#457)", async () => {
+    world.ship.nav.waypointSymbol = GIANT;
+    world.ship.nav.route = { arrival: T0.toISOString() };
+    const app = await newApp();
+    await seed({ phase: "SIPHON_TRAVEL_TO_MARKET", marketWaypoint: MARKET, waitingUntil: T0 });
+
+    await tick(app);
+
+    expect(await events("siphon_wait_resolved")).toEqual([{ shipSymbol: SHIP, from: "SIPHON_TRAVEL_TO_MARKET", to: "SIPHON_TRAVEL_TO_MARKET" }]);
+  });
+
+  it("counts a siphon sale as money coming in (meta#43)", async () => {
+    const app = await newApp();
+    await seed();
+    await until(app, cycleDone);
+
+    const earned = await new EventLog(pool, clock).earningsBetween(T0, clock.now());
+    expect(earned.count).toBe((await events("siphon_sell")).length);
+    expect(earned.count).toBeGreaterThan(0);
+  });
+
+  it("is no dock time of a scout or contract", async () => {
+    await new ObservationRepo(pool, clock).recordDwell({ shipSymbol: SHIP, taskKind: "siphon", taskHours: 5, travelDistance: 0 });
+
+    expect((await pool.query("SELECT 1 FROM dwell_observation")).rowCount).toBe(0);
   });
 
   it("is never started by the planner", async () => {
