@@ -160,7 +160,7 @@ describe("ships work on a construction site by themselves in Live (meta#589)", (
     expect([await kindOf(SHIP), await kindOf(B)].sort()).toEqual(["construction", "contract"]);
   });
 
-  it("takes a contract before the site also where other work would pay more than the contract", async () => {
+  it("leaves the planner's own choice between the kinds: the site goes before other work that pays more than the contract", async () => {
     await setNumber(1);
     await contractWaits();
     const app = await newApp();
@@ -168,7 +168,7 @@ describe("ships work on a construction site by themselves in Live (meta#589)", (
     clock.advance(24 * 60 * 60 * 1000);
     world.readSite();
     await tick(app, 2);
-    expect(await kindOf(SHIP)).toBe("contract");
+    expect(await kindOf(SHIP)).toBe("construction");
   });
 
   it("does not keep ships from the site for a contract that is put off and cannot be served now", async () => {

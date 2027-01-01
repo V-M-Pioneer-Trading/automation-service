@@ -96,7 +96,7 @@ export async function surveyConstruction(input: SurveyInput): Promise<Survey | n
         symbol: ship.symbol,
         member,
         eligible:
-          // A ship serving a contract holds no place: a contract goes first, and the site does not wait for its ship.
+          // A ship serving a contract holds no place: the site does not wait for its ship.
           ship.cargo.capacity > 0 && held?.(ship) !== true &&
           (task === undefined || (!task.manual && task.pinnedKind === null && task.taskKind !== "contract" && cycleState(task) === "none")),
         startable: idle,

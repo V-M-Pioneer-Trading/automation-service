@@ -1516,9 +1516,8 @@ export class FleetScheduler {
 
     this.dwell.drop(task.shipSymbol); // a new assignment is never timed from an earlier one's start
     const pin = task.pinnedKind;
-    // meta#589: a site the ship is picked for takes it, unless there is a contract it can serve.
     const site = await this.sitePick(ship, walk, plannerWalk);
-    const assignment = await planner.assignTarget({ ship, now: clock.now(), pin, fleet: walk.ships, walk: plannerWalk, contractFirst: site !== null });
+    const assignment = await planner.assignTarget({ ship, now: clock.now(), pin, fleet: walk.ships, walk: plannerWalk });
 
     // "Don't start anything new while paused" applies here too: a pause,
     // abort, or switch to shadow landing during these awaits must stop the
@@ -1532,6 +1531,7 @@ export class FleetScheduler {
       return;
     }
 
+    // meta#589: a contract the planner picked is the ship's; else a site that picked the ship goes before its other work.
     if (site !== null && assignment.kind !== "contract") {
       await this.assignConstruction(task, ship, site);
       return;
