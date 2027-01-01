@@ -225,20 +225,6 @@ function shadowDecisionKey(assignment: TargetAssignment): string {
   }
 }
 
-/**
- * Drives every ship of agent-service's stored copy (meta#198) — mining, contract or scout, whichever the planner
- * assigned — on a fixed interval.
- *
- * Runs while armed (full progression) or paused (only finishes an
- * already-dispatched wait, never starts a new action — that's what makes pause
- * take effect between steps instead of aborting mid-cycle). Stops entirely on
- * abort, and picks up again on re-arm.
- *
- * Each tick reads the copy's ship list once (`getShips`, no game call) and walks the ships in symbol order. Every ship
- * gets at most one atomic action per tick: a planner assignment, one dispatched command, or one elapsed wait resolved.
- * A ship with no target gets one as its own action, so a task whose cycle just completed is re-targeted on its very
- * next tick with no separate sweep. One ship's failure is that ship's: the walk goes on.
- */
 const NO_MARKET_DELIVERS = "no market pays in time; delivering what is aboard";
 const FAILING_DELIVERS = "buying keeps failing; delivering what is aboard";
 /** The phases in which a contract's goods may be aboard while the ship still works at buying them. */
@@ -257,6 +243,20 @@ const toDelivery = (task: ShipTask): ShipTask => ({
   unrelatedFailureCount: 0,
 });
 
+/**
+ * Drives every ship of agent-service's stored copy (meta#198) — mining, contract or scout, whichever the planner
+ * assigned — on a fixed interval.
+ *
+ * Runs while armed (full progression) or paused (only finishes an
+ * already-dispatched wait, never starts a new action — that's what makes pause
+ * take effect between steps instead of aborting mid-cycle). Stops entirely on
+ * abort, and picks up again on re-arm.
+ *
+ * Each tick reads the copy's ship list once (`getShips`, no game call) and walks the ships in symbol order. Every ship
+ * gets at most one atomic action per tick: a planner assignment, one dispatched command, or one elapsed wait resolved.
+ * A ship with no target gets one as its own action, so a task whose cycle just completed is re-targeted on its very
+ * next tick with no separate sweep. One ship's failure is that ship's: the walk goes on.
+ */
 export class FleetScheduler {
   private readonly loop: IntervalLoop;
   // Fleet-wide replan (meta#13) state: lastReplanAt gates every trigger source

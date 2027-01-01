@@ -391,6 +391,16 @@ export class ShipTaskRepo {
     return rowToTask(rows[0]);
   }
 
+  /** Counts a live read of the stop's market before it is made (meta#607), so that a failed one counts too. */
+  async noteStopRead(task: ShipTask): Promise<void> {
+    await this.pool.query(`UPDATE ship_task SET stop_read_at = $2, stop_reads = $3 WHERE ship_symbol = $1 AND contract_id = $4`, [
+      task.shipSymbol,
+      task.stopReadAt ?? null,
+      task.stopReads ?? null,
+      task.contractId,
+    ]);
+  }
+
   /**
    * Persists a failed tick's counters and **nothing else** — in particular not
    * `updated_at`.
@@ -402,16 +412,6 @@ export class ShipTaskRepo {
    * would now last the whole outage budget, which is exactly the stretch the
    * check exists to notice.
    */
-  /** Counts a live read of the stop's market before it is made (meta#607), so that a failed one counts too. */
-  async noteStopRead(task: ShipTask): Promise<void> {
-    await this.pool.query(`UPDATE ship_task SET stop_read_at = $2, stop_reads = $3 WHERE ship_symbol = $1 AND contract_id = $4`, [
-      task.shipSymbol,
-      task.stopReadAt ?? null,
-      task.stopReads ?? null,
-      task.contractId,
-    ]);
-  }
-
   async recordFailure(task: ShipTask): Promise<void> {
     await this.pool.query(
       `UPDATE ship_task SET failure_count = $2, unrelated_failure_count = $3 WHERE ship_symbol = $1`,
