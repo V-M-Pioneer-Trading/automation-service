@@ -327,7 +327,7 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
     if (elsewhere !== null) return stay({ ...elsewhere, task: leftTheStop(elsewhere.task) });
   }
   // Top up before the delivery leg, where the procurement market sells FUEL (meta#394).
-  const refuel = await refuelIfNeeded(ctx, "contract", contract.destinationWaypoint);
+  const refuel = await refuelIfNeeded(ctx, "contract", { waypoint: contract.destinationWaypoint, exit: "preferred" });
   if (refuel !== null) return stay(refuel);
 
   if (units <= 0) {

@@ -982,7 +982,10 @@ export class FleetScheduler {
       if (trade.unwritten) throw err;
       // A ship that cannot fly on (meta#634): the step is not repeated.
       if (err instanceof RefuelRefused) {
-        await this.strand(task, err);
+        // The flight on the fuel aboard was refused too: counted like any failure, up to the usual limit.
+        const again = err.flight !== undefined && task.failureCount + 1 < (await this.deps.knobs.get("mine.failureRetryLimit"));
+        if (again) await this.handleTickFailure(task, err.flight, ship);
+        else await this.strand(task, err);
         return;
       }
       // A refusal the stored copy explains (meta#304) is applied, not counted.
@@ -1046,8 +1049,8 @@ export class FleetScheduler {
     }
     this.stalls.delete(shipSymbol);
 
-    // Any successful action clears both consecutive-failure counts.
-    const saved = { ...result.task, failureCount: 0, unrelatedFailureCount: 0 };
+    // Any successful action clears both consecutive-failure counts, unless it is no progress (meta#634).
+    const saved = result.keepsFailures === true ? result.task : { ...result.task, failureCount: 0, unrelatedFailureCount: 0 };
     // No identity any more: the cycle is over (a finished cycle, a delivered or skipped trip).
     if (saved.cycleId === null) await this.saveCycleEnd(saved, result.event === "contract_fulfilled" ? task.contractId : null, trade.answered, result);
     else if (!trade.answered) await tasks.save(saved);
@@ -1846,9 +1849,9 @@ export class FleetScheduler {
   }
 
   /** A refused refuel the ship cannot do without (meta#634): the failure is recorded and the operator gets the ship. */
-  private async strand(task: ShipTask, { refusal, waypoint }: RefuelRefused): Promise<void> {
+  private async strand(task: ShipTask, { refusal, flight, waypoint }: RefuelRefused): Promise<void> {
     this.failedThisTick.add(task.shipSymbol);
-    await this.recordStepFailure(refusal, "tick", task.shipSymbol);
+    await this.recordStepFailure(flight ?? refusal, "tick", task.shipSymbol);
     await this.takeShip(task, "refuel_refused", { waypoint });
   }
 

@@ -133,12 +133,11 @@ describe("tasks that did not end (meta#634)", () => {
       refusedRefuel(fuel);
     };
 
-    it("flies on where the fuel aboard covers the leg", async () => {
+    it("goes to the operator where the fuel covers the leg and not the way back", async () => {
       await outbound(35);
-      await ticks(2);
-      expect(sent("refuel")).toHaveLength(1);
-      expect(sent("navigate")).toHaveLength(1);
-      expect(await takenFor()).toEqual([]);
+      await ticks(8);
+      expect(await takenFor()).toEqual(["refuel_refused"]);
+      expect(sent("navigate")).toEqual([]);
     });
 
     it("goes to the operator where it does not", async () => {
@@ -149,9 +148,67 @@ describe("tasks that did not end (meta#634)", () => {
     });
   });
 
+  describe("a way out that only the refusing market gave", () => {
+    const FAR = "X1-TEST-FAR";
+    /** A market past the ship that sells no FUEL. */
+    const far = (x: number) => {
+      world.markets.push({ symbol: FAR, x, price: 10, rise: 0, stored: 10, readAt: T0.toISOString(), noFuel: true });
+    };
+
+    it("keeps a scout where it is", async () => {
+      world.contract.fulfilled = true;
+      far(30);
+      await tasks().save({ ...(await tasks().getOrCreate(SHIP)), taskKind: "scout", phase: "SCOUT_TRAVEL", asteroidWaypoint: FAR });
+      refusedRefuel(35);
+      await ticks(8);
+      expect(await takenFor()).toEqual(["refuel_refused"]);
+      expect(sent("navigate")).toEqual([]);
+    });
+
+    it("keeps an empty contract ship from a seller that cannot reach the delivery point", async () => {
+      far(15);
+      world.contract.accepted = true;
+      const toFar = { ...record, procurementMarket: FAR };
+      await new ContractRepo(pool, clock).record(toFar);
+      await tasks().save(startContractTask(await tasks().getOrCreate(SHIP), toFar, world.ship as never));
+      refusedRefuel(17);
+      await ticks(8);
+      expect(await takenFor()).toEqual(["refuel_refused"]);
+      expect(sent("navigate")).toEqual([]);
+    });
+  });
+
+  describe("construction at the seller, with the site in reach and no fuel past it", () => {
+    const atSeller = async (aboard: number) => {
+      await start.construction();
+      await tasks().save({ ...(await row()), phase: "CONSTRUCTION_BUY" });
+      refusedRefuel(30);
+      world.ship.cargo.capacity = 40;
+      world.load(world.ship, aboard);
+    };
+
+    it("delivers what is aboard and buys nothing", async () => {
+      await atSeller(10);
+      await ticks(8);
+      expect(sent("construction/supply")).toHaveLength(1);
+      expect(sent("purchase")).toEqual([]);
+      expect(await takenFor()).toEqual([]);
+    });
+
+    it("goes to the operator with an empty hold", async () => {
+      await atSeller(0);
+      await ticks(8);
+      expect(await takenFor()).toEqual(["refuel_refused"]);
+      expect(sent("purchase")).toEqual([]);
+      expect(sent("navigate")).toEqual([]);
+    });
+  });
+
   describe.each(kinds)("$kind", ({ kind, handedIn, buying, carrying }) => {
     it("a refused refuel does not stop a ship that can fly its leg", async () => {
       await start[kind]();
+      // Fuel past the delivery point: the refusing market counts as none.
+      world.markets.push({ symbol: "X1-TEST-FUEL", x: 25, price: 10, rise: 0, stored: 10, readAt: T0.toISOString() });
       refusedRefuel(30);
 
       for (let i = 0; i < 12 && sent(handedIn).length === 0; i++) await ticks(1);
@@ -188,6 +245,36 @@ describe("tasks that did not end (meta#634)", () => {
       expect(await takenFor()).toEqual(["refuel_refused"]);
       expect(world.ship.cargo.units).toBe(20);
       expect(sent("refuel")).toHaveLength(2);
+    });
+
+    it.each(["orbit", "navigate"])("ends at the usual limit where %s is refused too", async (action) => {
+      await start[kind]();
+      await tasks().save({ ...(await row()), phase: carrying, tradeSymbol: "IRON_ORE" });
+      world.load(world.ship, 20);
+      refusedRefuel(30);
+      world.refused.set(action, 400);
+
+      await ticks(30);
+
+      expect(await takenFor()).toEqual(["refuel_refused"]);
+      expect(await events("refuel_refused")).toHaveLength(1);
+      expect(sent("refuel")).toHaveLength(3);
+      expect(sent(action)).toHaveLength(3);
+    });
+
+    it("keeps the ship where the flight after the refusal only fails in passing", async () => {
+      await start[kind]();
+      await tasks().save({ ...(await row()), phase: carrying, tradeSymbol: "IRON_ORE" });
+      world.load(world.ship, 20);
+      refusedRefuel(30);
+      world.refused.set("navigate", 503);
+
+      await ticks(12);
+      expect(await takenFor()).toEqual([]);
+      world.refused.delete("navigate");
+      await ticks(12);
+
+      expect(sent(handedIn).length).toBeGreaterThan(0);
     });
 
     it("is told to the operator with an alert", async () => {

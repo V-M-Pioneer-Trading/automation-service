@@ -9,7 +9,7 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 
 ## A refused refuel and an unclear purchase end (meta#634)
 
-- A refused refuel no longer repeats a step for ever: the ship flies on where its fuel covers the flight, else it goes to the operator with the anomaly `refuel_refused`.
+- A refused refuel no longer repeats a step for ever: the ship flies on where its fuel covers the way its work needs, way out included, else it goes to the operator with the anomaly `refuel_refused`. A refused flight after it ends the same way at the failure limit.
 - A task with a purchase or sale that is still unclear is not abandoned at its last allowed failure.
 
 ## A universe reset ends the old tasks (meta#634)
