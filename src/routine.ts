@@ -3,7 +3,8 @@ import type { ContractRecord } from "./contractRepo";
 import { assignedField, bestMarket, extract, sellHold, survey, type Gathering, type MiningContext } from "./miningActions";
 import { siphon } from "./siphonActions";
 import { buyMaterial, constructionSeller, constructionSite, supplySite, type ConstructionGuard } from "./constructionActions";
-import type { ConstructionPhase, ContractPhase, MiningPhase, ScoutPhase, ShipTask, SiphonPhase, TaskKind, TaskPhase } from "./shipTaskRepo";
+import { buyTradeBatch, nothingBought, sellTradeBatch, tradeBuyMarket, tradeSellMarket } from "./tradeActions";
+import type { ConstructionPhase, ContractPhase, MiningPhase, ScoutPhase, ShipTask, SiphonPhase, TaskKind, TaskPhase, TradePhase } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
 import type { PurchaseGuard, TaskContext, TickResult } from "./taskFsm";
 import { sellsFuel, storedSellsFuel } from "./refuelPoints";
@@ -20,7 +21,8 @@ import { backToTravel, dockIfNeeded, hasPrices, isAt, PHASE_AFTER_WAIT, readMark
  * and a `switch` task, decided in the tick that finished the action before it, is never stored.
  *
  * This module never imports a `<kind>Task` file (they import it), so the action bodies live here and, for mining and
- * contract work, in `miningActions.ts` and `contractActions.ts` (construction: `constructionActions.ts`).
+ * contract work, in `miningActions.ts` and `contractActions.ts` (construction: `constructionActions.ts`, trading:
+ * `tradeActions.ts`).
  */
 
 /** `continue`, `end`, or the name of a task. */
@@ -48,7 +50,9 @@ export type RoutineContext<K extends TaskKind> = K extends "contract"
     ? MiningContext
     : K extends "construction"
       ? TaskContext & PurchaseGuard & { construction: ConstructionGuard }
-      : TaskContext;
+      : K extends "trade"
+        ? TaskContext & PurchaseGuard
+        : TaskContext;
 
 /**
  * Where a `goTo` flies, and what travel is told to plan for past it (`travelTo`). `leg` flies it in place of a plain
@@ -113,6 +117,16 @@ const constructionAction = (body: (ctx: RoutineContext<"construction">) => Promi
   run: (ctx: ActionContext) => body(ctx as RoutineContext<"construction">),
 });
 
+const tradeWord = <T>(body: (ctx: RoutineContext<"trade">) => T) => ({
+  only: ["trade"] as const,
+  of: (ctx: ActionContext): T => body(ctx),
+});
+const tradeAction = (body: (ctx: RoutineContext<"trade">) => Promise<Outcome>) => ({
+  only: ["trade"] as const,
+  takesPlace: false,
+  run: (ctx: ActionContext) => body(ctx),
+});
+
 /** The phase that flies a ship back to the market its read is for. */
 const BACK_TO_MARKET: Record<TaskKind, TaskPhase> = {
   mining: "TRAVEL_TO_MARKET",
@@ -120,6 +134,7 @@ const BACK_TO_MARKET: Record<TaskKind, TaskPhase> = {
   contract: "CONTRACT_TRAVEL_TO_MARKET",
   scout: "SCOUT_TRAVEL",
   construction: "CONSTRUCTION_TRAVEL_TO_MARKET",
+  trade: "TRADE_TRAVEL_TO_BUY",
 };
 
 const goTo: Run = async (ctx, kind, place) => {
@@ -179,6 +194,8 @@ const ACTIONS = {
   fulfil: contractAction(fulfil),
   buyMaterial: constructionAction(buyMaterial),
   supplySite: constructionAction(supplySite),
+  buyTradeBatch: tradeAction(buyTradeBatch),
+  sellTradeBatch: tradeAction(sellTradeBatch),
 } satisfies Record<string, Word & { takesPlace: boolean; run: Run }>;
 
 const PLACES = {
@@ -196,6 +213,8 @@ const PLACES = {
   contractDestination: contractWord(contractDestination),
   constructionSeller: constructionWord(constructionSeller),
   constructionSite: constructionWord(constructionSite),
+  tradeBuyMarket: tradeWord(tradeBuyMarket),
+  tradeSellMarket: tradeWord(tradeSellMarket),
 } satisfies Record<string, Word & { of: (ctx: ActionContext, kind: TaskKind) => Place }>;
 
 const CONDITIONS = {
@@ -203,6 +222,7 @@ const CONDITIONS = {
   holdEmpty: { of: ({ ship }: ActionContext) => ship.cargo.inventory.length === 0 },
   noOtherGoods: contractWord(noOtherGoods),
   contractDelivered: contractWord(({ task, contract }) => allDelivered(task.unitsDelivered, contract)),
+  nothingBought: tradeWord(nothingBought),
 } satisfies Record<string, Word & { of: (ctx: ActionContext) => boolean }>;
 
 /** One list per kind, checked by the compiler: the positions a routine of that kind can be in. */
@@ -212,6 +232,7 @@ const PHASES: {
   contract: Record<ContractPhase, true>;
   scout: Record<ScoutPhase, true>;
   construction: Record<ConstructionPhase, true>;
+  trade: Record<TradePhase, true>;
 } = {
   mining: { TRAVEL_TO_ASTEROID: true, SURVEY: true, EXTRACT: true, TRAVEL_TO_MARKET: true, SELL: true },
   siphon: { SIPHON_TRAVEL: true, SIPHON_EXTRACT: true, SIPHON_TRAVEL_TO_MARKET: true, SIPHON_SELL: true },
@@ -231,6 +252,7 @@ const PHASES: {
     CONSTRUCTION_TRAVEL_TO_SITE: true,
     CONSTRUCTION_SUPPLY: true,
   },
+  trade: { TRADE_TRAVEL_TO_BUY: true, TRADE_BUY: true, TRADE_TRAVEL_TO_SELL: true, TRADE_SELL: true },
 };
 
 /**

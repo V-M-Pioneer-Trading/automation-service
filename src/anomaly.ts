@@ -14,6 +14,7 @@ import {
   CONSTRUCTION_LEFTOVER,
   TRADE_UNCLEAR_ANOMALY,
   TRADE_UNCLEAR_EVENT,
+  TRADE_LOSS,
 } from "./fleetEvents";
 import { logFailure } from "./failureDetail";
 
@@ -27,6 +28,7 @@ export type AnomalyType =
   | "earnings_stalled"
   | "repeated_denied"
   | "trade_unclear"
+  | "trade_loss"
   | "construction_leftover"
   | "consecutive_failures"
   | "error_rate"
@@ -225,15 +227,16 @@ export class AnomalyChecker {
   async runFleetChecks(knobs: KnobValues): Promise<AnomalyCandidate[]> {
     const now = this.clock.now();
     // Independent reads (different tables), so run them concurrently.
-    const [earnings, errorRate, marketStale, repeatedDenied, tradeUnclear, leftover] = await Promise.all([
+    const [earnings, errorRate, marketStale, repeatedDenied, tradeUnclear, leftover, losses] = await Promise.all([
       this.checkEarningsStalled(now, knobs),
       this.checkErrorRate(now, knobs),
       this.checkMarketStaleness(now, knobs),
       this.checkShipEvent(now, knobs, REPEATED_DENIED_EVENT, REPEATED_DENIED_ANOMALY),
       this.checkShipEvent(now, knobs, TRADE_UNCLEAR_EVENT, TRADE_UNCLEAR_ANOMALY),
       this.checkShipEvent(now, knobs, CONSTRUCTION_LEFTOVER, CONSTRUCTION_LEFTOVER),
+      this.checkShipEvent(now, knobs, TRADE_LOSS, TRADE_LOSS),
     ]);
-    return [earnings, errorRate, ...marketStale, ...repeatedDenied, ...tradeUnclear, ...leftover].filter((c): c is AnomalyCandidate => c !== null);
+    return [earnings, errorRate, ...marketStale, ...repeatedDenied, ...tradeUnclear, ...leftover, ...losses].filter((c): c is AnomalyCandidate => c !== null);
   }
 
   /**
@@ -455,7 +458,7 @@ export class AnomalyChecker {
     now: Date,
     knobs: KnobValues,
     event: string,
-    type: "repeated_denied" | "trade_unclear" | "construction_leftover"
+    type: "repeated_denied" | "trade_unclear" | "construction_leftover" | "trade_loss"
   ): Promise<AnomalyCandidate[]> {
     const since = new Date(now.getTime() - knobs["anomaly.dedupeCooldownMinutes"] * 60_000 + 1);
     const tripped = await this.events.listSince(since, 100, [event]);

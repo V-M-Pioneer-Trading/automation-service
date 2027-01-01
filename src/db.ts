@@ -119,6 +119,12 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS bought_cycle TEXT`);
   // meta#606: the note of a purchase or sale whose outcome is not known yet. Written by tradeNote.ts only.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS trade_note JSONB`);
+  // meta#483: what a trading task was given and has done (`TradeTrip`); NULL for every other kind.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS trade JSONB`);
+  // One ship per good per buying market. Only rows of the new kind, which an older release never writes.
+  await pool.query(
+    `CREATE UNIQUE INDEX IF NOT EXISTS ship_task_one_trade_per_market ON ship_task (trade_symbol, market_waypoint) WHERE task_kind = 'trade'`
+  );
   // meta#589: a member of a construction site, and what its cycle still means to bring at what price.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS construction_site TEXT`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS construction_units INTEGER`);

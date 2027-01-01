@@ -61,6 +61,10 @@ export interface WorldMarket {
   readAt: string;
   /** What it buys; unset, IRON_ORE. */
   goods?: string[];
+  /** meta#483: what it pays for a unit on the spot (unset, 50), what each sale takes from that, and the stored row of it. */
+  sell?: number;
+  fall?: number;
+  sellStored?: number;
 }
 
 export interface Answer {
@@ -121,6 +125,8 @@ export class World {
   /** The market's trade volume for IRON_ORE; unset, the stored row shows none. */
   volume: number | undefined;
   credits = 1_000_000;
+  /** meta#483: agent-service answers 503 for its stored agent. */
+  creditsUnread = false;
   /** Set: a purchase the game carries out leaves the balance at once. */
   chargesPurchases = false;
   /** Runs after a read was answered, with its path: what happens between two reads. */
@@ -222,7 +228,7 @@ export class World {
     if (url === "/copy/differences") return ok([]);
     if (url === "/copy/ships") return ok([...this.ships.keys()].map((s) => this.view(s)));
     if (url.startsWith("/copy/ships/")) return ok(this.view(url.slice("/copy/ships/".length)));
-    if (url === "/copy/agent") return ok({ credits: this.credits });
+    if (url === "/copy/agent") return this.creditsUnread ? { status: 503, body: { error: { message: "copy behind" } } } : ok({ credits: this.credits });
     if (url === "/copy/contracts" && this.contractsUnread) return { status: 503, body: { error: { message: "no copy" } } };
     if (url === "/copy/contracts") return ok([this.contract, ...this.offers]);
     if (url === "/systems") return ok({ data: [{ symbol: "X1-TEST", charted: true }] });
@@ -242,7 +248,7 @@ export class World {
       exchange: [{ symbol: "FUEL" }],
       tradeGoods: this.unpriced
         ? []
-        : (m.goods ?? ["IRON_ORE"]).map((symbol) => ({ symbol, sellPrice: 50, purchasePrice: m.stored, ...(this.volume === undefined ? {} : { tradeVolume: this.volume }) })),
+        : (m.goods ?? ["IRON_ORE"]).map((symbol) => ({ symbol, sellPrice: m.sellStored ?? 50, purchasePrice: m.stored, ...(this.volume === undefined ? {} : { tradeVolume: this.volume }) })),
     });
     if (url === `/waypoints/${DEST}/construction/refresh`) {
       if (this.site !== null && !this.underConstruction) return { status: 409, body: { error: { message: "The stored waypoint is not under construction." } } };
@@ -257,6 +263,7 @@ export class World {
       if (req.url.includes("forceRefresh=true")) {
         this.freshReads.push(symbol);
         market.stored = market.price;
+        market.sellStored = market.sell;
         market.readAt = this.clock.now().toISOString();
       }
       return ok(row(market));
@@ -355,7 +362,11 @@ export class World {
       case "sell":
         this.add(ship, sent.symbol ?? "IRON_ORE", -(sent.units ?? 0));
         this.unitsSold += sent.units ?? 0;
-        return ok({ data: { transaction: { totalPrice: (sent.units ?? 0) * 50 } } });
+        const buyer = this.markets.find((m) => m.symbol === ship.nav.waypointSymbol) ?? this.markets[0];
+        const paid = (sent.units ?? 0) * (buyer.sell ?? 50);
+        if (buyer.sell !== undefined) buyer.sell = Math.max(1, buyer.sell - (buyer.fall ?? 0));
+        if (this.chargesPurchases) this.credits += paid;
+        return ok({ data: { transaction: { totalPrice: paid } } });
       case "purchase": {
         this.load(ship, ship.cargo.units + (sent.units ?? 0));
         this.unitsBought += sent.units ?? 0;

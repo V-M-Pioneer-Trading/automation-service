@@ -124,6 +124,8 @@ export interface PurchaseGuard {
   alreadySent?: boolean;
   /** The money of the open purchases of other ships (meta#606), which the balance may not have paid yet. */
   openBuys?: () => Promise<number>;
+  /** What the other ships' work has yet to spend (`ContractRepo.committedSpend`), for a trade's purchase (meta#483). */
+  committedByOthers?: () => Promise<number>;
   /** `credit.reserveFloor`, read only before a purchase whose price is known (meta#472). */
   reserveFloor?: () => Promise<number>;
   /** Persists the count of a stop's live market reads (meta#607), before the read is sent. */
@@ -134,7 +136,7 @@ export interface PurchaseGuard {
   beforePurchase?: () => Promise<void>;
 }
 
-export type EventPrefix = "mining" | "siphon" | "contract" | "scout" | "construction";
+export type EventPrefix = "mining" | "siphon" | "contract" | "scout" | "construction" | "trade";
 
 export const withWait = (task: ShipTask, waitingUntil: Date): ShipTask => ({ ...task, waitingUntil });
 export const withPhase = (task: ShipTask, phase: TaskPhase): ShipTask => ({ ...task, phase, waitingUntil: null });
@@ -161,6 +163,8 @@ export const PHASE_AFTER_WAIT: Partial<Record<TaskPhase, TaskPhase>> = {
   SCOUT_TRAVEL: "SCOUT_REFRESH",
   CONSTRUCTION_TRAVEL_TO_MARKET: "CONSTRUCTION_BUY",
   CONSTRUCTION_TRAVEL_TO_SITE: "CONSTRUCTION_SUPPLY",
+  TRADE_TRAVEL_TO_BUY: "TRADE_BUY",
+  TRADE_TRAVEL_TO_SELL: "TRADE_SELL",
 };
 
 /** The waypoint a travel phase is on its way to; null for a phase that is not travel. */
@@ -175,9 +179,11 @@ function travelTarget(task: ShipTask): string | null {
     case "CONTRACT_TRAVEL_TO_SELL":
     case "CONTRACT_TRAVEL_TO_MARKET":
     case "CONSTRUCTION_TRAVEL_TO_MARKET":
+    case "TRADE_TRAVEL_TO_BUY":
       return task.marketWaypoint;
     case "CONTRACT_TRAVEL_TO_DESTINATION":
     case "CONSTRUCTION_TRAVEL_TO_SITE":
+    case "TRADE_TRAVEL_TO_SELL":
       return task.destinationWaypoint;
     default:
       return null;

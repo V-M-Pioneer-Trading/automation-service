@@ -7,6 +7,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Trading, the routine (meta#483)
+
+- A new kind of task, `trade`: buy one good at one market, sell it at another. Nothing starts it yet; pin and press refuse it. A batch is bought only where it gains more than the minimum against the selling market's stored price, asked again before each batch; below the price paid the ship flies once to a market that brings more, and a loss raises the anomaly `trade_loss`. Buying and selling use the trade note and gate of meta#606. The floor and the other spenders count a trade's open budget. New column `ship_task.trade`, unique index `ship_task_one_trade_per_market`.
+
 ## Siphoning gas, the routine (meta#515)
 
 - A new kind of task, `siphon`: fly to a gas giant, siphon until the hold is full, sell each gas at the best market for it, refuel. Mining's cycle without a survey; events `siphon_*`, phases `SIPHON_*`, work label `siphon` (gas giant to market). Nothing starts it yet. Its cycles are stored apart from mining's (`mining_observation.work_kind`), and a siphoning ship counts as earning for `earnings_stalled`.

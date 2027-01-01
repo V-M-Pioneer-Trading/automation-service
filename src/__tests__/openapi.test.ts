@@ -186,6 +186,7 @@ describe("openapi.json anomaly types", () => {
         "repeated_denied",
         "ship_condition_low",
         "ship_idle",
+        "trade_loss",
         "trade_unclear",
       ]
     );

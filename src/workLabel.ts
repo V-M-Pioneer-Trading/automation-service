@@ -31,6 +31,7 @@ export function labelOf(task: ShipTask & { cycleId: string }): WorkLabel {
     case "contract":
       return { ...work, ...route(task.marketWaypoint, task.destinationWaypoint, task.tradeSymbol) };
     case "construction":
+    case "trade":
       return { ...work, ...route(task.marketWaypoint, task.destinationWaypoint, task.tradeSymbol) };
     case "scout":
       return { ...work, ...route(systemOf(task.asteroidWaypoint), null, null) };

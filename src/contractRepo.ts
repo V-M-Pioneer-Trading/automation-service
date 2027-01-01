@@ -5,7 +5,7 @@ import type { Contract, ShipSnapshot } from "./gameClients";
 import { legFuel } from "./routeCost";
 import { committedContractSpend, paymentAhead } from "./scoring";
 import type { RestFigures } from "./contractFigures";
-import { CONSTRUCTION_BUYING, NO_OPEN_PURCHASE, openBuySpend } from "./tradeNote";
+import { CONSTRUCTION_BUYING, NO_OPEN_PURCHASE, openBuySpend, TRADE_BUYING } from "./tradeNote";
 
 export type ContractStatus = "declined" | "accepted" | "assigned" | "fulfilled";
 
@@ -277,7 +277,8 @@ export class ContractRepo {
   }
 
   /**
-   * What the contract tasks of the ships in `fleet` have yet to spend (meta#198), for the reserve floor: every
+   * What the tasks of the ships in `fleet` have yet to spend, for the reserve floor: open purchases, construction
+   * cycles, the unspent budget of a trade that may still buy (meta#483), and the contract tasks (meta#198): every
    * `assigned` row whose ship's task works it in any phase before `CONTRACT_FULFILL`. Units still to buy = owed
    * minus held: owed is `contract.units_required - ship_task.units_delivered` (meta#279: the row owns the units owed,
    * the task counts what it delivered against them), held is the contract good in that ship's cargo from its snapshot,
@@ -306,6 +307,13 @@ export class ContractRepo {
       const held = ships.get(row.ship_symbol)?.cargo.inventory.find((i) => i.symbol === row.trade_symbol)?.units ?? 0;
       open += Math.max(0, row.construction_units - held) * row.construction_price;
     }
+    // meta#483: what the trades may still spend.
+    const trading = await this.pool.query<{ left: string | number }>(
+      `SELECT COALESCE(SUM(GREATEST((trade->>'budget')::float8 - (trade->>'spent')::float8, 0)), 0) AS left FROM ship_task
+        WHERE task_kind = 'trade' AND phase = ANY($2) AND ship_symbol = ANY($1)`,
+      [[...ships.keys()], TRADE_BUYING]
+    );
+    open += Number(trading.rows[0].left);
     const { rows } = await this.pool.query<{
       ship_symbol: string;
       trade_symbol: string;
