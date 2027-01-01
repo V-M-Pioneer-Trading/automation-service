@@ -526,8 +526,9 @@ describe("a confirmed cycle (meta#484)", () => {
     };
     const status = async (app: Express) => ((await request(app).get(`${BASE}/status`)).body as { status: string }).status;
     /** A confirmed cycle whose next step is the purchase, the ship already docked. */
-    const atPurchase = async () => {
-      const app = await startApp();
+    const atPurchase = async (db: Pool = pool) => {
+      const app = await newApp(db);
+      await arm(app, "shadow");
       world.ship.nav.status = "DOCKED";
       await seedContract(100, { phase: "CONTRACT_PURCHASE", cycleId: "c-1" });
       await confirm(app);
@@ -554,14 +555,28 @@ describe("a confirmed cycle (meta#484)", () => {
     });
 
     it("sends nothing when the ship is taken while the mark is being written", async () => {
-      const app = await atPurchase();
+      // The take is committed as the step's last write before the send goes out, the note beside the mark: a check made
+      // any earlier cannot see it. Held on the row's lock instead, the take raced the send or every early read saw it (meta#468).
+      let taken = false;
+      const taking = new Proxy(pool, {
+        get(target, prop, receiver) {
+          if (prop !== "query") return Reflect.get(target, prop, receiver) as unknown;
+          return async (sql: string, params?: unknown[]) => {
+            if (!taken && sql.includes("SET trade_note = $2")) {
+              taken = true;
+              await new ShipTaskRepo(target, clock).takeManualControl(SHIP);
+            }
+            return target.query(sql, params);
+          };
+        },
+      });
+      const app = await atPurchase(taking);
 
-      // The take's own write, on the connection the mark waits for. Queued behind the mark it raced the send: nothing says
-      // that Postgres wakes it before the step's next query arrives (meta#468).
-      await markHangs(app, (locker) => new ShipTaskRepo(locker, clock).takeManualControl(SHIP));
+      await tick(app);
+
+      expect(taken).toBe(true);
       expect(sent("purchase")).toEqual([]);
       await post(app, `ships/${SHIP}/manual`);
-
       expect(sent("purchase")).toEqual([]);
       expect(isIdle(await row())).toBe(true);
     });
