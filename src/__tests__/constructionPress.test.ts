@@ -341,4 +341,24 @@ describe("picking ships for a construction site (meta#589)", () => {
       expect(await project(app)).toMatchObject({ waitingFor: "site-not-read", materials: [{ blockedSince: T0.toISOString() }] });
     });
   });
+
+  it("starts and releases nothing in circles while the money hovers around one batch above the floor", async () => {
+    await setNumber(1);
+    const app = await newApp();
+    await request(app).put("/api/automation/v1/planner/knobs/credit.reserveFloor").set("Authorization", bearer()).send({ value: 1000 }).expect(200);
+    // One batch is 20 units at 10.
+    for (let i = 0; i < 20; i++) {
+      world.credits = 1250;
+      if ((await evaluate(app)).proposal?.kind === "construction") await press(app);
+      world.credits = 1150;
+      await tick(app, 3);
+      world.reconcile();
+    }
+    expect(await events("construction_assigned")).toEqual([]);
+    expect(await events("construction_released")).toEqual([]);
+    expect((await project(app)).waitingFor).toBe("reserve-floor");
+    // The load (400) and one batch more: the work starts.
+    world.credits = 1600;
+    expect((await press(app)).status).toBe(200);
+  });
 });

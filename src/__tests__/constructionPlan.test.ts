@@ -102,11 +102,11 @@ describe("what they bring", () => {
     ]);
   });
 
-  it("picks only where the money above the floor pays one batch, and counts each pick's batch", () => {
+  it("picks only where the money above the floor pays the whole load and one batch more, and counts each pick's load", () => {
     const ships = [ship("A"), ship("B")];
-    expect(picked({ number: 2, ships, money: 399 })).toEqual(["A"]);
-    expect(picked({ number: 2, ships, money: 400 })).toEqual(["A", "B"]);
-    expect(plan({ money: 199 })).toEqual({ leaving: [], picks: [], waitingFor: "reserve-floor" });
+    expect(picked({ number: 2, ships, money: 999 })).toEqual(["A"]);
+    expect(picked({ number: 2, ships, money: 1000 })).toEqual(["A", "B"]);
+    expect(plan({ money: 599 })).toEqual({ leaving: [], picks: [], waitingFor: "reserve-floor" });
   });
 
   it("says why places stay empty", () => {

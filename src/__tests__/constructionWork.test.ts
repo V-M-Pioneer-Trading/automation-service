@@ -8,6 +8,8 @@ import type { Pool } from "pg";
 import request from "supertest";
 import { ConstructionRepo, recordSite, resetConstruction } from "../construction";
 import { startConstructionTask } from "../constructionTask";
+import { constructionGuard } from "../constructionWork";
+import type { GameClients, ShipSnapshot } from "../gameClients";
 import { ContractRepo, type ContractRecord } from "../contractRepo";
 import { startContractTask } from "../contractTask";
 import { createPool, migrate } from "../db";
@@ -364,15 +366,77 @@ describe("work on a construction site (meta#589)", () => {
     expect(supplies()).toHaveLength(5);
   });
 
-  it("does not go on with a refused supply once the number is 0", async () => {
+  it("gives a supply answered 404 its five tries also once the number is 0: deliver first, then release", async () => {
     await setUp(100);
     world.refused.set("construction", 404);
     const app = await startApp();
     await drive(app, () => supplies().length === 1);
     await setNumber(0);
     await settle(app, 30);
-    expect(supplies()).toHaveLength(2);
+    expect(supplies()).toHaveLength(5);
     expect(await events("construction_leftover")).toEqual([expect.objectContaining({ reason: "refused" })]);
+  });
+
+  it("counts only refusals of the supply itself: a 404 after four 429s is the first", async () => {
+    await setUp();
+    for (const nth of [1, 2, 3, 4]) world.faults.push({ action: "construction", nth, status: 429 });
+    world.faults.push({ action: "construction", nth: 5, status: 404 });
+    const app = await startApp();
+    await drive(app, async () => world.unitsSupplied === 40 || (await count("construction_supply_refused")) > 0);
+    expect(world.unitsSupplied).toBe(40);
+    expect(await count("construction_supply_refused")).toBe(0);
+  });
+
+  it("keeps no member when its own supply finishes the site", async () => {
+    await setUp(40);
+    const app = await startApp();
+    await drive(app, () => world.unitsSupplied === 40);
+    await settle(app, 3);
+    expect((await row()).constructionSite).toBeUndefined();
+    expect(await new ConstructionRepo(pool, clock).workers(DEST, 1)).toEqual([]);
+  });
+
+  it("blocks the material when a ship with a supply without answer is gone", async () => {
+    world.setSite(80);
+    world.handOverLost = true;
+    hold();
+    // A fleet read with no ship at all releases nothing.
+    hold(OTHER);
+    await setNumber(1);
+    await start();
+    world.faults.push({ action: "construction", carried: true, late: true });
+    const app = await startApp();
+    await drive(app, () => supplies().length === 1);
+    world.ships.delete(SHIP);
+    await tick(app);
+    world.reconcile();
+    clock.advance(200_000);
+    world.reconcile();
+    await settle(app, 30);
+    expect((await pool.query("SELECT trade_symbol FROM construction_block WHERE waypoint = $1", [DEST])).rows).toEqual([{ trade_symbol: "IRON_ORE" }]);
+  });
+
+  it("takes units under the site's lock, one ship at a time", async () => {
+    await setUp();
+    const task = await row();
+    const site = { isComplete: false, materials: [{ tradeSymbol: "IRON_ORE", required: 100, fulfilled: 0 }], readAt: T0.toISOString() };
+    const clients = { getStoredConstruction: () => Promise.resolve({ symbol: DEST, site }) } as unknown as GameClients;
+    const ship = world.ship as unknown as ShipSnapshot;
+    const guard = constructionGuard({ pool, clock, clients, contracts: new ContractRepo(pool, clock), task, ship, fleet: [ship] });
+    let taken: number | undefined;
+    const other = await pool.connect();
+    try {
+      await other.query("BEGIN");
+      await other.query("SELECT 1 FROM construction_setting WHERE system_symbol = $1 FOR UPDATE", [SYSTEM]);
+      const reserving = guard.reserve(40, 10).then((units) => (taken = units));
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(taken).toBeUndefined();
+      await other.query("COMMIT");
+      await reserving;
+      expect(taken).toBe(40);
+    } finally {
+      other.release();
+    }
   });
 
   it.each(["taken by hand", "gone"])("keeps the units of a lost supply counted when the ship is then %s", async (how) => {

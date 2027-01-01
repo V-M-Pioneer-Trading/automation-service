@@ -1001,7 +1001,6 @@ export class FleetScheduler {
       const repo = new ShipTaskRepo(client, clock);
       await repo.getForUpdate(task.shipSymbol);
       if (traded) await answerTradeNote(client, task.shipSymbol);
-      await this.recordSupplied(client, supplied);
       // With the end of the task or not at all (meta#484): a fulfilled row under a task that still fulfils never ends.
       if (fulfilled !== null) await new ContractRepo(client, clock).setStatus(fulfilled, "fulfilled");
       const confirmed = (await confirmedShips(client)).includes(task.shipSymbol);
@@ -1009,7 +1008,11 @@ export class FleetScheduler {
       if (handOver !== undefined && (await repo.takeManualControl(task.shipSymbol)).changed) {
         await new EventLog(client, clock).append("ship_manual_control_taken", { shipSymbol: task.shipSymbol, actor: AUTOPILOT_ACTOR, reason: handOver });
       }
-      if (!confirmed) return repo.save(task);
+      // After the save (meta#589): a supply that finishes the site drops every idle member, this ship among them.
+      if (!confirmed) {
+        await repo.save(task);
+        return this.recordSupplied(client, supplied);
+      }
       // A partly delivered contract is still on the row; a finished cycle's row is idle already.
       if (task.taskKind === "contract" && task.contractId !== null) {
         await new ContractRepo(client, clock).release(task.contractId, task.unitsDelivered);
@@ -1017,6 +1020,7 @@ export class FleetScheduler {
       // A cycle's end keeps a member of its site (meta#589).
       const site = task.constructionSite;
       await repo.save({ ...idleTask(task), ...(site == null ? {} : { constructionSite: site }) });
+      await this.recordSupplied(client, supplied);
       await endConfirmedCycle(client, clock, task.shipSymbol, handOver === undefined ? "completed" : "taken");
     });
   }

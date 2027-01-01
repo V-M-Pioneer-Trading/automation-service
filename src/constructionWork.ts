@@ -93,6 +93,9 @@ export function constructionGuard(step: ConstructionStep): ConstructionGuard {
         fleet.filter((s) => s.symbol !== ship.symbol),
         (await step.fuelPrice?.()) ?? 0
       ),
+    countRefusal: async () => {
+      await pool.query("UPDATE ship_task SET construction_refusals = construction_refusals + 1 WHERE ship_symbol = $1", [ship.symbol]);
+    },
     block: () => blockMaterial(pool, waypoint, tradeSymbol, clock.now()),
   };
 }

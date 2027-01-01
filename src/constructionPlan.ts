@@ -121,12 +121,14 @@ export function planConstruction({ number, site, ships, money }: PlanInput): Pla
       const { seller, tradeSymbol } = material;
       const units = Math.min(ship.room, left(material));
       if (seller === null || units <= 0 || !ship.reaches(seller.waypoint)) continue;
-      const batch = Math.min(units, seller.volume ?? units) * seller.price;
-      if (batch > rest) {
+      // A purchase needs one batch above the floor; a start needs the whole load and one batch more. With the two at the
+      // same line, money that hovers there starts and releases the ship over and over.
+      const load = units * seller.price;
+      if (load + Math.min(units, seller.volume ?? units) * seller.price > rest) {
         short = true;
         continue;
       }
-      rest -= batch;
+      rest -= load;
       return { shipSymbol: ship.symbol, tradeSymbol, market: seller.waypoint, units, price: seller.price };
     }
     return null;
