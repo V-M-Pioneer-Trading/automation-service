@@ -239,6 +239,7 @@ const toDelivery = (task: ShipTask): ShipTask => ({
   prevUnitPrice: null,
   stopReadAt: null,
   stopReads: null,
+  stopSeenAt: null,
   failureCount: 0,
   unrelatedFailureCount: 0,
 });
@@ -1087,6 +1088,7 @@ export class FleetScheduler {
           prevUnitPrice: null,
           stopReadAt: null,
           stopReads: null,
+          stopSeenAt: null,
           failureCount: 0,
           unrelatedFailureCount: 0,
         });
