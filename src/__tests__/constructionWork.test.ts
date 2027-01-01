@@ -516,6 +516,38 @@ describe("work on a construction site (meta#589)", () => {
     expect(bought()).toEqual([]);
   });
 
+  it("does not blame the site for a way that a fuel row it could not read may open", async () => {
+    await setUp();
+    world.ship.nav.flightMode = "BURN";
+    world.ship.fuel = { current: 30, capacity: 30 };
+    const answer = world.answer;
+    world.answer = (req) => (req.url.startsWith("/systems/X1-TEST/markets") && !req.url.startsWith("/systems/X1-TEST/markets/") ? { status: 503, body: {} } : answer(req));
+    const app = await startApp();
+    await settle(app, 10);
+    expect(await released()).toEqual([]);
+    expect(bought()).toEqual([]);
+    expect((await row()).constructionSite).toBe(DEST);
+  });
+
+  it("takes the units of a settled lost supply off the ship's own, also while paused", async () => {
+    // The site needs 20 of the 40 aboard, so the ship goes on with its cycle after the supply.
+    world.setSite(20);
+    world.handOverLost = true;
+    hold(SHIP, 40, 40);
+    await setNumber(1);
+    await start();
+    await tasks().save({ ...(await row()), phase: "CONSTRUCTION_TRAVEL_TO_SITE" });
+    world.faults.push({ action: "construction", carried: true, late: true });
+    const app = await startApp();
+    await drive(app, () => supplies().length === 1);
+    await request(app).post(`${BASE}/pause`).set("Authorization", bearer()).expect(200);
+    clock.advance(200_000);
+    world.reconcile();
+    await settle(app, 3);
+    expect(await count("trade_unclear_settled")).toBe(1);
+    expect((await row()).constructionUnits).toBe(20);
+  });
+
   describe("an unclear purchase", () => {
     it.each([
       ["carried out", true, false],
