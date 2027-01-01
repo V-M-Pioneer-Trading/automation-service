@@ -92,6 +92,18 @@ describe("contract refresh from the game's unitsFulfilled (meta#279)", () => {
     expect(await row("C-1")).toEqual(before); // same xmin: no row version written
   });
 
+  it("teaches a row from before meta#607 what is paid on fulfilling, once", async () => {
+    await record("C-1", "accepted", 20);
+    await pool.query("UPDATE contract SET on_fulfilled = NULL");
+    const onFulfilled = async () => (await repo.get("C-1"))?.onFulfilled;
+
+    await discover([offered("C-1", 20, 0)]);
+    expect(await onFulfilled()).toBe(19000);
+    await pool.query("UPDATE contract SET on_fulfilled = 18000");
+    await discover([offered("C-1", 20, 0)]);
+    expect(await onFulfilled()).toBe(18000);
+  });
+
   it("leaves an assigned row alone even when the game shows deliveries", async () => {
     await record("C-1", "assigned", 30);
     await discover([offered("C-1", 30, 20, { fulfilled: true })]);

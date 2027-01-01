@@ -523,19 +523,34 @@ it judges the contract by the units still to buy at the price on the spot and th
 It holds for contracts accepted by hand too. A row without `on_fulfilled` (recorded before this rule, and not listed by
 the game since) is judged on the whole contract.
 
-- **The price.** The first batch of a stop reads the market live (one game call), as does the first batch after a failed
-  purchase. Later batches take the stored row of that read and judge at the highest of its price, the last price paid and
-  the last one with its rise once more. A market that shows no price for the good is not bought at. So one batch can cost
-  more than judged, where the price jumped since the read; the next batch sees it. A purchase whose answer was lost is
-  followed by one more live read, for nobody knows what it paid. While the stored rows cannot be read, the stop's one
-  read is not repeated: the ship waits for them.
+- **The price.** The first batch of a stop reads the market live (one game call). Later batches take the stored row of
+  that read and judge at the highest of its price, the last price paid and the last one with its rise once more. That is
+  a guess: where it says no, the market is read live once more and that price decides. A stop reads live **at most
+  twice**, counted before each call, so a failed read, a restart or a repeated tick buys no further one. The second read
+  also replaces a first that did not arrive (it failed, or the answer of the purchase after it was lost), or one older
+  than 5 minutes (a pause, an outage, a refused purchase tried again later). With both used, what was paid at this stop
+  stands in for a row that did not keep the read, while that read is recent; after a lost answer, or with nothing seen in
+  the last 5 minutes, goods aboard are delivered first, and with nothing aboard the ship waits for a newer stored row. A market that shows no price
+  for the good is not bought at. So one batch can cost more than judged, where the price jumped since the read: a later
+  batch, or a retry of a failed purchase.
 - **Another market.** The price seen is kept on the contract and stands in for the stored row until that market is read
   anew. The ship goes to the market with the best result among those it can fly and deliver from before the deadline,
   judged on stored rows: `contract_market_changed`. Each visit rules its market out, so there is no circle.
-- **Put off.** No such market: the contract stays accepted, the ship is free, goods aboard are ordinary cargo
-  (`contract_put_off`, once, with the price it was judged at and the amount). Any ship takes it up again once stored and seen prices pass the
-  same judgement in time; nothing is reserved for it meanwhile. It waits as `put-off` in the contract list. **It still
-  holds the one free contract place, so no new contract comes until its deadline** if it never pays.
+- **Put off.** No such market. Goods already aboard for the contract are **delivered first** (the ship could reach the
+  delivery point in time, or it would not have come to buy), so no unit is bought a second time; the same where buying
+  keeps failing until the task would be given up. Then the contract stays accepted and the ship is free
+  (`contract_put_off`, once, with the price it was judged at and the amount). Any ship takes it up again once stored and
+  seen prices pass the same judgement in time; nothing is reserved for it meanwhile. It waits as `put-off` in the
+  contract list. **It still holds the one free contract place, so no new contract comes until its deadline** if it never
+  pays. Goods stay ordinary cargo only where the contract is over or cannot be delivered in time, or the ship was taken
+  by hand (nothing records whose the goods are once its task is dropped, so another ship buys those units again).
+- **The figures.** Once goods are bought, the row's expected profit and cost are those of the rest
+  (`contract.rest_units`: the units they were judged over), written with every purchase and market change. The contract
+  list and the planner judge such a contract anew for each ship from stored rows; where none pays, the planner still
+  sends a ship, whose look at the price on the spot decides. With everything owed aboard, a ship takes it up only if it
+  arrives before the deadline. The list shows the row's own figures while markets or waypoints cannot be read; where the
+  row counts every unit left as aboard and no ship that may take it holds them, it shows the rest at the best stored
+  price, a loss included, or no figures where there is none.
 - An offer whose estimate is a loss is not accepted by the autopilot, whatever `contract.minProfitThreshold` says.
 
 `contract.goods_spent` counts every purchase: the price the game answered, or, after a lost answer, the price on the note

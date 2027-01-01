@@ -217,7 +217,7 @@ describe("trade volume (meta#472)", () => {
     expect(units("purchase")).toEqual([40]);
   });
 
-  it("reads the market anew after a refused batch, the stored row being behind", async () => {
+  it("learns a smaller volume at the next stop where the stored row is behind: a refusal reads nothing", async () => {
     await seedContract(20);
     // A row that keeps the live read of the stop, so the next batch is judged by it.
     game.readAt = "2999-01-01T00:00:00Z";
@@ -227,7 +227,8 @@ describe("trade volume (meta#472)", () => {
 
     await run(30, () => world.contract.fulfilled);
 
-    expect(units("purchase")).toEqual([10, 10, 5, 5]);
+    // Refused twice on the stop's volume, then what is aboard is delivered; the next stop reads the 5.
+    expect(units("purchase")).toEqual([10, 10, 10, 5, 5]);
     expect(delivered()).toBe(20);
   });
 
