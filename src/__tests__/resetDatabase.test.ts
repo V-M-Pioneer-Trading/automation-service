@@ -21,10 +21,10 @@ describe("resetDatabase", () => {
     try {
       await leftover.query("BEGIN");
       await leftover.query("SELECT 1 FROM ship_task");
-      let done = false;
-      const resetting = resetDatabase(pool).then(() => (done = true));
+      const reset = { done: false };
+      const resetting = resetDatabase(pool).then(() => (reset.done = true));
       const waiting = "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
-      while (!done && (await pool.query(waiting)).rowCount === 0) await new Promise((r) => setImmediate(r));
+      while (!reset.done && (await pool.query(waiting)).rowCount === 0) await new Promise((r) => setImmediate(r));
 
       await leftover.query("INSERT INTO ship_task (ship_symbol, phase, updated_at) VALUES ('LATE', 'TRAVEL_TO_ASTEROID', now())");
       await leftover.query("COMMIT");
