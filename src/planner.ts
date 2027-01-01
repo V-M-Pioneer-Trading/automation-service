@@ -514,7 +514,7 @@ export class Planner {
   }
 
   /** One system of a walk, read on first use. A failed read is kept too: the walk reads no system twice (meta#607). */
-  systemOf(systems: PlannerWalk["systems"], systemSymbol: string): Promise<SystemMap> {
+  private systemOf(systems: PlannerWalk["systems"], systemSymbol: string): Promise<SystemMap> {
     let system = systems.get(systemSymbol);
     if (system === undefined) {
       system = this.loadSystem(systemSymbol);

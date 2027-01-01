@@ -182,8 +182,16 @@ interface Walk {
   discovered: boolean;
   /** The systems read so far (meta#456): the discovery taker's and the planner's. */
   systems: PlannerWalk["systems"];
-  /** Those whose failed read has its error line already (meta#607). */
-  unread?: Set<string>;
+  /** The failures that have their error line: a system's failed read is kept, so each ship throws the same one (meta#607). */
+  recorded: WeakSet<object>;
+}
+
+/** True where this walk wrote the line for this very failure before (meta#607); notes it otherwise. */
+function alreadyRecorded(err: unknown, walk: Walk): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const known = walk.recorded.has(err);
+  walk.recorded.add(err);
+  return known;
 }
 
 /**
@@ -534,7 +542,7 @@ export class FleetScheduler {
     const ships = [...(await clients.getShips())].sort((a, b) => (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0));
     this.fleetRead = new Set(ships.map((ship) => ship.symbol));
     this.dwell.keepOnly(this.fleetRead);
-    const walk: Walk = { ships, mode: state.getMode(), discovered: false, systems: new Map() };
+    const walk: Walk = { ships, mode: state.getMode(), discovered: false, systems: new Map(), recorded: new WeakSet() };
 
     // Before the replan, so it and the walk already see a released contract. Paused too: it writes our own rows only.
     // An empty list releases nothing: nobody could take a contract, and a bad copy would release the whole fleet.
@@ -761,6 +769,7 @@ export class FleetScheduler {
     } catch (err) {
       this.failedThisTick.add(ship.symbol);
       this.dwell.drop(ship.symbol);
+      if (alreadyRecorded(err, walk)) return;
       try {
         await this.recordStepFailure(err, "tick", ship.symbol);
       } catch (logErr) {
@@ -830,7 +839,7 @@ export class FleetScheduler {
         }
       }
       const plannerWalk = await this.plannerWalkOf(walk);
-      if (plannerWalk === null || !(await this.canReadSystemOf(ship, walk))) return;
+      if (plannerWalk === null) return;
       await this.assignTarget(task, ship, walk, plannerWalk);
       return;
     }
@@ -1313,33 +1322,9 @@ export class FleetScheduler {
     const plannerWalk = plannable.length > 0 ? await this.plannerWalkOf(walk) : null;
     // Greedy in walk order (meta#198 W5): each decision reads the spend the earlier ones committed. Each assignment's
     // failure is caught for that ship, like a walk step (meta#198 T1): the replan goes on to the remaining idle ships.
-    if (plannerWalk !== null) {
-      for (const { task, ship } of plannable) {
-        if (await this.canReadSystemOf(ship, walk)) await this.assignIsolated(task, ship, walk, plannerWalk);
-      }
-    }
+    if (plannerWalk !== null) for (const { task, ship } of plannable) await this.assignIsolated(task, ship, walk, plannerWalk);
     await this.deps.events.append("replan_executed", { reason, shipsConsidered: idle.length });
     return new Set(idle.map((t) => t.shipSymbol));
-  }
-
-  /**
-   * The walk's read of the ship's system, which every decision for it needs (meta#607). Where it fails, that is one
-   * `mining_tick_error` for the walk, no ship named, and no planning in that system; as `plannerWalkOf`.
-   */
-  private async canReadSystemOf(ship: ShipSnapshot, walk: Walk): Promise<boolean> {
-    const system = ship.nav.systemSymbol;
-    try {
-      await this.deps.planner.systemOf(walk.systems, system);
-      return true;
-    } catch (err) {
-      walk.unread ??= new Set();
-      if (!walk.unread.has(system)) {
-        walk.unread.add(system);
-        this.failedThisTick.add(FLEET_STREAK);
-        await this.recordStepFailure(err, "tick", undefined);
-      }
-      return false;
-    }
   }
 
   /** One idle ship's assignment inside a replan, its failure caught for that ship and counted in the replan's run. */
@@ -1348,6 +1333,7 @@ export class FleetScheduler {
       await this.assignTarget(task, ship, walk, plannerWalk);
     } catch (err) {
       this.failedThisTick.add(REPLAN_STREAK); // a replan with a failed assignment keeps the replan's run
+      if (alreadyRecorded(err, walk)) return;
       try {
         await this.recordStepFailure(err, "replan", ship.symbol);
       } catch (logErr) {
@@ -1364,7 +1350,7 @@ export class FleetScheduler {
     const { planner, clock, state, events } = this.deps;
     if (!(await this.inChartedSystem(ship, await this.chartedOf(walk)))) return; // meta#198: no preview walks a system either
     const plannerWalk = await this.plannerWalkOf(walk);
-    if (plannerWalk === null || !(await this.canReadSystemOf(ship, walk))) return;
+    if (plannerWalk === null) return;
     const assignment = await planner.assignTarget({ ship, now: clock.now(), pin, fleet: walk.ships, walk: plannerWalk });
     // A switch back to live, a pause, or an abort mid-flight all mean this
     // decision is stale — fine to have computed (it's read-only), just not

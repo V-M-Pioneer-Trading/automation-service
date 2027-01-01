@@ -162,7 +162,7 @@ for callers who look there first.
   `configuredShipSymbol`. **Shared reads per walk** (W6): `getKnownSystems` once, `Planner.openWalk` (balance, knobs,
   calibration) once, each system's waypoints and refuel points once (`Planner.loadSystem`: `getSystemWaypoints`,
   then one read of its stored markets, meta#394/#480), each on first use; a system whose read failed stays failed for
-  the walk, one `mining_tick_error` with no ship (`canReadSystemOf`), and nothing is planned there; a failed `openWalk` is one
+  the walk: every ship there gets the same error, which has one `mining_tick_error` (`alreadyRecorded`); a failed `openWalk` is one
   `mining_tick_error` (no ship) and no planning for the rest of the walk, working ships still advance. The committed
   spend is still read per decision, over the copy fleet. **`settled()` waits for one unit** (W3): the unit in flight
   is one ship's step (with the discovery pass when that ship is the taker) or a replan, not the whole walk, so take,
