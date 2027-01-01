@@ -143,7 +143,9 @@ for callers who look there first.
   SQL), and every writer of `goods_spent` writes both with it (`addGoodsSpent(.., rest)`). **Goods aboard** are
   delivered before a contract is put off or abandoned (`leaveDearMarket`, `failTask`): the bound on what is ever bought.
   **Live reads:** `quoteAt` is the only place a purchase (contract or construction) reads a market live; `stop_reads` is persisted before the call,
-  never above `MAX_STOP_READS` (2), and a price older than `MAX_STOP_PRICE_AGE_MS` is not bought on. `ship_task.stop_read_at`, `stop_reads`, `prev_unit_price` and `paid_unit_price`
+  never above `MAX_STOP_READS` (2), and a price older than `MAX_STOP_PRICE_AGE_MS` is not bought on: its age is that of `stop_seen_at` (answered read or
+  purchase) or of the stored row, never of `stop_read_at`, which a read stamps before it is made. Every place that drops
+  the stop's fields drops it too. `ship_task.stop_read_at`, `stop_reads`, `prev_unit_price` and `paid_unit_price`
   belong to one market stop and are dropped on leaving it; the gate clears `stop_read_at` when it books a lost
   purchase. `contract.goods_spent` is written by `ContractRepo.addGoodsSpent` in two
   places only, once per purchase: the transaction that saves an answered one, and the gate's booking of an unanswered one.

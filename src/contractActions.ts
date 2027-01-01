@@ -167,7 +167,7 @@ function afterUnknownPurchase(ctx: ContractContext): Outcome {
 }
 
 /** The task away from a market: the next purchase starts with a fresh read and no price paid. */
-const leftTheStop = ({ paidUnitPrice: _paid, prevUnitPrice: _prev, stopReadAt: _readAt, stopReads: _reads, ...task }: ShipTask): ShipTask => task;
+const leftTheStop = ({ paidUnitPrice: _paid, prevUnitPrice: _prev, stopReadAt: _readAt, stopReads: _reads, stopSeenAt: _seenAt, ...task }: ShipTask): ShipTask => task;
 
 /** The live reads of a market a ship makes per stop at most (meta#607): the first, and one to confirm a "no". */
 export const MAX_STOP_READS = 2;
@@ -193,7 +193,8 @@ interface Quote {
  * of that read at the highest of its price, the last price paid and the last one with its rise once more: a guess, and
  * `confirm` reads live instead. A row that did not keep the stop's read (it failed, or its purchase's answer was lost)
  * is read again within the same limit, and so is one older than `MAX_STOP_PRICE_AGE_MS`. A read that fails throws:
- * nothing is bought unjudged. Null where the price is that old and the stop has no read left.
+ * nothing is bought unjudged. A price is as old as when it was seen (`stopSeenAt`: an answered read or purchase), not
+ * as a read that was only counted. Null where nothing that recent is left and the stop has no read left.
  */
 export async function quoteAt(ctx: TaskContext & PurchaseGuard, waypoint: string, tradeSymbol: string, confirm = false): Promise<Quote | null> {
   const { task, clients, clock } = ctx;
@@ -211,7 +212,12 @@ export async function quoteAt(ctx: TaskContext & PurchaseGuard, waypoint: string
     const at: ShipTask = { ...task, stopReadAt: clock.now(), stopReads: (task.stopReads ?? 0) + 1 };
     await ctx.noteStopRead?.(at);
     const fresh = await clients.getFreshMarket(waypoint);
-    return quote(at, fresh, goodIn(fresh)?.purchasePrice ?? null);
+    const price = goodIn(fresh)?.purchasePrice ?? null;
+    if (price === null) return quote(at, fresh, null);
+    // Kept at once: the purchase this price is for may fail, and its task is not saved then.
+    const seen: ShipTask = { ...at, stopSeenAt: at.stopReadAt };
+    await ctx.noteStopRead?.(seen);
+    return quote(seen, fresh, price);
   };
 
   const reads = task.stopReads ?? 0;
@@ -227,10 +233,10 @@ export async function quoteAt(ctx: TaskContext & PurchaseGuard, waypoint: string
   const old = (at: number) => !(clock.now().getTime() - at <= MAX_STOP_PRICE_AGE_MS);
   // A row older than the read did not keep it (the read failed, its purchase's answer was lost, or market-service's
   // clock is behind): read again. With no read left, only what was paid at this stop can still stand in for it, and
-  // only while the stop's read is recent.
+  // only while a price was seen here recently.
   if (readAt == null || !(storedAt >= readAt.getTime()) || old(storedAt)) {
     if (mayRead) return live();
-    if (readAt == null || old(readAt.getTime())) return null;
+    if (readAt == null || old(task.stopSeenAt?.getTime() ?? NaN)) return null;
     if (paid === 0) throw unknown();
   }
   const good = goodIn(stored);
@@ -464,7 +470,7 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   }
   const { totalPrice } = res.data.transaction;
   const more = batch < units;
-  const bought: ShipTask = { ...quote.task, tradeSymbol, prevUnitPrice: task.paidUnitPrice ?? null, paidUnitPrice: totalPrice / batch };
+  const bought: ShipTask = { ...quote.task, stopSeenAt: ctx.clock.now(), tradeSymbol, prevUnitPrice: task.paidUnitPrice ?? null, paidUnitPrice: totalPrice / batch };
   const rest = judging === undefined ? undefined : restAfter(ctx, judging, waypoint, quote.price, totalPrice, batch);
   const result: TickResult = {
     task: more ? bought : leftTheStop(bought),

@@ -950,6 +950,92 @@ describe("never buy at a loss (meta#607)", () => {
     });
   });
 
+  describe("a price is as old as the moment it was seen, not the read that was tried", () => {
+    const HOUR_MS = 3_600_000;
+    const failures: [string, { status: number; body: unknown }][] = [
+      ["is refused", { status: 400, body: { error: { message: "no" } } }],
+      ["answers 503", { status: 503, body: {} }],
+      ["gets no whole answer", { status: 200, body: "{" }],
+      ["answers without data", { status: 200, body: { data: null } }],
+    ];
+    const failLiveReads = (answer: { status: number; body: unknown }) =>
+      answering((url) => (url.includes("forceRefresh=true") ? answer : undefined));
+    const phase = async () => (await task()).phase;
+
+    it.each(failures)("delivers what is aboard after a pause of an hour, where the second read %s", async (_how, answer) => {
+      world.volume = 20;
+      await seed(100);
+      await startApp();
+      await tick();
+      clock.advance(HOUR_MS);
+      world.markets[0].price = 2_000;
+      await failLiveReads(answer);
+
+      await tick(3);
+
+      expect(world.unitsBought).toBe(20);
+      expect(await phase()).toMatch(/DESTINATION|DELIVER/);
+    });
+
+    it.each(failures)("buys nothing with nothing aboard, where the second read %s", async (_how, answer) => {
+      await seed(100, { task: { stopReads: 1, stopReadAt: T0 } });
+      clock.advance(HOUR_MS);
+      world.markets[0].price = 2_000;
+      await startApp();
+      await failLiveReads(answer);
+
+      await tick(3);
+
+      expect(world.unitsBought).toBe(0);
+    });
+
+    it("does not count a read that was counted and never answered, as after a restart in between", async () => {
+      world.volume = 20;
+      await seed(100);
+      await startApp();
+      await tick();
+      clock.advance(HOUR_MS);
+      world.markets[0].price = 2_000;
+      // What a process killed after the count leaves.
+      await pool.query("UPDATE ship_task SET stop_reads = 2, stop_read_at = $1", [clock.now()]);
+      await restart();
+
+      await tick(3);
+
+      expect(world.unitsBought).toBe(20);
+      expect(await phase()).toMatch(/DESTINATION|DELIVER/);
+    });
+
+    it("takes the row a late read stored, whose answer was lost, for a price seen", async () => {
+      await seed(100, { task: { stopReads: 2, stopReadAt: T0 } });
+      clock.advance(HOUR_MS);
+      await pool.query("UPDATE ship_task SET stop_read_at = $1", [clock.now()]);
+      world.markets[0].readAt = clock.now().toISOString();
+      await startApp();
+
+      await tick();
+
+      expect(world.unitsBought).toBeGreaterThan(0);
+      expect(world.freshReads).toHaveLength(0);
+    });
+
+    it("counts a purchase answered at the stop as a price seen, where the stored row stays behind", async () => {
+      world.volume = 10;
+      await seed(100);
+      await startApp();
+      await tick();
+      // The row did not keep either read, and none is left: only the purchases say what the price is.
+      world.markets[0].readAt = "2025-12-31T00:00:00.000Z";
+      await pool.query("UPDATE ship_task SET stop_reads = 2");
+      for (let i = 0; i < 3; i++) {
+        clock.advance(4 * 60_000);
+        await tick();
+      }
+
+      expect(world.unitsBought).toBe(40);
+    });
+  });
+
   describe("the contracts list and the take-up of what is aboard", () => {
     const FLEET_MATE = "OTHER-1";
     const aboard = (ship: string, units: number) => {
