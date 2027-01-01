@@ -1048,4 +1048,63 @@ describe("never buy at a loss (meta#607)", () => {
     });
   });
 
+  describe("the figures of a half bought contract wherever they are read or written", () => {
+    /** 40 of 100 units left, with figures from when 90 were left. */
+    const stale = async () => {
+      await record(100);
+      await pool.query(
+        "UPDATE contract SET goods_spent = 60000, status = 'accepted', rest_units = 90, expected_profit = 1000"
+      );
+      world.contract.terms.deliver[0].unitsFulfilled = 0;
+      world.markets[0].price = world.markets[0].stored = 100;
+    };
+
+    it("are written with the claim, so what is held back for it is the rest's cost", async () => {
+      await stale();
+      await startApp();
+
+      await post("planner/replan");
+      await tick();
+
+      const kept = await figures();
+      expect(kept.rest_units).toBe(100);
+      expect(Number(kept.expected_profit)).toBeGreaterThan(79_000);
+    });
+
+    it("are written with a press too", async () => {
+      await stale();
+      await startApp();
+      await post("autopilot/arm", { mode: "shadow" });
+      const res = await request(app).get(`${BASE}/planner/evaluation`).query({ ships: SHIP }).expect(200);
+      const [evaluation] = (res.body as { evaluations: { stamp: string }[] }).evaluations;
+
+      const pressed = await post(`autopilot/ships/${SHIP}/cycle`, { kind: "contract", target: CONTRACT, proposal: false, stamp: evaluation.stamp });
+
+      expect(pressed.status).toBe(200);
+      expect((await figures()).rest_units).toBe(100);
+    });
+
+    it("replace older ones at a market change", async () => {
+      world.markets[0].price = 5000;
+      addMarket(1_500);
+      await seedDelivered(60, 40_000);
+      await pool.query("UPDATE contract SET rest_units = 90");
+
+      await tick();
+
+      expect((await figures()).rest_units).toBe(40);
+    });
+
+    it("are judged anew for the contracts list, which shows no wait where a market pays again", async () => {
+      await stale();
+      await pool.query("UPDATE contract SET put_off_at = $1", [T0]);
+      await startApp();
+
+      const shown = await card();
+
+      expect(shown?.waiting).toBeNull();
+      expect(shown?.expectedProfit).toBeGreaterThan(79_000);
+    });
+  });
+
 });
