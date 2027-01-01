@@ -203,7 +203,10 @@ export class UniverseResetWatcher {
         await this.drop(client, previous, observed);
         // meta#634: tasks end only on a date seen to change, never on the first run's guess from old rows. They are the
         // scheduler's to end, between its steps, so that no step saves one back.
-        await client.query("UPDATE universe_reset SET reset_date = $1, tasks_due = true WHERE id = 1", [observed]);
+        await client.query("UPDATE universe_reset SET reset_date = $1, tasks_due = true, seen_at = $2 WHERE id = 1", [
+          observed,
+          this.deps.clock.now(),
+        ]);
         return observed;
       }
       if (observed.getTime() < previous.getTime()) olderLogged.value = true;

@@ -328,6 +328,92 @@ describe("the tasks of the old universe after a reset (meta#634)", () => {
     expect(await tasks().get(SHIP)).toMatchObject({ manual: true, pinnedKind: "mining", asteroidWaypoint: null });
   });
 
+  /** A contract claimed in the new universe before the reset was seen (other services poll on their own minute). */
+  describe("a contract whose task the drop ends", () => {
+    const offered = (id: string) => ({
+      id,
+      accepted: true,
+      fulfilled: false,
+      deadlineToAccept: "2027-02-01T00:00:00Z",
+      terms: { deadline: "2027-02-01T00:00:00Z", payment: { onAccepted: 1, onFulfilled: 1 }, deliver: [{ tradeSymbol: "IRON_ORE", destinationSymbol: "X1-DEST", unitsRequired: 30, unitsFulfilled: 0 }] },
+    });
+    const claimed = (contractId: string) => ({
+      contractId,
+      tradeSymbol: "IRON_ORE",
+      destinationWaypoint: "X1-DEST",
+      unitsRequired: 30,
+      totalPayment: 9000,
+      status: "assigned" as const,
+      expectedProfit: 1000,
+      cycleHours: 1,
+      travelDistance: 10,
+      procurementMarket: "X1-MARKET",
+      operatorAccepted: false,
+    });
+    const contracts = () => new ContractRepo(pool, clock);
+    const statusOf = async (id = "C-1") => (await contracts().get(id))?.status;
+    /** agent-service's last reconcile, and what its copy then lists. */
+    let reconciledAt: string | null;
+    let copy: string[];
+    const after = (ms: number) => new Date(NOW.getTime() + ms).toISOString();
+
+    const dropped = async () => {
+      reconciledAt = null;
+      copy = ["C-1"];
+      state.arm("live");
+      state.pause();
+      const s = build({
+        getCopyStatus: () => Promise.resolve({ lastReconciledAt: reconciledAt }) as unknown as ReturnType<GameClients["getCopyStatus"]>,
+        getContracts: () => Promise.resolve(copy.map(offered) as unknown as Awaited<ReturnType<GameClients["getContracts"]>>),
+      });
+      await contracts().record(claimed("C-1"));
+      await seed(contract);
+      await resetHappens();
+      await s.forceTick();
+      return s;
+    };
+
+    it.each<[string, string | null]>([
+      ["none", null],
+      ["one from before the reset", "2026-12-20T00:00:00Z"],
+      ["one that may have begun before it", after(60_000)],
+    ])("stays assigned on %s reconcile", async (_, at) => {
+      const s = await dropped();
+      reconciledAt = at;
+      await s.forceTick();
+      expect(await statusOf()).toBe("assigned");
+    });
+
+    it("is freed once a later copy lists it, once", async () => {
+      const s = await dropped();
+      reconciledAt = after(200_000);
+      await s.forceTick();
+      await s.forceTick();
+      expect(await statusOf()).toBe("accepted");
+      expect(await events("universe_reset_contract_freed")).toMatchObject([{ detail: { contractId: "C-1" } }]);
+    });
+
+    it("is ended where a later copy does not list it", async () => {
+      const s = await dropped();
+      reconciledAt = after(200_000);
+      copy = [];
+      await s.forceTick();
+      expect(await statusOf()).not.toBe("assigned");
+      expect(await events("universe_reset_contract_ended")).toMatchObject([{ detail: { contractId: "C-1" } }]);
+    });
+
+    it("is left to a task that took it since, and no other assigned row is touched", async () => {
+      const s = await dropped();
+      await contracts().record(claimed("C-2"));
+      await seed({ ...contract, waitingUntil: new Date(NOW.getTime() + 3_600_000) });
+      reconciledAt = after(200_000);
+      copy = ["C-1", "C-2"];
+      await s.forceTick();
+      expect(await statusOf()).toBe("assigned");
+      expect(await statusOf("C-2")).toBe("assigned");
+    });
+  });
+
   it("no reset, no drop: the first date seen is only stored", async () => {
     state.arm("live");
     state.pause();

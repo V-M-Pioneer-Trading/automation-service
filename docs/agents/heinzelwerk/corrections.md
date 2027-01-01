@@ -162,3 +162,5 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2027-01-01 CLAUDE.md:1092: was "**Known limit:** a task that survives a universe reset can still spend under its old route." → now the limit is only the time until the watcher sees the reset, see src/scheduler.ts; why: no task survives a seen reset any more (meta#634)
 - 2027-01-01 README.md:973: was (no paragraph) → now what a reset does to ship tasks, see src/manualTaskDrop.ts; why: meta#634
 - 2027-01-01 CHANGELOG.md:9: was (no entry) → now the entry "A universe reset ends the old tasks (meta#634)", see src/manualTaskDrop.ts; why: CLAUDE.md Conventions ask for an entry
+- 2027-01-01 CLAUDE.md:828: was the bullet "The old tasks end in the scheduler" without contracts → now with how their contract rows are settled after a later reconcile, see src/manualTaskDrop.ts; why: meta#634, a contract claimed before the reset was seen stayed assigned
+- 2027-01-01 README.md:974: was "Contract rows are left as they are." → now that the contract of an ended task is freed or ended after a later reconcile, see src/manualTaskDrop.ts; why: meta#634
