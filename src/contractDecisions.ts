@@ -1,4 +1,6 @@
 import { isUnreconciled, RECONCILE_SETTLE_MS } from "./reconcileSettle";
+import { isHalfBought } from "./contractFigures";
+import type { DecisionContext, Planner } from "./planner";
 import type { Pool } from "pg";
 import type { Clock } from "./clock";
 import { ContractRepo, type ContractRecord, type ContractStatus } from "./contractRepo";
@@ -8,7 +10,7 @@ import { logFailure } from "./failureDetail";
 import { CopyNotFilledError, HAND_ACCEPT_TIMEOUT_MS, UpstreamCallError, type Contract, type UnlabelledClients } from "./gameClients";
 import { acceptLabel } from "./workLabel";
 import type { KnobRepo } from "./knobs";
-import { contractBreachesReserveFloor, floorCredits } from "./scoring";
+import { contractBreachesReserveFloor, floorCredits, paymentAhead } from "./scoring";
 import type { ShipTaskRepo } from "./shipTaskRepo";
 import { withTransaction } from "./transaction";
 
@@ -71,6 +73,8 @@ export interface ContractDecisionDeps {
   knobs: KnobRepo;
   state: AutopilotState;
   tasks: ShipTaskRepo;
+  /** Judges a half-bought contract for the read, from stored data (meta#607). */
+  planner: Pick<Planner, "loadContext" | "takenUp" | "fuelPrice">;
 }
 
 /**
@@ -128,7 +132,7 @@ export async function listContractDecisions(deps: ContractDecisionDeps): Promise
   });
   // The same committed spend the planner holds back (meta#198), over the copy fleet: each snapshot's cargo says what is
   // already bought; a row of a ship missing from the copy reserves nothing, as in the planner.
-  const committedCredits = await repo.committedSpend(ships);
+  const committedCredits = await repo.committedSpend(ships, await deps.planner.fuelPrice(knobValues));
   const credits = floorCredits({ credits: agent.credits, committedCredits });
   const offers = new Map(copy.map((c) => [c.id, c]));
   const now = clock.now().getTime();
@@ -139,7 +143,49 @@ export async function listContractDecisions(deps: ContractDecisionDeps): Promise
   const live = state.getStatus() === "armed" && state.getMode() === "live";
   const contractsOn = knobValues["contract.taskWeight"] > 0;
 
-  return shown.map((row): ContractDecision => {
+  // A half-bought contract (meta#607) is shown as the planner judges it now, for the best ship that may take it: the
+  // figures of the rest as that ship has to buy it. Where no market pays it in time the row's own figures stand, and a
+  // put-off one says so. Stored reads only; where they fail, the row's figures stand.
+  // A row that counts every unit left as aboard says nothing about a ship that holds none (they are on a ship taken by
+  // hand): the rest is then shown at the best price there is, a loss included, and as unknown without one.
+  const takers = driven.filter((s) => {
+    const pin = rowOf.get(s.symbol)?.pinnedKind ?? null;
+    return pin === null || pin === "contract";
+  });
+  const contexts = new Map<string, Promise<DecisionContext | null>>();
+  const contextOfSystem = (system: string): Promise<DecisionContext | null> => {
+    const known =
+      contexts.get(system) ??
+      deps.planner.loadContext(system, ships).catch((err: unknown) => {
+        if (!(err instanceof UpstreamCallError)) throw err;
+        logFailure("contract_decisions_error", err);
+        return null;
+      });
+    contexts.set(system, known);
+    return known;
+  };
+  const anew = new Map<string, ContractRecord | null>();
+  const shownAs = new Map<string, ContractRecord>();
+  for (const row of shown) {
+    if (row.status !== "accepted" || !isHalfBought(row) || takers.length === 0) continue;
+    const record = { ...row, deadline: offers.get(row.contractId)?.terms.deadline };
+    const bestOf = async (losing: boolean) => {
+      let best: ContractRecord | null = null;
+      for (const ship of takers) {
+        const context = await contextOfSystem(ship.nav.systemSymbol);
+        const taken = context === null ? null : deps.planner.takenUp(record, ship, clock.now(), context, 0, losing);
+        if (taken !== null && (best === null || taken.expectedProfit > best.expectedProfit)) best = taken;
+      }
+      return best;
+    };
+    const best = await bestOf(false);
+    anew.set(row.contractId, best);
+    if (best === null && row.restUnits === 0) shownAs.set(row.contractId, (await bestOf(true)) ?? { ...row, expectedProfit: NaN });
+  }
+
+  return shown.map((stored): ContractDecision => {
+    const judgedAnew = anew.get(stored.contractId);
+    const row = judgedAnew ?? shownAs.get(stored.contractId) ?? stored;
     const workable = row.procurementMarket !== null;
     const base = {
       contractId: row.contractId,
@@ -147,7 +193,7 @@ export async function listContractDecisions(deps: ContractDecisionDeps): Promise
       destinationWaypoint: row.destinationWaypoint,
       units: row.unitsRequired,
       payment: row.totalPayment,
-      expectedCost: workable && Number.isFinite(row.expectedProfit) ? row.totalPayment - row.expectedProfit : null,
+      expectedCost: workable && Number.isFinite(row.expectedProfit) ? paymentAhead(row) - row.expectedProfit : null,
       expectedProfit: Number.isFinite(row.expectedProfit) ? row.expectedProfit : null,
       operatorAccepted: row.operatorAccepted,
     };
@@ -157,7 +203,8 @@ export async function listContractDecisions(deps: ContractDecisionDeps): Promise
       else if (!live) waiting = "not-live";
       else if (allManual) waiting = "manual";
       else if (allPinnedAway) waiting = "pinned-away";
-      else if (row.putOffAt !== undefined) waiting = "put-off";
+      // A market that pays it in time ends the wait of a half-bought one before the planner's next look.
+      else if (row.putOffAt !== undefined && !judgedAnew) waiting = "put-off";
       else if (contractBreachesReserveFloor({ contract: row, currentCredits: credits, reserveFloor: knobValues["credit.reserveFloor"] })) {
         waiting = "reserve-floor";
       }

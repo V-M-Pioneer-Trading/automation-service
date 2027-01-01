@@ -148,18 +148,26 @@ export function breachesReserveFloor(params: {
 }
 
 /**
+ * What the stored `expectedProfit` is counted against: the whole payment, or, once the row's figure is one of the rest
+ * (meta#607, `restUnits`), the part still to come on fulfilling.
+ */
+export function paymentAhead(contract: { totalPayment: number; onFulfilled?: number; restUnits?: number }): number {
+  return contract.restUnits === undefined ? contract.totalPayment : (contract.onFulfilled ?? contract.totalPayment);
+}
+
+/**
  * What a stored contract spends before its payment lands, as the planner and the contracts read judge the reserve
  * floor (meta#193): `totalPayment - expectedProfit` is procurement plus travel combined, a conservative upper bound.
  * One function because its callers must agree: `scoreContracts`, the list's `waiting: reserve-floor` and discovery
  * before it accepts (meta#465).
  */
 export function contractBreachesReserveFloor(params: {
-  contract: { totalPayment: number; expectedProfit: number };
+  contract: { totalPayment: number; expectedProfit: number; onFulfilled?: number; restUnits?: number };
   currentCredits: number;
   reserveFloor: number;
 }): boolean {
   const { contract, currentCredits, reserveFloor } = params;
-  return breachesReserveFloor({ currentCredits, estimatedCost: contract.totalPayment - contract.expectedProfit, reserveFloor });
+  return breachesReserveFloor({ currentCredits, estimatedCost: paymentAhead(contract) - contract.expectedProfit, reserveFloor });
 }
 
 /**
