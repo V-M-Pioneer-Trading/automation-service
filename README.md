@@ -527,9 +527,10 @@ the game since) is judged on the whole contract.
   that read and judge at the highest of its price, the last price paid and the last one with its rise once more. That is
   a guess: where it says no, the market is read live once more and that price decides. A stop reads live **at most
   twice**, counted before each call, so a failed read, a restart or a repeated tick buys no further one. The second read
-  also replaces a first that did not arrive (it failed, or the answer of the purchase after it was lost). With both used,
-  what was paid at this stop stands in for a row that did not keep the read; after a lost answer goods aboard are
-  delivered first, and with nothing paid and no row the ship waits. A market that shows no price
+  also replaces a first that did not arrive (it failed, or the answer of the purchase after it was lost), or one older
+  than 5 minutes (a pause, an outage, a refused purchase tried again later). With both used, what was paid at this stop
+  stands in for a row that did not keep the read, while that read is recent; after a lost answer, or with nothing seen in
+  the last 5 minutes, goods aboard are delivered first, and with nothing aboard the ship waits for a newer stored row. A market that shows no price
   for the good is not bought at. So one batch can cost more than judged, where the price jumped since the read: a later
   batch, or a retry of a failed purchase.
 - **Another market.** The price seen is kept on the contract and stands in for the stored row until that market is read
@@ -546,7 +547,10 @@ the game since) is judged on the whole contract.
 - **The figures.** Once goods are bought, the row's expected profit and cost are those of the rest
   (`contract.rest_units`: the units they were judged over), written with every purchase and market change. The contract
   list and the planner judge such a contract anew for each ship from stored rows; where none pays, the planner still
-  sends a ship, whose look at the price on the spot decides.
+  sends a ship, whose look at the price on the spot decides. With everything owed aboard, a ship takes it up only if it
+  arrives before the deadline. The list shows the row's own figures while markets or waypoints cannot be read; where the
+  row counts every unit left as aboard and no ship that may take it holds them, it shows the rest at the best stored
+  price, a loss included, or no figures where there is none.
 - An offer whose estimate is a loss is not accepted by the autopilot, whatever `contract.minProfitThreshold` says.
 
 `contract.goods_spent` counts every purchase: the price the game answered, or, after a lost answer, the price on the note

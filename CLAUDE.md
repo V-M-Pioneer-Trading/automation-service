@@ -139,7 +139,7 @@ for callers who look there first.
   SQL), and every writer of `goods_spent` writes both with it (`addGoodsSpent(.., rest)`). **Goods aboard** are
   delivered before a contract is put off or abandoned (`leaveDearMarket`, `failTask`): the bound on what is ever bought.
   **Live reads:** `quoteAt` is the only place a purchase reads a market live; `stop_reads` is persisted before the call,
-  never above `MAX_STOP_READS` (2). `ship_task.stop_read_at`, `stop_reads`, `prev_unit_price` and `paid_unit_price`
+  never above `MAX_STOP_READS` (2), and a price older than `MAX_STOP_PRICE_AGE_MS` is not bought on. `ship_task.stop_read_at`, `stop_reads`, `prev_unit_price` and `paid_unit_price`
   belong to one market stop and are dropped on leaving it; the gate clears `stop_read_at` when it books a lost
   purchase. `contract.goods_spent` is written by `ContractRepo.addGoodsSpent` in two
   places only, once per purchase: the transaction that saves an answered one, and the gate's booking of an unanswered one.
@@ -161,7 +161,8 @@ for callers who look there first.
   the fleet read; the replan keeps one run. `repeated_denied_tripped` carries `shipSymbol` when one is known and no
   `configuredShipSymbol`. **Shared reads per walk** (W6): `getKnownSystems` once, `Planner.openWalk` (balance, knobs,
   calibration) once, each system's waypoints and refuel points once (`Planner.loadSystem`: `getSystemWaypoints`,
-  then one read of its stored markets, meta#394/#480), each on first use; a failed `openWalk` is one
+  then one read of its stored markets, meta#394/#480), each on first use; a system whose read failed stays failed for
+  the walk, one `mining_tick_error` with no ship (`canReadSystemOf`), and nothing is planned there; a failed `openWalk` is one
   `mining_tick_error` (no ship) and no planning for the rest of the walk, working ships still advance. The committed
   spend is still read per decision, over the copy fleet. **`settled()` waits for one unit** (W3): the unit in flight
   is one ship's step (with the discovery pass when that ship is the taker) or a replan, not the whole walk, so take,
@@ -723,7 +724,7 @@ wraps an `IntervalLoop`. Semantics you can rely on:
   only falls from the units the estimate was made for, so the share never under-reserves. Only rows of ships in the
   `fleet` the caller passes count (a ship missing from it reserves nothing): the scheduler passes the tick's copy fleet (every ship
   of the `getShips` list), Evaluate the copy's ships, the Contracts
-  read the whole copy fleet (`getShips`, store-only). Read from our DB per decision, never cached, so the previous
+  read the whole copy fleet (`getShips`, store-only), with the fuel price (`Planner.fuelPrice`) as the others. Read from our DB per decision, never cached, so the previous
   ship's claim counts. `planner_assignment` keeps `currentCredits` as the copy balance and adds
   `committedCredits`; replay judges the floor on the difference. Mining, contract and scout floors, `assignTarget`,
   `evaluateShip` and the Contracts read's `waiting: reserve-floor` all go through it. Discovery judges more before it
