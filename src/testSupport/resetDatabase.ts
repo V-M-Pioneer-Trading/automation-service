@@ -44,7 +44,16 @@ export interface ResetOptions {
 }
 
 export async function resetDatabase(pool: Pool, options: ResetOptions = {}): Promise<void> {
-  await pool.query(`TRUNCATE ${STATE_TABLES.join(", ")} RESTART IDENTITY`);
+  // DELETE, not TRUNCATE (meta#468): a TRUNCATE writes and syncs new files for every table and index, full or empty, which
+  // was 45 ms a test and 170 ms on a busy machine against 2 and 6. The lock keeps what TRUNCATE gave: a write still under
+  // way is waited for and cleared, not left to the next test. One query string is one transaction.
+  const tables = STATE_TABLES.join(", ").split(", ");
+  await pool.query(`
+    LOCK TABLE ${tables.join(", ")} IN SHARE ROW EXCLUSIVE MODE;
+    ${tables.map((table) => `DELETE FROM ${table};`).join("\n    ")}
+    SELECT setval(format('%I.%I', schemaname, sequencename)::regclass, 1, false)
+      FROM pg_sequences WHERE schemaname = current_schema();
+  `);
   await pool.query("UPDATE knob SET value = default_value");
   if (options.enableScouting !== true) {
     await pool.query("UPDATE knob SET value = 0 WHERE name = 'scout.creditsPerRefresh'");
