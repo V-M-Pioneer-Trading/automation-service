@@ -160,6 +160,17 @@ describe("ships work on a construction site by themselves in Live (meta#589)", (
     expect([await kindOf(SHIP), await kindOf(B)].sort()).toEqual(["construction", "contract"]);
   });
 
+  it("takes a contract before the site also where other work would pay more than the contract", async () => {
+    await setNumber(1);
+    await contractWaits();
+    const app = await newApp();
+    await request(app).put("/api/automation/v1/planner/knobs/scout.creditsPerRefresh").set("Authorization", bearer()).send({ value: 100_000 }).expect(200);
+    clock.advance(24 * 60 * 60 * 1000);
+    world.readSite();
+    await tick(app, 2);
+    expect(await kindOf(SHIP)).toBe("contract");
+  });
+
   it("does not keep ships from the site for a contract that is put off and cannot be served now", async () => {
     await setNumber(1);
     // It pays less than its goods cost: the price on record puts it off and keeps it off.

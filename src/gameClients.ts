@@ -681,7 +681,7 @@ export function createGameClients(config: {
     reconcileCopy: () =>
       send<{ lastReconciledAt: string }>(null, `${config.agentServiceUrl}/copy/reconcile`, undefined, RECONCILE_TIMEOUT_MS),
 
-    /** One game call: navigation-service reads the site again (meta#588). Needs `universe:refresh`. Only constructionKeeper.ts sends it. */
+    /** One game call: navigation-service reads the site again (meta#588). Takes `fleet:control` (ours) or `universe:refresh`. Only constructionKeeper.ts sends it. */
     refreshConstructionSite: (waypointSymbol: string) =>
       send<ConstructionSiteAnswer>(null, `${config.navigationServiceUrl}/waypoints/${waypointSymbol}/construction/refresh`),
 
