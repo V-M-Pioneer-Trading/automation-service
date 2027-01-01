@@ -1,5 +1,5 @@
 import { loadRoutine } from "./routine";
-import { siphonRoutine } from "./builtInRoutines";
+import { siphonRoutine } from "./siphonRoutine";
 import type { ShipTask } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
 

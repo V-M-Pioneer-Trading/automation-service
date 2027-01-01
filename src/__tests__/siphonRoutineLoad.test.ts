@@ -1,6 +1,6 @@
-import { siphonRoutine } from "../builtInRoutines";
 import { miningRoutine } from "../miningRoutine";
 import { loadRoutine, type Routine } from "../routine";
+import { siphonRoutine } from "../siphonRoutine";
 
 /** What the words refuse at load for the siphon kind (meta#515). No database. */
 
