@@ -737,6 +737,8 @@ export class Planner {
         score = this.scoutCandidate(ship, target, marketIntel, now, context)?.score ?? null;
         break;
       }
+      // meta#515: nothing scores siphoning yet, so a running cycle has no figure.
+      case "siphon":
       case "construction":
         target = task.asteroidWaypoint ?? "";
         break;

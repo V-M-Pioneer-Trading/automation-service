@@ -49,9 +49,10 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `contractHandWork.ts` | `decideHandWork(task, row, game)`: pure, DB-free; from the stored contract copy, what a refused deliver/fulfil (meta#304) or a purchase about to be made (meta#353) means: settled, all delivered, partly delivered, or null. The scheduler's `applyHandWork` applies it (`reconcileHandWork` for the failure path) | types from contractRepo, gameClients, shipTaskRepo |
 | `taskFsm.ts` | Shared task pieces: `TickResult`, `TaskContext`, travel (with its refuel stops, meta#457)/dock/refuel/wait resolution | gameClients, shipTaskRepo, routeCost, refuelPoints |
 | `routine.ts` | The routine interpreter (meta#425): `loadRoutine(kind, document)` validates a routine and returns that kind's advance function; the format types, the closed lists of actions, places and conditions, the travel and market actions, the spin guard, the `goTo` rule. Never imports a `<kind>Task` file (import cycle) | taskFsm, shipTaskRepo, miningActions, contractActions |
-| `miningActions.ts` | The mining words of the interpreter (meta#448): `survey`, `extract`, `sellHold`, the places `assignedField` (orbit where docked, no way out) and `bestMarket` (the pick of a buyer) | taskFsm, gameClients, routeCost, refuelPoints, miningSites, scoring; routine (types only) |
+| `miningActions.ts` | The mining words of the interpreter (meta#448): `survey`, `extract`, `sellHold`, the places `assignedField` (orbit where docked, no way out) and `bestMarket` (the pick of a buyer). `GATHERING`: the phases of the two kinds that gather and sell (meta#515), which `sellHold` and both places take by the routine's kind | taskFsm, gameClients, routeCost, refuelPoints, miningSites, scoring; routine (types only) |
+| `siphonActions.ts`, `siphonTask.ts` | Siphoning gas (meta#515): the word `siphon` (mining's `extract` without a survey), `advanceSiphonTask`, `startSiphonTask`. Nothing starts it yet | miningActions, builtInRoutines, routine |
 | `contractActions.ts` | The contract words of the interpreter (meta#447): `buyOwed`, `deliver`, `fulfil`, the places `contractMarket` and `contractDestination` (with their onward targets), `allDelivered`, and the selling before the purchase (meta#452): `contractBuyer`, `sellOthers`, `noOtherGoods` | taskFsm, contractHandWork, miningActions, gameClients, scoring; routine (types only) |
-| `builtInRoutines.ts` (scout), `miningRoutine.ts`, `contractRoutine.ts` | The built-in routines, data only, one file per kind so a test replaces one without the others | routine (types only) |
+| `builtInRoutines.ts` (scout, siphon), `miningRoutine.ts`, `contractRoutine.ts` | The built-in routines, data only, one file per kind so a test replaces one without the others | routine (types only) |
 | `miningTask.ts`, `contractTask.ts`, `scoutTask.ts` | Per kind: `start*Task` (how one begins), `advance*Task(ctx)` (one action per call), `*CargoAtStake(task)` (what it means by the shared columns). All three answer for the kind; none of them lives in the scheduler. Every advance function is that kind's routine, loaded by the interpreter | routine and its routine file, shipTaskRepo |
 | `observations.ts` | `ObservationRepo` + `calibrate()`: measured model with priors as fallback | knobs (types only) |
 | `dwellTracker.ts` | `DwellTracker`: ship -> start of the scout or contract task being timed (meta#132), in memory | nothing |
@@ -783,6 +784,9 @@ wraps an `IntervalLoop`. Semantics you can rely on:
   `task_kind` and takes one mean of `max(0, hours − distance/speed)` over both.
   Emptied on a universe reset (after one, speed is the prior again and old
   samples would read 0 h as measured); not pruned.
+- A siphon cycle (meta#515) is a row of `mining_observation` too, with
+  `work_kind = 'siphon'` and the gas giant as its waypoint. Every reader of the
+  mining figures takes `work_kind = 'mining'` only.
 - `mining_observation` is written once per completed cycle from the task's
   running tallies (`cycleStartedAt` starts at the first *navigate*, not at
   assignment; `cycleTravelDistance` and `cycleUnitsExtracted` accumulate).

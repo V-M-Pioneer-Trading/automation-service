@@ -29,6 +29,9 @@ export function cannotDo(ship: ShipSnapshot, kind: TaskKind): string | null {
       if (!mounts.some((m) => m.symbol.startsWith("MOUNT_SURVEYOR"))) return "cannot mine: no surveyor mount";
       return null;
     }
+    // meta#515. Only a mount that is there counts: unknown mounts cannot, unlike mining.
+    case "siphon":
+      return ship.mounts?.some((m) => m.symbol.startsWith("MOUNT_GAS_SIPHON")) === true ? null : "cannot siphon: no gas siphon";
     case "contract":
       return ship.cargo.capacity === 0 ? "cannot do contracts: no cargo hold" : null;
     case "construction":

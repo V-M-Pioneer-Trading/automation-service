@@ -1,8 +1,9 @@
 import { allDelivered, buyOwed, contractBuyer, contractDestination, contractMarket, deliver, fulfil, noOtherGoods, sellOthers } from "./contractActions";
 import type { ContractRecord } from "./contractRepo";
-import { assignedField, bestMarket, extract, sellHold, survey, type MiningContext } from "./miningActions";
+import { assignedField, bestMarket, extract, sellHold, survey, type Gathering, type MiningContext } from "./miningActions";
+import { siphon } from "./siphonActions";
 import { buyMaterial, constructionSeller, constructionSite, supplySite, type ConstructionGuard } from "./constructionActions";
-import type { ConstructionPhase, ContractPhase, MiningPhase, ScoutPhase, ShipTask, TaskKind, TaskPhase } from "./shipTaskRepo";
+import type { ConstructionPhase, ContractPhase, MiningPhase, ScoutPhase, ShipTask, SiphonPhase, TaskKind, TaskPhase } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
 import type { PurchaseGuard, TaskContext, TickResult } from "./taskFsm";
 import { sellsFuel, storedSellsFuel } from "./refuelPoints";
@@ -43,7 +44,7 @@ export interface Routine {
 
 export type RoutineContext<K extends TaskKind> = K extends "contract"
   ? TaskContext & PurchaseGuard & { contract: ContractRecord } & Partial<Pick<MiningContext, "sellModel">>
-  : K extends "mining"
+  : K extends Gathering
     ? MiningContext
     : K extends "construction"
       ? TaskContext & PurchaseGuard & { construction: ConstructionGuard }
@@ -72,9 +73,9 @@ export type Outcome = { result: TickResult; finished: boolean; uncounted?: true 
 type ActionContext = TaskContext &
   PurchaseGuard & { contract?: ContractRecord; sellModel?: MiningContext["sellModel"]; construction?: ConstructionGuard };
 type Run = (ctx: ActionContext, kind: TaskKind, place: Place | null) => Promise<Outcome>;
-/** A word of the closed lists; `only` names the one kind whose routine may use it. */
+/** A word of the closed lists; `only` names the kinds whose routines may use it. */
 interface Word {
-  only?: TaskKind;
+  only?: readonly TaskKind[];
 }
 
 const stay = (result: TickResult): Outcome => ({ result, finished: false });
@@ -82,31 +83,32 @@ const stay = (result: TickResult): Outcome => ({ result, finished: false });
 /** For an action that takes a place: load has checked that the step names one. */
 const at = (place: Place | null): Place => requireTarget(place, "place");
 const contractWord = <T>(body: (ctx: RoutineContext<"contract">) => T) => ({
-  only: "contract" as const,
+  only: ["contract"] as const,
   of: (ctx: ActionContext): T => body(ctx as RoutineContext<"contract">),
 });
 const contractAction = (body: (ctx: RoutineContext<"contract">) => Promise<Outcome>) => ({
-  only: "contract" as const,
+  only: ["contract"] as const,
   takesPlace: false,
   run: (ctx: ActionContext) => body(ctx as RoutineContext<"contract">),
 });
 
-const miningWord = <T>(body: (ctx: RoutineContext<"mining">) => T) => ({
-  only: "mining" as const,
-  of: (ctx: ActionContext): T => body(ctx as RoutineContext<"mining">),
+const GATHERERS = ["mining", "siphon"] as const;
+const gatheringPlace = (body: (ctx: MiningContext, kind: Gathering) => Place) => ({
+  only: GATHERERS,
+  of: (ctx: ActionContext, kind: TaskKind): Place => body(ctx as MiningContext, kind as Gathering),
 });
-const miningAction = (body: (ctx: RoutineContext<"mining">) => Promise<Outcome>) => ({
-  only: "mining" as const,
+const gatheringAction = (body: (ctx: MiningContext, kind: Gathering) => Promise<Outcome>, only: readonly Gathering[] = GATHERERS) => ({
+  only,
   takesPlace: false,
-  run: (ctx: ActionContext) => body(ctx as RoutineContext<"mining">),
+  run: (ctx: ActionContext, kind: TaskKind) => body(ctx as MiningContext, kind as Gathering),
 });
 
 const constructionWord = <T>(body: (ctx: RoutineContext<"construction">) => T) => ({
-  only: "construction" as const,
+  only: ["construction"] as const,
   of: (ctx: ActionContext): T => body(ctx as RoutineContext<"construction">),
 });
 const constructionAction = (body: (ctx: RoutineContext<"construction">) => Promise<Outcome>) => ({
-  only: "construction" as const,
+  only: ["construction"] as const,
   takesPlace: false,
   run: (ctx: ActionContext) => body(ctx as RoutineContext<"construction">),
 });
@@ -114,6 +116,7 @@ const constructionAction = (body: (ctx: RoutineContext<"construction">) => Promi
 /** The phase that flies a ship back to the market its read is for. */
 const BACK_TO_MARKET: Record<TaskKind, TaskPhase> = {
   mining: "TRAVEL_TO_MARKET",
+  siphon: "SIPHON_TRAVEL_TO_MARKET",
   contract: "CONTRACT_TRAVEL_TO_MARKET",
   scout: "SCOUT_TRAVEL",
   construction: "CONSTRUCTION_TRAVEL_TO_MARKET",
@@ -166,9 +169,10 @@ const readMarket: Run = async (ctx, kind, target) => {
 const ACTIONS = {
   goTo: { takesPlace: true, run: goTo },
   readMarket: { takesPlace: true, run: readMarket },
-  survey: miningAction(survey),
-  extract: miningAction(extract),
-  sellHold: miningAction(sellHold),
+  survey: gatheringAction(survey, ["mining"]),
+  extract: gatheringAction(extract, ["mining"]),
+  siphon: gatheringAction(siphon, ["siphon"]),
+  sellHold: gatheringAction(sellHold),
   sellOthers: contractAction(sellOthers),
   buyOwed: contractAction(buyOwed),
   deliver: contractAction(deliver),
@@ -179,14 +183,14 @@ const ACTIONS = {
 
 const PLACES = {
   assignedMarket: {
-    only: "scout",
+    only: ["scout"],
     of: (ctx: ActionContext, kind: TaskKind): Place => ({
       waypoint: requireTarget(ctx.task.asteroidWaypoint, `${kind} target`),
       exit: "required",
     }),
   },
-  assignedField: miningWord(assignedField),
-  bestMarket: miningWord(bestMarket),
+  assignedField: gatheringPlace(assignedField),
+  bestMarket: gatheringPlace(bestMarket),
   contractBuyer: contractWord(contractBuyer),
   contractMarket: contractWord(contractMarket),
   contractDestination: contractWord(contractDestination),
@@ -204,11 +208,13 @@ const CONDITIONS = {
 /** One list per kind, checked by the compiler: the positions a routine of that kind can be in. */
 const PHASES: {
   mining: Record<MiningPhase, true>;
+  siphon: Record<SiphonPhase, true>;
   contract: Record<ContractPhase, true>;
   scout: Record<ScoutPhase, true>;
   construction: Record<ConstructionPhase, true>;
 } = {
   mining: { TRAVEL_TO_ASTEROID: true, SURVEY: true, EXTRACT: true, TRAVEL_TO_MARKET: true, SELL: true },
+  siphon: { SIPHON_TRAVEL: true, SIPHON_EXTRACT: true, SIPHON_TRAVEL_TO_MARKET: true, SIPHON_SELL: true },
   contract: {
     CONTRACT_TRAVEL_TO_SELL: true,
     CONTRACT_SELL: true,
@@ -329,7 +335,7 @@ function parse(kind: TaskKind, document: unknown): Step[] {
   const word = <T extends object>(task: string, what: string, words: T, value: unknown): keyof T & string => {
     if (typeof value !== "string" || !Object.hasOwn(words, value)) return fail(task, `unknown ${what} ${String(value)}`);
     const { only } = (words as Record<string, Word>)[value];
-    if (only !== undefined && only !== kind) fail(task, `${what} ${value} is only for a ${only} routine`);
+    if (only !== undefined && !only.includes(kind)) fail(task, `${what} ${value} is only for a ${only.join(" or ")} routine`);
     return value as keyof T & string;
   };
 

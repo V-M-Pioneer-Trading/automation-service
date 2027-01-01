@@ -225,6 +225,8 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
       units_extracted DOUBLE PRECISION NOT NULL DEFAULT 0
     )
   `);
+  // meta#515: a siphon cycle is a row here too. The mining figures read only their own kind.
+  await pool.query(`ALTER TABLE mining_observation ADD COLUMN IF NOT EXISTS work_kind TEXT NOT NULL DEFAULT 'mining'`);
   // Calibration always reads "recent observations, newest first" — for one
   // waypoint when scoring a known field, across all of them for the fleet-wide
   // fallback. Both are served by this index.

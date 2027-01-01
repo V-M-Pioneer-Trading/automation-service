@@ -630,6 +630,10 @@ export function createGameClients(config: {
           data: { extraction: { yield: { symbol: string; units: number } }; cooldown: { expiration: string } };
         }>(shipSymbol, "extract/survey", survey),
 
+      /** Takes gas at a gas giant (meta#515): no survey. */
+      siphon: (shipSymbol: string) =>
+        fleetAction<{ data: { siphon: { yield: { symbol: string; units: number } }; cooldown: { expiration: string } } }>(shipSymbol, "siphon"),
+
       // `quote` is for the trade's note (tradeGate.ts, meta#606); the request does not carry it.
       sell: (shipSymbol: string, tradeSymbol: string, units: number, _quote?: TradeQuote) =>
         agentShipAction<{ data: { transaction: { totalPrice: number } } }>(shipSymbol, "sell", {

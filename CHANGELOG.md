@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Siphoning gas, the routine (meta#515)
+
+- A new kind of task, `siphon`: fly to a gas giant, siphon until the hold is full, sell each gas at the best market for it, refuel. Mining's cycle without a survey; events `siphon_*`, phases `SIPHON_*`, work label `siphon` (gas giant to market). Nothing starts it yet. Its cycles are stored apart from mining's (`mining_observation.work_kind`), and a siphoning ship counts as earning for `earnings_stalled`.
+
 ## Work on a construction site (meta#589)
 
 - In armed Live the ships work by themselves. The planner picks between the kinds as before: where its pick for the ship is a contract, the ship takes it; else a ship the site picked goes to the site, before other work. A ship serving a contract holds none of the site's places, and a put-off contract that cannot be served now keeps nobody from the site. `construction_ended` (`complete` or `no-seller`) is written once, and again only after a new number or once the material could be brought again. Evaluation and press follow the same rule, so a waiting contract is proposed before the site. Credits paid for construction material do not count as money that stopped coming in, and `earnings_stalled` is not raised while at least one ship works on a site and no ship mines or serves a contract (a member between two cycles counts for 10 minutes).

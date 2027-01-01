@@ -31,6 +31,8 @@ export interface TickObservations {
     cycleHours: number;
     travelDistance: number;
     unitsExtracted: number;
+    /** Who gathered it (meta#515): each kind learns from its own cycles. Unset: mining. */
+    workKind?: "mining" | "siphon";
   };
   /** Markets whose prices a docked ship read this tick — the only kind of read that actually refreshes them. */
   marketsRefreshed?: string[];
@@ -127,7 +129,7 @@ export interface PurchaseGuard {
   beforePurchase?: () => Promise<void>;
 }
 
-export type EventPrefix = "mining" | "contract" | "scout" | "construction";
+export type EventPrefix = "mining" | "siphon" | "contract" | "scout" | "construction";
 
 export const withWait = (task: ShipTask, waitingUntil: Date): ShipTask => ({ ...task, waitingUntil });
 export const withPhase = (task: ShipTask, phase: TaskPhase): ShipTask => ({ ...task, phase, waitingUntil: null });
@@ -146,6 +148,8 @@ export const PHASE_AFTER_WAIT: Partial<Record<TaskPhase, TaskPhase>> = {
   TRAVEL_TO_ASTEROID: "SURVEY",
   SURVEY: "EXTRACT",
   TRAVEL_TO_MARKET: "SELL",
+  SIPHON_TRAVEL: "SIPHON_EXTRACT",
+  SIPHON_TRAVEL_TO_MARKET: "SIPHON_SELL",
   CONTRACT_TRAVEL_TO_SELL: "CONTRACT_SELL",
   CONTRACT_TRAVEL_TO_MARKET: "CONTRACT_PURCHASE",
   CONTRACT_TRAVEL_TO_DESTINATION: "CONTRACT_DELIVER",
@@ -158,9 +162,11 @@ export const PHASE_AFTER_WAIT: Partial<Record<TaskPhase, TaskPhase>> = {
 function travelTarget(task: ShipTask): string | null {
   switch (task.phase) {
     case "TRAVEL_TO_ASTEROID":
+    case "SIPHON_TRAVEL":
     case "SCOUT_TRAVEL":
       return task.asteroidWaypoint;
     case "TRAVEL_TO_MARKET":
+    case "SIPHON_TRAVEL_TO_MARKET":
     case "CONTRACT_TRAVEL_TO_SELL":
     case "CONTRACT_TRAVEL_TO_MARKET":
     case "CONSTRUCTION_TRAVEL_TO_MARKET":

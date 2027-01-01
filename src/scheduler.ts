@@ -54,6 +54,7 @@ import { advanceMiningTask, miningCargoAtStake, startMiningTask } from "./mining
 import { priorsFromKnobs, type ObservationRepo } from "./observations";
 import type { Planner, PlannerWalk, TargetAssignment } from "./planner";
 import { taskKindOf } from "./planner";
+import { advanceSiphonTask, siphonCargoAtStake } from "./siphonTask";
 import { advanceScoutTask, scoutCargoAtStake, startScoutTask } from "./scoutTask";
 import type { SeenPrice } from "./contractFigures";
 import type { SellModel } from "./scoring";
@@ -837,9 +838,12 @@ export class FleetScheduler {
     if (this.deps.state.getStatus() === "paused" && !hasPendingWait(task)) return;
     // The wait holds back a sell-market pick, and the read of a docked market without prices (meta#532). An entry left
     // in any other state is from a task that is over.
-    const sellLeg = task.phase === "SELL" || (task.phase === "TRAVEL_TO_MARKET" && task.marketWaypoint === null);
+    const sellLeg =
+      task.phase === "SELL" ||
+      task.phase === "SIPHON_SELL" ||
+      ((task.phase === "TRAVEL_TO_MARKET" || task.phase === "SIPHON_TRAVEL_TO_MARKET") && task.marketWaypoint === null);
     // A contract's selling leg stalls only at its sale (meta#452): a pick without a buyer goes on or gives up.
-    if (!(task.taskKind === "mining" && sellLeg) && task.phase !== "CONTRACT_SELL") {
+    if (!((task.taskKind === "mining" || task.taskKind === "siphon") && sellLeg) && task.phase !== "CONTRACT_SELL") {
       this.stalls.delete(shipSymbol);
     }
     const stall = this.stalls.get(shipSymbol);
@@ -1135,6 +1139,8 @@ export class FleetScheduler {
     switch (task.taskKind) {
       case "mining":
         return miningCargoAtStake(task);
+      case "siphon":
+        return siphonCargoAtStake(task);
       case "contract":
         return contractCargoAtStake(task);
       case "scout":
@@ -1161,6 +1167,8 @@ export class FleetScheduler {
     switch (task.taskKind) {
       case "mining":
         return advanceMiningTask({ ...ctx, sellModel: (s) => this.sellModel(s) });
+      case "siphon":
+        return advanceSiphonTask({ ...ctx, sellModel: (s) => this.sellModel(s) });
       case "scout":
         return advanceScoutTask(ctx);
       case "construction": {

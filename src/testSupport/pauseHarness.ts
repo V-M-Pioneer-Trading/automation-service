@@ -167,6 +167,9 @@ export class FakeGame {
       extractWithSurvey: counted("extractWithSurvey", () => ({
         data: { extraction: { yield: { symbol: "IRON_ORE", units: 3 } }, cooldown: { expiration: this.cooldownEnds.toISOString() } },
       })),
+      siphon: counted("siphon", () => ({
+        data: { siphon: { yield: { symbol: "LIQUID_HYDROGEN", units: 3 } }, cooldown: { expiration: this.cooldownEnds.toISOString() } },
+      })),
       sell: counted("sell", () => ({ data: { transaction: { totalPrice: 15 } } })),
       refuel: counted("refuel"),
       purchase: counted("purchase"),
