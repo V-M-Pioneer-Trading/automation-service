@@ -153,7 +153,7 @@ interface ScoredKinds {
 const mayDo = (ship: ShipSnapshot, pin: TaskKind | null, kind: TaskKind): boolean => (pin === null || pin === kind) && cannotDo(ship, kind) === null;
 
 /** The choice between the kinds, one rule for `assignTarget` and an evaluation's proposal (meta#484). Null: nothing. */
-function chooseTarget(scored: ScoredKinds, ship: ShipSnapshot, pin: TaskKind | null) {
+function chooseTarget(scored: ScoredKinds, ship: ShipSnapshot, pin: TaskKind | null, contractFirst = false) {
   const field = mayDo(ship, pin, "mining") ? scored.mining.chosen : null;
   const contract = mayDo(ship, pin, "contract") ? scored.contract : null;
   const scout = mayDo(ship, pin, "scout") ? scored.scout : null;
@@ -165,7 +165,7 @@ function chooseTarget(scored: ScoredKinds, ship: ShipSnapshot, pin: TaskKind | n
   };
   // A contract an operator accepted by hand (meta#193) wins over mining and scouting whatever its score; the pin
   // above and the reserve floor in `scoreContracts` already had their say.
-  if (contract !== null && (contract.operatorAccepted || (scores.contract > scores.mine && scores.contract > scores.scout))) {
+  if (contract !== null && (contractFirst || contract.operatorAccepted || (scores.contract > scores.mine && scores.contract > scores.scout))) {
     return { kind: "contract" as const, target: contract.record.contractId, contract };
   }
   // Ties go to scouting over contracts: it spends no credits up front, so an
@@ -427,7 +427,7 @@ export class Planner {
     return !ship.cargo.inventory.some((i) => i.symbol === tradeSymbol);
   }
 
-  private isHeld(ship: ShipSnapshot, target: string, now: Date): boolean {
+  isHeld(ship: ShipSnapshot, target: string, now: Date): boolean {
     const at = this.refused.get(holdKey(ship.symbol, target));
     return at !== undefined && now.getTime() - at.getTime() < REFUSED_HOLD_MS;
   }
@@ -529,7 +529,7 @@ export class Planner {
   }
 
   /** The decision context of one ship inside a walk: the walk's shared read and system, this decision's committed spend. */
-  private async walkContext(walk: PlannerWalk, systemSymbol: string, fleet: readonly ShipSnapshot[]): Promise<DecisionContext> {
+  async walkContext(walk: PlannerWalk, systemSymbol: string, fleet: readonly ShipSnapshot[]): Promise<DecisionContext> {
     const [read, committedCredits] = await Promise.all([this.systemOf(walk.systems, systemSymbol), this.contracts.committedSpend(fleet, walk.shared.model.fuelCreditsPerUnitDistance)]);
     return contextOf(systemSymbol, read, { ...walk.shared, committedCredits });
   }
@@ -586,8 +586,10 @@ export class Planner {
     fleet: readonly ShipSnapshot[];
     /** The fleet walk this decision belongs to (meta#198): shared reads instead of a fresh context. */
     walk?: PlannerWalk;
+    /** meta#589: the ship may go to a construction site instead, and any contract it can serve goes before that. */
+    contractFirst?: boolean;
   }): Promise<TargetAssignment> {
-    const { ship, now, pin = null, fleet, walk } = params;
+    const { ship, now, pin = null, fleet, walk, contractFirst = false } = params;
     const [context, accepted, marketIntel, tasks] = await Promise.all([
       walk === undefined ? this.loadContext(ship.nav.systemSymbol, fleet) : this.walkContext(walk, ship.nav.systemSymbol, fleet),
       this.contracts.listAccepted(),
@@ -599,7 +601,7 @@ export class Planner {
     const acceptedContracts = await this.stillDeliverable(accepted, now);
     const scored = this.scoreKinds(ship, now, context, acceptedContracts, marketIntel, claimedMarkets(tasks, ship.symbol, fleet));
     const { mining } = scored;
-    const choice = chooseTarget(scored, ship, pin);
+    const choice = chooseTarget(scored, ship, pin, contractFirst);
     // What each kind scored on its own, masked or not: the record says what the pin gave up.
     const comparison = {
       miningScore: mining.chosen?.score ?? null,
@@ -660,7 +662,7 @@ export class Planner {
    * when there is a row to judge. Without that read none is known to be deliverable, so this decision gets no contract:
    * one lost tick is cheaper than a purchase for an expired one. Nothing is written, so the next tick asks again.
    */
-  private async stillDeliverable(accepted: ContractRecord[], now: Date): Promise<ContractRecord[]> {
+  async stillDeliverable(accepted: ContractRecord[], now: Date): Promise<ContractRecord[]> {
     if (accepted.length === 0) return accepted;
     let offered: Contract[];
     try {

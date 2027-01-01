@@ -381,6 +381,7 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
       ships SMALLINT NOT NULL CHECK (ships BETWEEN 0 AND 5)
     )
   `);
+  await pool.query(`ALTER TABLE construction_setting ADD COLUMN IF NOT EXISTS ended_reason TEXT`);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS construction_sample (
       waypoint TEXT NOT NULL,

@@ -1,6 +1,6 @@
 import type { Clock } from "./clock";
 import type { ConstructionRepo } from "./construction";
-import { surveyConstruction, type Survey } from "./constructionSurvey";
+import { idleScore, surveyConstruction, type Survey } from "./constructionSurvey";
 import type { ConfirmedCycleState } from "./pauseState";
 import { goneContract } from "./goneContract";
 import { SELL_PHASES } from "./contractTask";
@@ -193,11 +193,7 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[], rea
   const sites = new Map<string, Survey>();
   for (const [system, context] of contexts) {
     if ((await deps.construction.ships(system)) === 0) continue;
-    const scoreOf = (ship: ShipSnapshot): number | null => {
-      const asIdle = planner.evaluateShip({ ship, task: null, taskContract: null, context, accepted: offered, marketIntel: intel, claimedMarkets: claimedMarkets(rows, ship.symbol, copy), now });
-      const chosen = asIdle.proposal;
-      return chosen === null ? null : (asIdle.options.find((o) => o.kind === chosen.kind && o.target === chosen.target)?.creditsPerHour ?? null);
-    };
+    const scoreOf = idleScore({ planner, context, accepted: offered, marketIntel: intel, rows, fleet: copy, now });
     const survey = await surveyConstruction({ clients, repo: deps.construction, context, fleet: copy, rows, cycleState: deps.cycleState, scoreOf });
     if (survey !== null) sites.set(system, survey);
   }

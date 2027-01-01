@@ -4,10 +4,13 @@
  */
 
 import { cheapestOf, siteOf, type ConstructionRepo } from "./construction";
+import type { ContractRecord } from "./contractRepo";
+import type { MarketIntel } from "./marketIntelRepo";
+import { claimedMarkets } from "./scoutTask";
 import { planConstruction, type Plan, type PlanMaterial, type PlanShip } from "./constructionPlan";
 import type { GameReads, ShipSnapshot } from "./gameClients";
 import type { ConfirmedCycleState } from "./pauseState";
-import type { DecisionContext } from "./planner";
+import type { DecisionContext, Planner } from "./planner";
 import { floorCredits } from "./scoring";
 import { isIdle, type ShipTask } from "./shipTaskRepo";
 import { tripOutOf } from "./taskFsm";
@@ -25,16 +28,40 @@ export interface SurveyInput {
   cycleState: (task: ShipTask) => ConfirmedCycleState;
   /** What the planner would earn with a ship, per hour; unset, ships are not told apart by it. */
   scoreOf?: (ship: ShipSnapshot) => number | null;
+  /** Whether the site refused this ship's last work there, so that it waits before the next (meta#457). */
+  held?: (ship: ShipSnapshot) => boolean;
 }
+
+/** `open`: something is still to be had. Null: nothing can be said (the site is not read, no market is, or goods are on their way). */
+export type SiteEnd = "complete" | "no-seller" | "open" | null;
 
 export interface Survey {
   waypoint: string;
   plan: Plan;
+  ended: SiteEnd;
+}
+
+/** What the planner would earn per hour with each ship, were it idle: what ranks the ships of a site. */
+export function idleScore(input: {
+  planner: Planner;
+  context: DecisionContext;
+  accepted: ContractRecord[];
+  marketIntel: MarketIntel[];
+  rows: ShipTask[];
+  fleet: readonly ShipSnapshot[];
+  now: Date;
+}): (ship: ShipSnapshot) => number | null {
+  const { planner, context, accepted, marketIntel, rows, fleet, now } = input;
+  return (ship) => {
+    const asIdle = planner.evaluateShip({ ship, task: null, taskContract: null, context, accepted, marketIntel, claimedMarkets: claimedMarkets(rows, ship.symbol, fleet), now });
+    const chosen = asIdle.proposal;
+    return chosen === null ? null : (asIdle.options.find((o) => o.kind === chosen.kind && o.target === chosen.target)?.creditsPerHour ?? null);
+  };
 }
 
 /** Null in a system without a site. */
 export async function surveyConstruction(input: SurveyInput): Promise<Survey | null> {
-  const { clients, repo, context, fleet, rows, cycleState, scoreOf } = input;
+  const { clients, repo, context, fleet, rows, cycleState, scoreOf, held } = input;
   const gate = siteOf(context.waypoints);
   if (gate === undefined) return null;
   const waypoint = gate.symbol;
@@ -69,7 +96,9 @@ export async function surveyConstruction(input: SurveyInput): Promise<Survey | n
         symbol: ship.symbol,
         member,
         eligible:
-          ship.cargo.capacity > 0 && (task === undefined || (!task.manual && task.pinnedKind === null && cycleState(task) === "none")),
+          // A ship serving a contract holds no place: a contract goes first, and the site does not wait for its ship.
+          ship.cargo.capacity > 0 && held?.(ship) !== true &&
+          (task === undefined || (!task.manual && task.pinnedKind === null && task.taskKind !== "contract" && cycleState(task) === "none")),
         startable: idle,
         room: ship.cargo.capacity - ship.cargo.units,
         aboard: (good) => heldOf(ship, good),
@@ -87,5 +116,14 @@ export async function surveyConstruction(input: SurveyInput): Promise<Survey | n
     });
 
   const money = floorCredits(context) - context.knobs["credit.reserveFloor"];
-  return { waypoint, plan: planConstruction({ number, site: site === null ? null : { complete: site.isComplete, materials }, ships, money }) };
+  const plan = planConstruction({ number, site: site === null ? null : { complete: site.isComplete, materials }, ships, money });
+  return { waypoint, plan, ended: endOf() };
+
+  function endOf(): SiteEnd {
+    if (site === null) return null;
+    const needed = materials.filter((m) => m.fulfilled < m.required);
+    if (site.isComplete || needed.length === 0) return "complete";
+    if (needed.some((m) => m.seller !== null)) return "open";
+    return context.rows.size === 0 || ships.some((s) => s.member === "working") ? null : "no-seller";
+  }
 }

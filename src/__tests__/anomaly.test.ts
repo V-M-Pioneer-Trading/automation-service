@@ -463,6 +463,19 @@ describe("automation-service anomaly detection (meta#15)", () => {
     expect(anomaly.detail.netChange).toBeLessThanOrEqual(0);
   }, 10_000);
 
+  it("does not call credits flat that went into a construction site", async () => {
+    const gateway = app({ withMining: true });
+    await pool.query("UPDATE knob SET value = 1440 WHERE name = 'anomaly.noEarningsMinutes'");
+    await request(gateway).post("/api/automation/v1/autopilot/arm").set("Authorization", bearer()).send({});
+
+    await forceAnomalyTick(gateway);
+    clock.advance(2 * 60 * 60 * 1000 + 60_000);
+    await pool.query(`INSERT INTO event_log (occurred_at, type, detail) VALUES ($1, 'construction_purchase', '{"totalPrice": 15000}')`, [clock.now()]);
+    credits = 90_000; // 10 000 down, 15 000 of it into the site
+    await forceAnomalyTick(gateway);
+    await expectNoAnomaly(gateway, "earnings_stalled", 0);
+  }, 10_000);
+
   it("does not fire earnings_stalled on flat credits when credits have grown", async () => {
     const gateway = app({ withMining: true });
     // This case is about credits_flat alone. The fleet sells nothing across

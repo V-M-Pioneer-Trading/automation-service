@@ -85,7 +85,7 @@ export class ConstructionKeeper {
   }
 
   /**
-   * A failure here (a 403 until the machine token may refresh, an outage) says nothing about a ship: no event, no
+   * A failure here (a 403, an outage) says nothing about a ship: no event, no
    * failure counter, only the container log, once per spell. `work` answers whether it got through to what it reads:
    * a round that only waited ends no spell.
    */

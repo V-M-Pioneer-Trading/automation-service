@@ -110,7 +110,7 @@ export function planConstruction({ number, site, ships, money }: PlanInput): Pla
   let short = false as boolean; // set inside pickFor
 
   const pickFor = (ship: PlanShip): Pick | null => {
-    const aboard = materials.find((m) => ship.aboard(m.tradeSymbol) > 0 && left(m) > 0);
+    const aboard = materials.find((m) => ship.aboard(m.tradeSymbol) > 0 && !m.blocked && left(m) > 0);
     if (aboard !== undefined) {
       const market = aboard.seller?.waypoint ?? null;
       if (!ship.reaches(null)) return null;
@@ -120,11 +120,11 @@ export function planConstruction({ number, site, ships, money }: PlanInput): Pla
     for (const material of buyable()) {
       const { seller, tradeSymbol } = material;
       const units = Math.min(ship.room, left(material));
-      if (seller === null || units <= 0 || !ship.reaches(seller.waypoint)) continue;
+      if (seller === null || seller.volume === null || units <= 0 || !ship.reaches(seller.waypoint)) continue;
       // A purchase needs one batch above the floor; a start needs the whole load and one batch more. With the two at the
       // same line, money that hovers there starts and releases the ship over and over.
       const load = units * seller.price;
-      if (load + Math.min(units, seller.volume ?? units) * seller.price > rest) {
+      if (load + Math.min(units, seller.volume) * seller.price > rest) {
         short = true;
         continue;
       }

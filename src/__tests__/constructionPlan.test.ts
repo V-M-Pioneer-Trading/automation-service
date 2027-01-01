@@ -109,6 +109,12 @@ describe("what they bring", () => {
     expect(plan({ money: 599 })).toEqual({ leaving: [], picks: [], waitingFor: "reserve-floor" });
   });
 
+  it("does not send a ship with a blocked material aboard to the site again, nor buy at a seller without a trade volume", () => {
+    const blocked = { complete: false, materials: [material("IRON", { blocked: true })] };
+    expect(picked({ site: blocked, ships: [ship("A", { aboard: () => 10 })] })).toEqual([]);
+    expect(picked({ site: { complete: false, materials: [material("IRON", { seller: { waypoint: "M", price: 10, volume: null } })] } })).toEqual([]);
+  });
+
   it("says why places stay empty", () => {
     expect(plan({ site: null }).waitingFor).toBe("site-not-read");
     expect(plan({ site: { complete: false, materials: [material("A", { blocked: true })] } }).waitingFor).toBe("site-not-read");

@@ -131,6 +131,15 @@ export class EventLog {
     return { id: String(rows[0].id), credits: Number(rows[0].detail.credits) };
   }
 
+  /** Credits paid for construction material since an instant (meta#589): an investment, not money that stopped coming in. */
+  async constructionSpentSince(since: Date): Promise<number> {
+    const { rows } = await this.pool.query<{ spent: string | number }>(
+      `SELECT COALESCE(SUM((detail->>'totalPrice')::numeric), 0) AS spent FROM event_log WHERE type = 'construction_purchase' AND occurred_at >= $1`,
+      [since]
+    );
+    return Number(rows[0].spent);
+  }
+
   /**
    * When the fleet first started recording its balance at all — the answer to
    * "do we have enough history to say the balance is flat, or have we simply

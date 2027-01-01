@@ -37,7 +37,9 @@ import {
 } from "./tradeNote";
 import type { NextContractKeeper } from "./nextContract";
 import { advanceConstructionTask, constructionCargoAtStake } from "./constructionTask";
-import { blockMaterial, recordSite } from "./construction";
+import { blockMaterial, ConstructionRepo, recordSite, siteOf } from "./construction";
+import { beginConstruction, type ConstructionOrder } from "./constructionAssign";
+import { idleScore, surveyConstruction } from "./constructionSurvey";
 import { constructionGuard } from "./constructionWork";
 import { advanceContractTask, contractCargoAtStake, SELL_PHASES, startContractTask, type PurchaseGuard } from "./contractTask";
 import { EventLog } from "./eventLog";
@@ -116,6 +118,11 @@ export const REPEATED_DENIED_THRESHOLD = 5;
 
 /** Where a failure came from: the fleet replan, or everything else a tick does. */
 type FailureSource = "tick" | "replan";
+
+interface SitePick {
+  waypoint: string;
+  order: ConstructionOrder;
+}
 
 export interface FleetSchedulerDeps {
   state: AutopilotState;
@@ -1445,6 +1452,62 @@ export class FleetScheduler {
   }
 
   /**
+   * meta#589: what the construction site of the ship's system has for it now, or null: the rule of the evaluation and
+   * the press (`planConstruction`), on stored data only. Also says when the site's work is over. A failed read leaves
+   * the ship to the planner's other work.
+   */
+  private async sitePick(ship: ShipSnapshot, walk: Walk, plannerWalk: PlannerWalk): Promise<SitePick | null> {
+    const { planner, clients, clock, pool, tasks, contracts, marketIntel } = this.deps;
+    const { systemSymbol } = ship.nav;
+    const repo = new ConstructionRepo(pool, clock);
+    if ((await repo.ships(systemSymbol)) === 0) return null;
+    try {
+      const now = clock.now();
+      const context = await planner.walkContext(plannerWalk, systemSymbol, walk.ships);
+      const [rows, listed, intel] = await Promise.all([tasks.listAll(), contracts.listAccepted(), marketIntel.getAll()]);
+      const accepted = await planner.stillDeliverable(listed, now);
+      const gate = siteOf(context.waypoints)?.symbol ?? "";
+      const survey = await surveyConstruction({
+        clients,
+        repo,
+        context,
+        fleet: walk.ships,
+        rows,
+        // Live has no confirmed cycles: every task on a row is driven.
+        cycleState: () => "none",
+        scoreOf: idleScore({ planner, context, accepted, marketIntel: intel, rows, fleet: walk.ships, now }),
+        held: (s) => planner.isHeld(s, gate, now),
+      });
+      if (survey === null) return null;
+      if (survey.ended !== null && this.isArmedLive()) await repo.markEnded(systemSymbol, survey.waypoint, survey.ended);
+      const pick = survey.plan.picks.find((p) => p.shipSymbol === ship.symbol);
+      if (pick === undefined) return null;
+      const { tradeSymbol, market, units, price } = pick;
+      return { waypoint: survey.waypoint, order: { tradeSymbol, market, units, estimatedCost: units * price } };
+    } catch (err) {
+      if (!(err instanceof UpstreamCallError)) throw err;
+      logFailure("construction_read_error", err);
+      return null;
+    }
+  }
+
+  /** The construction cycle, with an assignment's checks under the ship's row lock: ship first, then the number. */
+  private async assignConstruction(task: ShipTask, ship: ShipSnapshot, { waypoint, order }: SitePick): Promise<void> {
+    const { clock, pool } = this.deps;
+    const written = await withTransaction(pool, async (client) => {
+      const repo = new ShipTaskRepo(client, clock);
+      const row = await repo.getForUpdate(task.shipSymbol);
+      if (!this.isArmedLive() || row === null || row.manual || row.pinnedKind !== null || !isIdle(row)) return false;
+      if ((await readTradeNote(client, task.shipSymbol)) !== null) return false; // meta#606
+      const next = await beginConstruction(client, clock, row, waypoint, order, ship);
+      if (next === null) return false;
+      await repo.save(next);
+      return true;
+    });
+    if (written) this.reportedNoTarget.delete(task.shipSymbol);
+  }
+
+  /**
    * `ship` is the tick's snapshot; the caller checked its system is charted (meta#198). The reserve floor holds back the
    * spend committed by the whole copy fleet, read per decision, so an earlier claim of this walk counts.
    */
@@ -1453,7 +1516,9 @@ export class FleetScheduler {
 
     this.dwell.drop(task.shipSymbol); // a new assignment is never timed from an earlier one's start
     const pin = task.pinnedKind;
-    const assignment = await planner.assignTarget({ ship, now: clock.now(), pin, fleet: walk.ships, walk: plannerWalk });
+    // meta#589: a site the ship is picked for takes it, unless there is a contract it can serve.
+    const site = await this.sitePick(ship, walk, plannerWalk);
+    const assignment = await planner.assignTarget({ ship, now: clock.now(), pin, fleet: walk.ships, walk: plannerWalk, contractFirst: site !== null });
 
     // "Don't start anything new while paused" applies here too: a pause,
     // abort, or switch to shadow landing during these awaits must stop the
@@ -1464,6 +1529,11 @@ export class FleetScheduler {
         status: state.getStatus(),
         mode: state.getMode(),
       });
+      return;
+    }
+
+    if (site !== null && assignment.kind !== "contract") {
+      await this.assignConstruction(task, ship, site);
       return;
     }
 

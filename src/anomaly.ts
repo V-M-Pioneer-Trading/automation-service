@@ -381,7 +381,8 @@ export class AnomalyChecker {
     const oldestCredits = baseline.credits;
     const newestCredits = current.credits;
     const netChange = newestCredits - oldestCredits;
-    if (netChange > 0) return null;
+    // meta#589: what went into a construction site is not missing income.
+    if (netChange + (await this.events.constructionSpentSince(since)) > 0) return null;
     return { reason: "credits_flat", detail: { netChange, windowHours, oldestCredits, newestCredits } };
   }
 

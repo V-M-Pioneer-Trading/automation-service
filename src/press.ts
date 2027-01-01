@@ -19,7 +19,7 @@ import {
   type JudgedRow,
   type PressIdentity,
 } from "./confirmedCycles";
-import { startConstructionTask } from "./constructionTask";
+import { beginConstruction } from "./constructionAssign";
 import { EventLog } from "./eventLog";
 import { goneContract } from "./goneContract";
 import type { ConstructionOrderView } from "./planner";
@@ -202,7 +202,7 @@ export function createPress(deps: PressDeps): Press {
 
   async function begin(client: PoolClient, task: ShipTask, request: PressRequest, decision: Decision): Promise<ShipTask> {
     const idle = idleTask(task);
-    if (request.kind === "construction") return beginConstruction(client, idle, request.target, decision);
+    if (request.kind === "construction") return pressConstruction(client, idle, request.target, decision);
     if (request.kind === "mining") return startMiningTask(idle, request.target);
     if (request.kind === "scout") return startScoutTask(idle, request.target);
     const contracts = new ContractRepo(client, deps.clock);
@@ -213,25 +213,11 @@ export function createPress(deps: PressDeps): Press {
     return startContractTask(idle, { ...claimed, unitsRequired: Math.min(claimed.unitsRequired, owed) }, decision.ship);
   }
 
-  /**
-   * meta#589: under the lock of the system's number, so that it cannot change between the check and the write. The
-   * units are checked again before every purchase.
-   */
-  async function beginConstruction(client: PoolClient, task: ShipTask, site: string, decision: Decision): Promise<ShipTask> {
-    const { order, ship } = decision;
-    if (order === undefined) throw new PressRefusal("not-offered");
-    const { rows } = await client.query<{ ships: number }>("SELECT ships FROM construction_setting WHERE system_symbol = $1 FOR UPDATE", [
-      ship.nav.systemSymbol,
-    ]);
-    const working = await client.query(
-      "SELECT 1 FROM ship_task WHERE construction_site = $1 AND task_kind = 'construction' AND NOT manual AND ship_symbol <> $2",
-      [site, task.shipSymbol]
-    );
-    if (working.rows.length >= (rows.at(0)?.ships ?? 0)) throw new PressRefusal("not-offered");
-    const { tradeSymbol, market, units, estimatedCost } = order;
-    await new EventLog(client, deps.clock).append("construction_assigned", { shipSymbol: task.shipSymbol, waypoint: site, tradeSymbol, market, units });
-    const price = units > 0 ? estimatedCost / units : 0;
-    return startConstructionTask(task, { site, tradeSymbol, market, units, price }, ship);
+  /** meta#589: the evaluation's order, written the one way (`beginConstruction`). */
+  async function pressConstruction(client: PoolClient, task: ShipTask, site: string, { order, ship }: Decision): Promise<ShipTask> {
+    const next = order === undefined ? null : await beginConstruction(client, deps.clock, task, site, order, ship);
+    if (next === null) throw new PressRefusal("not-offered");
+    return next;
   }
 
   /** The write, under the row lock. Returns the confirmed identity, or null when it only ended a settled cycle. */
