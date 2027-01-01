@@ -345,10 +345,11 @@ describe("work on a construction site (meta#589)", () => {
     await setUp(100);
     world.refused.set("construction", 400);
     const app = await startApp();
-    await drive(app, async () => (await released()).length > 0);
+    await drive(app, async () => (await count("construction_leftover")) > 0);
+    await request(app).post(`${BASE}/ships/${SHIP}/autopilot`).set("Authorization", bearer()).expect(200);
     hold();
     await start();
-    await drive(app, async () => (await released()).length > 1);
+    await drive(app, async () => (await released()).length > 0);
     expect(world.unitsBought).toBe(40);
   });
 
@@ -356,9 +357,9 @@ describe("work on a construction site (meta#589)", () => {
     await setUp(100);
     world.refused.set("construction", 404);
     const app = await startApp();
-    await drive(app, async () => (await released()).length > 0);
+    await drive(app, async () => (await count("construction_leftover")) > 0);
     await settle(app);
-    expect(await released()).toEqual(["refused"]);
+    expect(await events("construction_leftover")).toEqual([expect.objectContaining({ reason: "refused" })]);
     expect(await count("construction_supply_refused")).toBe(1);
     expect(supplies()).toHaveLength(5);
   });
@@ -371,7 +372,7 @@ describe("work on a construction site (meta#589)", () => {
     await setNumber(0);
     await settle(app, 30);
     expect(supplies()).toHaveLength(2);
-    expect(await released()).toEqual(["refused"]);
+    expect(await events("construction_leftover")).toEqual([expect.objectContaining({ reason: "refused" })]);
   });
 
   it.each(["taken by hand", "gone"])("keeps the units of a lost supply counted when the ship is then %s", async (how) => {
