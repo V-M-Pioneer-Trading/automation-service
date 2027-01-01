@@ -72,6 +72,7 @@ export async function surveyConstruction(input: SurveyInput): Promise<Survey | n
           ship.cargo.capacity > 0 && (task === undefined || (!task.manual && task.pinnedKind === null && cycleState(task) === "none")),
         startable: idle,
         room: ship.cargo.capacity - ship.cargo.units,
+        cargo: ship.cargo.units,
         aboard: (good) => heldOf(ship, good),
         score: scoreOf?.(ship) ?? null,
         reaches: (market) =>

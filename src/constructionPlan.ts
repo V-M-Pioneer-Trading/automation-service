@@ -28,6 +28,8 @@ export interface PlanShip {
   startable: boolean;
   /** Free units of the hold. */
   room: number;
+  /** Units in the hold, of any good. */
+  cargo: number;
   /** Units of a good aboard. */
   aboard: (tradeSymbol: string) => number;
   /** What the planner would earn with it, per hour; null when it finds no work. */
@@ -110,11 +112,15 @@ export function planConstruction({ number, site, ships, money }: PlanInput): Pla
   let short = false as boolean; // set inside pickFor
 
   const pickFor = (ship: PlanShip): Pick | null => {
-    const aboard = materials.find((m) => ship.aboard(m.tradeSymbol) > 0 && left(m) > 0);
+    // A ship counts with an empty hold, or with nothing aboard but material the site still needs, which it delivers
+    // first. Anything else would stay in the hold for good and shrink every load.
+    const held = materials.filter((m) => ship.aboard(m.tradeSymbol) > 0 && !m.blocked && ship.aboard(m.tradeSymbol) <= left(m));
+    if (held.reduce((sum, m) => sum + ship.aboard(m.tradeSymbol), 0) < ship.cargo) return null;
+    const aboard = held.at(0);
     if (aboard !== undefined) {
       const market = aboard.seller?.waypoint ?? null;
       if (!ship.reaches(null)) return null;
-      const units = Math.min(ship.aboard(aboard.tradeSymbol), left(aboard));
+      const units = ship.aboard(aboard.tradeSymbol);
       return { shipSymbol: ship.symbol, tradeSymbol: aboard.tradeSymbol, market, units, price: 0 };
     }
     for (const material of buyable()) {

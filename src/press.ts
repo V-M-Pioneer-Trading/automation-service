@@ -19,6 +19,7 @@ import {
   type JudgedRow,
   type PressIdentity,
 } from "./confirmedCycles";
+import { lockNumber } from "./construction";
 import { startConstructionTask } from "./constructionTask";
 import { EventLog } from "./eventLog";
 import { goneContract } from "./goneContract";
@@ -239,6 +240,8 @@ export function createPress(deps: PressDeps): Press {
     await client.query(`SET LOCAL lock_timeout = '${WRITE_TIMEOUT}'`);
     await client.query(`SET LOCAL statement_timeout = '${WRITE_TIMEOUT}'`);
     requireShadow();
+    // meta#589: the number's lock before the ship's row, the order every transaction that takes both keeps.
+    if (request.kind === "construction") await lockNumber(client, decision.ship.nav.systemSymbol);
     const repo = new ShipTaskRepo(client, deps.clock);
     await repo.getOrCreate(shipSymbol); // rolled back with a refusal
     const task = await repo.getForUpdate(shipSymbol);

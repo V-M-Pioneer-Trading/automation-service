@@ -9,6 +9,7 @@ const ship = (symbol: string, over: Partial<PlanShip> = {}): PlanShip => ({
   startable: true,
   room: 40,
   aboard: () => 0,
+  cargo: 0,
   score: null,
   reaches: () => true,
   ...over,
@@ -96,7 +97,7 @@ describe("what they bring", () => {
 
   it("brings what is aboard already, even with no money, at no cost", () => {
     const materials = [material("GOLD"), material("IRON", { fulfilled: 50 })];
-    const ships = [ship("A", { room: 0, aboard: (good) => (good === "IRON" ? 40 : 0) })];
+    const ships = [ship("A", { room: 0, cargo: 40, aboard: (good) => (good === "IRON" ? 40 : 0) })];
     expect(plan({ site: { complete: false, materials }, ships, money: 0 }).picks).toEqual([
       { shipSymbol: "A", tradeSymbol: "IRON", market: "M", units: 40, price: 0 },
     ]);
@@ -107,6 +108,15 @@ describe("what they bring", () => {
     expect(picked({ number: 2, ships, money: 999 })).toEqual(["A"]);
     expect(picked({ number: 2, ships, money: 1000 })).toEqual(["A", "B"]);
     expect(plan({ money: 599 })).toEqual({ leaving: [], picks: [], waitingFor: "reserve-floor" });
+  });
+
+  it("counts only a ship with an empty hold, or with nothing aboard but material the site still needs", () => {
+    const iron = (n: number) => (good: string) => (good === "IRON" ? n : 0);
+    const one = (over: Partial<PlanShip>) => picked({ site: { complete: false, materials: [material("IRON", { required: 30 })] }, ships: [ship("A", over)] });
+    expect(one({ cargo: 30, room: 10 })).toEqual([]); // foreign goods only
+    expect(one({ cargo: 40, room: 0, aboard: iron(7) })).toEqual([]); // material and foreign goods
+    expect(one({ cargo: 31, room: 9, aboard: iron(31) })).toEqual([]); // more than the site needs
+    expect(plan({ ships: [ship("A", { cargo: 30, room: 10, aboard: iron(30) })] }).picks).toMatchObject([{ units: 30, price: 0 }]);
   });
 
   it("says why places stay empty", () => {

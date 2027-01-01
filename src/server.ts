@@ -36,8 +36,7 @@ import { createPool, migrate } from "./db";
 import { EventLog } from "./eventLog";
 import { acceptByHand, listContractDecisions } from "./contractDecisions";
 import { NextContractKeeper } from "./nextContract";
-import { evaluateShips } from "./evaluation";
-import { surveyConstruction } from "./constructionSurvey";
+import { evaluateShips, waitingAtSite } from "./evaluation";
 import { UpstreamCallError } from "./gameClients";
 import { logFailure } from "./failureDetail";
 import { createGameClients } from "./gameClients";
@@ -393,13 +392,10 @@ export function createApp(options: AppOptions) {
   if (gameClients !== null) {
     const deps: ConstructionDeps = { clients: gameClients, repo: construction, marketIntel, clock };
     if (evaluationDeps !== null && planner !== null) {
-      // meta#589: asked as the evaluation asks, without its scores, which only order the ships.
+      // meta#589: one source with the evaluation, so that the read gives no other reason than its proposals.
       deps.waitingFor = async (systemSymbol) => {
         try {
-          const [fleet, rows] = await Promise.all([gameClients.getShips(), tasks.listAll()]);
-          const context = await planner.loadContext(systemSymbol, fleet);
-          const survey = await surveyConstruction({ clients: gameClients, repo: construction, context, fleet, rows, cycleState: evaluationDeps.cycleState });
-          return survey?.plan.waitingFor ?? null;
+          return await waitingAtSite(evaluationDeps, systemSymbol);
         } catch (err) {
           if (!(err instanceof UpstreamCallError)) throw err;
           logFailure("construction_read_error", err);

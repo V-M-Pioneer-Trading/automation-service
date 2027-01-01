@@ -926,7 +926,7 @@
               }
             ],
             "nullable": true,
-            "description": "Why a place stays empty: the site was not read (or must be read again), no material left has a seller, the money\nabove the reserve floor buys no batch, or no ship can take it. Null with every place taken, with all that is left\non its way, with the number at 0, or where it cannot be told."
+            "description": "Why a place stays empty: the site was not read (or must be read again), no material left has a seller, the money\nabove the reserve floor does not cover a load and one batch, or no ship can take it. Null with every place taken, with all that is left\non its way, with the number at 0, or where it cannot be told."
           },
           "waypoint": {
             "type": "string"

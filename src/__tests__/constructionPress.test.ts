@@ -11,6 +11,8 @@ import { ConstructionRepo, blockMaterial } from "../construction";
 import { createPool, migrate } from "../db";
 import { autopilotRestored, stopSchedulers } from "../server";
 import { ShipTaskRepo } from "../shipTaskRepo";
+import { ContractRepo } from "../contractRepo";
+import { startContractTask } from "../contractTask";
 import { writeTradeNote } from "../tradeNote";
 import { anomalyLine } from "../webhookDelivery";
 import { forceAnomalyTick, forceFleetTick, stopBackgroundSchedulers } from "../testSupport/appHooks";
@@ -20,7 +22,7 @@ import { databaseUrl } from "../testSupport/databaseUrl";
 import { FakeClock } from "../testSupport/fakeClock";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { startStub, type Stub } from "../testSupport/stubServers";
-import { DEST, MARKET, SHIP, T0, World } from "../testSupport/world";
+import { CONTRACT, DEST, MARKET, SHIP, T0, World } from "../testSupport/world";
 
 const BASE = "/api/automation/v1/autopilot";
 const SYSTEM = "X1-TEST";
@@ -360,5 +362,109 @@ describe("picking ships for a construction site (meta#589)", () => {
     // The load (400) and one batch more: the work starts.
     world.credits = 1600;
     expect((await press(app)).status).toBe(200);
+  });
+
+  it("proposes nothing to a ship with goods of other work aboard", async () => {
+    await setNumber(1);
+    const app = await newApp();
+    world.ship.cargo = { ...world.ship.cargo, units: 30, inventory: [{ symbol: "COPPER_ORE", units: 30 }] };
+    expect((await evaluate(app)).proposal?.kind).not.toBe("construction");
+  });
+
+  it("holds back what another ship's contract has yet to buy, also at picking", async () => {
+    fleet(B);
+    await setNumber(1);
+    const app = await newApp();
+    world.contract = { ...world.contract, fulfilled: false };
+    world.contract.terms.deliver[0].unitsRequired = 40;
+    const contracts = new ContractRepo(pool, clock);
+    await contracts.record({
+      contractId: CONTRACT, tradeSymbol: "IRON_ORE", destinationWaypoint: DEST, unitsRequired: 40, totalPayment: 91_000,
+      status: "accepted", expectedProfit: 80_000, cycleHours: 1, travelDistance: 40, procurementMarket: MARKET, operatorAccepted: false,
+    });
+    const claimed = await contracts.claim(CONTRACT);
+    if (claimed === null) throw new Error("not claimed");
+    await tasks().save({ ...startContractTask(await tasks().getOrCreate(B), claimed), phase: "CONTRACT_PURCHASE" });
+    await request(app).put("/api/automation/v1/planner/knobs/credit.reserveFloor").set("Authorization", bearer()).send({ value: 1000 }).expect(200);
+    // The contract ship still has 11 000 to spend: with that and the floor, 500 are free, and a load and a batch cost 600.
+    world.credits = 12_500;
+    expect((await evaluate(app)).proposal?.kind).not.toBe("construction");
+    world.credits = 12_600;
+    expect((await evaluate(app)).proposal?.kind).toBe("construction");
+  });
+
+  it("keeps no member when the supply of a confirmed cycle finishes the site", async () => {
+    world.setSite(40);
+    await setNumber(1);
+    const app = await newApp();
+    await press(app);
+    await drive(app, async () => (await events("cycle_ended")).length > 0);
+    expect(world.unitsSupplied).toBe(40);
+    expect((await tasks().get(SHIP))?.constructionSite).toBeUndefined();
+  });
+
+  it("hands no ship over without the event that raises the alert", async () => {
+    await setNumber(1);
+    const app = await newApp();
+    await press(app);
+    await drive(app, () => world.unitsBought === 40);
+    await pool.query(`CREATE OR REPLACE FUNCTION no_leftover() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN IF NEW.type = 'construction_leftover' THEN RAISE EXCEPTION 'no'; END IF; RETURN NEW; END $$`);
+    await pool.query("CREATE TRIGGER no_leftover BEFORE INSERT ON event_log FOR EACH ROW EXECUTE FUNCTION no_leftover()");
+    try {
+      world.site = { isComplete: true, materials: [{ tradeSymbol: "IRON_ORE", required: 1000, fulfilled: 1000 }] };
+      world.readSite();
+      await tick(app, 60);
+      world.reconcile();
+      expect((await tasks().get(SHIP))?.manual).toBe(false);
+    } finally {
+      await pool.query("DROP TRIGGER no_leftover ON event_log");
+    }
+    await drive(app, async () => (await tasks().get(SHIP))?.manual === true);
+    expect(await events("construction_leftover")).toHaveLength(1);
+  });
+
+  it("answers a press that meets a number change, without a deadlock", async () => {
+    await setNumber(1);
+    const app = await newApp();
+    await press(app);
+    await drive(app, async () => (await events("cycle_ended")).length > 0);
+    const { stamp } = await evaluate(app);
+    // The order of `setShips`: the number, then the members between two cycles.
+    const other = await pool.connect();
+    try {
+      await other.query("BEGIN");
+      await other.query("SELECT 1 FROM construction_setting WHERE system_symbol = $1 FOR UPDATE", [SYSTEM]);
+      const pressed = confirm(app, SHIP, { kind: "construction", target: DEST, proposal: true, stamp }).then((res) => res.status);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await other.query("UPDATE ship_task SET construction_site = construction_site WHERE ship_symbol = $1", [SHIP]);
+      await other.query("COMMIT");
+      expect(await pressed).toBe(200);
+    } finally {
+      await other.query("ROLLBACK").catch(() => undefined);
+      other.release();
+    }
+  });
+
+  it("says in the read why places stay empty as the evaluation does, ranking the ships alike", async () => {
+    fleet(B, C);
+    for (const symbol of [B, C]) {
+      const ship = world.ships.get(symbol);
+      if (ship === undefined) throw new Error("no ship");
+      ship.cargo.capacity = 20;
+    }
+    await setNumber(2);
+    const app = await newApp();
+    world.contract = { ...world.contract, fulfilled: false };
+    world.contract.terms.deliver[0].unitsRequired = 60;
+    await new ContractRepo(pool, clock).record({
+      contractId: CONTRACT, tradeSymbol: "IRON_ORE", destinationWaypoint: DEST, unitsRequired: 60, totalPayment: 91_000,
+      status: "accepted", expectedProfit: 90_500, cycleHours: 1, travelDistance: 40, procurementMarket: MARKET, operatorAccepted: false,
+    });
+    await request(app).put("/api/automation/v1/planner/knobs/credit.reserveFloor").set("Authorization", bearer()).send({ value: 1000 }).expect(200);
+    world.credits = 1700;
+    // The small holds earn less, so they rank first and the money pays both.
+    expect(await proposedFor(app)).toEqual([B, C]);
+    expect((await project(app)).waitingFor).toBeNull();
   });
 });
