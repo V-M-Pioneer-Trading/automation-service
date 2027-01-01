@@ -1194,6 +1194,11 @@
             "nullable": true,
             "description": "The last price a unit was judged at, for the money those units still cost."
           },
+          "constructionRefusals": {
+            "type": "number",
+            "format": "double",
+            "description": "Times the site refused this load's supply: a 429 or an outage is not one."
+          },
           "shipSymbol": {
             "type": "string"
           },
@@ -1410,6 +1415,11 @@
             "format": "double",
             "nullable": true,
             "description": "The last price a unit was judged at, for the money those units still cost."
+          },
+          "constructionRefusals": {
+            "type": "number",
+            "format": "double",
+            "description": "Times the site refused this load's supply: a 429 or an outage is not one."
           },
           "shipSymbol": {
             "type": "string"
