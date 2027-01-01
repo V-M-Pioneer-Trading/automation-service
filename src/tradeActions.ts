@@ -5,6 +5,7 @@
  */
 
 import { leftTheStop, MAX_STOP_READS, quoteAt } from "./contractActions";
+import { fuelBurnt } from "./contractFigures";
 import { UpstreamCallError, type MarketData } from "./gameClients";
 import { listsGood } from "./miningSites";
 import { isMarketplace, storedRefuelPoints } from "./refuelPoints";
@@ -16,9 +17,9 @@ import {
   backToTravel,
   dockIfNeeded,
   hasPrices,
+  isFresh,
   NoRouteError,
   plannedTrip,
-  readMarketHere,
   refuelIfNeeded,
   requireTarget,
   tripOf,
@@ -113,7 +114,7 @@ export async function buyTradeBatch(ctx: Ctx): Promise<Outcome> {
   // The share and the budget cover the whole trip.
   const allowed = Math.min(trip.share * (above + trip.spent), trip.budget) - trip.spent;
   // The fuel of the way to the selling market counts against the first batch.
-  const fuel = trip.unitsBought === 0 ? distance * fuelPrice : 0;
+  const fuel = trip.unitsBought === 0 ? fuelBurnt(ship, [sellMarketOf(task)], distance) * fuelPrice : 0;
   const judge = (price: number | null, volume: number | null): { units: number; batch: number } | string => {
     if (price === null) return "the buying market shows no price";
     // Trading buys nothing where no trade volume is known.
@@ -157,6 +158,7 @@ export async function buyTradeBatch(ctx: Ctx): Promise<Outcome> {
   };
   const result: TickResult = {
     task: more ? bought : leftTheStop(bought),
+    paid: totalPrice,
     event: "trade_purchase",
     detail: { shipSymbol: task.shipSymbol, tradeSymbol: good, waypoint, units: batch, totalPrice },
     ...(more ? { moreToBuy: true } : {}),
@@ -199,14 +201,19 @@ async function bestBuyer(
       tripOutOf(ship)(map, through[1], through[0], ship.fuel.current, ship.fuel.capacity) ??
       tripOf(ship)(map, through[1], through[0], ship.fuel.current, ship.fuel.capacity);
     if (flight === null) continue;
-    const candidate = { waypoint: w.symbol, value: units * price - flight.distance * fuelPrice, priced: price > 0 };
+    const candidate = { waypoint: w.symbol, value: units * price - fuelBurnt(ship, [w.symbol], flight.distance) * fuelPrice, priced: price > 0 };
     if (best === null || (candidate.priced === best.priced ? candidate.value > best.value : candidate.priced)) best = candidate;
   }
   return best;
 }
 
-const rerouteTo = (task: ShipTask, waypoint: string): TickResult => ({
-  task: { ...withPhase(task, "TRADE_TRAVEL_TO_SELL"), destinationWaypoint: waypoint, trade: { ...tripIn(task), rerouted: true } },
+/** `looked` where this was the one look for a better price; finding a buyer at all does not use it up. */
+const rerouteTo = (task: ShipTask, waypoint: string, looked: boolean): TickResult => ({
+  task: {
+    ...leftTheStop(withPhase(task, "TRADE_TRAVEL_TO_SELL")),
+    destinationWaypoint: waypoint,
+    trade: { ...tripIn(task), rerouted: looked || tripIn(task).rerouted },
+  },
   event: "trade_rerouted",
   detail: { shipSymbol: task.shipSymbol, tradeSymbol: task.tradeSymbol, from: task.destinationWaypoint, to: waypoint },
 });
@@ -226,10 +233,55 @@ function finishTrade(ctx: Ctx): Outcome {
       event: "trade_finished",
       detail: { ...ends, units: trip.unitsBought, spent: trip.spent, revenue: task.cycleRevenue, rerouted: trip.rerouted },
       ...(loss > 0
-        ? { also: { event: "trade_loss", detail: { ...ends, amount: Math.ceil(loss), units: trip.unitsBought, estimated: trip.estimated } } }
+        ? { also: { event: "trade_loss", detail: { ...ends, amount: Math.ceil(loss), units: trip.unitsBought, estimated: trip.estimated }, withSave: true } }
         : {}),
     },
   };
+}
+
+/** Tops up where FUEL is sold. A refused refuel holds nothing up: the goods are still to be sold. */
+async function tryRefuel(ctx: Ctx): Promise<TickResult | null> {
+  try {
+    return await refuelIfNeeded(ctx, "trade");
+  } catch (err) {
+    if (err instanceof UpstreamCallError && err.kind === "rejected") return null;
+    throw err;
+  }
+}
+
+/**
+ * The market the goods are about to be sold at, and the price the batch is decided on. The stored row serves where it is
+ * fresh and was read after our last sale here, else the market is read live, counted on the task before it is sent, at
+ * most `MAX_STOP_READS` times a stop. Then the price is worked out from what our own sales got: the last one with its
+ * fall once more. Past the limit a market is still read where nothing shows the good there: the goods have to go.
+ */
+async function saleQuote(ctx: Ctx): Promise<{ task: ShipTask; market: MarketData; price: number | null }> {
+  const { task, clients, clock } = ctx;
+  const good = goodOf(task);
+  const waypoint = sellMarketOf(task);
+  const listed = (market: MarketData) => market.tradeGoods?.find((g) => g.symbol === good)?.sellPrice ?? null;
+  let stored: MarketData | null = null;
+  try {
+    stored = await clients.getStoredMarket(waypoint);
+  } catch (err) {
+    if (!(err instanceof UpstreamCallError)) throw err;
+  }
+  const last = task.paidUnitPrice ?? null;
+  const sinceOurSale = stored !== null && (last === null || Date.parse(stored.readAt ?? "") > (task.stopSeenAt?.getTime() ?? NaN));
+  if (stored !== null && sinceOurSale && hasPrices(stored) && isFresh(stored, clock.now())) {
+    return { task, market: stored, price: listed(stored) };
+  }
+  const reads = task.stopReads ?? 0;
+  if (reads < MAX_STOP_READS || stored === null || listed(stored) === null) {
+    const at: ShipTask = { ...task, stopReads: reads + 1 };
+    await ctx.noteStopRead?.(at);
+    const market = await clients.getFreshMarket(waypoint);
+    return { task: at, market, price: listed(market) };
+  }
+  const row = listed(stored) ?? 0;
+  if (last === null || sinceOurSale) return { task, market: stored, price: row };
+  const fall = last - (task.prevUnitPrice ?? last);
+  return { task, market: stored, price: Math.max(1, Math.min(row, last, last + fall)) };
 }
 
 /** One sale a tick. It never waits for a better price: only for a market that shows one, or that buys the good. */
@@ -241,13 +293,11 @@ export async function sellTradeBatch(ctx: Ctx): Promise<Outcome> {
   if (docking !== null) return stay(docking);
   const held = heldOf(ship, good);
   if (held === 0) {
-    const refuel = await refuelIfNeeded(ctx, "trade");
+    const refuel = await tryRefuel(ctx);
     return refuel === null ? finishTrade(ctx) : stay(refuel);
   }
   const elsewhere = await backToTravel(ctx, waypoint, "TRADE_TRAVEL_TO_SELL", "trade");
   if (elsewhere !== null) return stay(elsewhere);
-  const refuel = await refuelIfNeeded(ctx, "trade");
-  if (refuel !== null) return stay(refuel);
 
   const stalled = (): Outcome =>
     stay({
@@ -256,28 +306,44 @@ export async function sellTradeBatch(ctx: Ctx): Promise<Outcome> {
       detail: { shipSymbol: task.shipSymbol, market: waypoint, tradeSymbol: good },
       stalled: true,
     });
-  const market = await readMarketHere(ctx, waypoint);
+  const quote = await saleQuote(ctx);
+  const { market, price } = quote;
   if (!hasPrices(market)) return stalled();
   const observations = { marketsRefreshed: [waypoint] };
-  const sold = market.tradeGoods?.find((g) => g.symbol === good);
   const fuelPrice = (await ctx.fuelPrice?.()) ?? 0;
-  if (sold === undefined) {
+  // Another market is looked for with a full tank, where FUEL is sold here.
+  const refuelFirst = async (): Promise<Outcome | null> => {
+    const refuel = await tryRefuel({ ...ctx, task: quote.task });
+    return refuel === null ? null : stay(refuel);
+  };
+  if (price === null) {
+    const refuel = await refuelFirst();
+    if (refuel !== null) return refuel;
     const other = await bestBuyer(ctx, held, fuelPrice);
-    return other === null ? stalled() : stay({ ...rerouteTo(task, other.waypoint), observations });
+    return other === null ? stalled() : stay({ ...rerouteTo(quote.task, other.waypoint, false), observations });
   }
 
   let trip = tripIn(task);
   // Below what was paid: one look for a market that brings more, then sell here whatever the price.
-  if (!trip.rerouted && trip.unitsBought > 0 && sold.sellPrice < trip.spent / trip.unitsBought) {
+  if (!trip.rerouted && trip.unitsBought > 0 && price < trip.spent / trip.unitsBought) {
+    const refuel = await refuelFirst();
+    if (refuel !== null) return refuel;
     const other = await bestBuyer(ctx, held, fuelPrice, trip.maxPriceAgeMs);
-    if (other !== null && other.value > held * sold.sellPrice) return stay({ ...rerouteTo(task, other.waypoint), observations });
+    if (other !== null && other.value > held * price) return stay({ ...rerouteTo(quote.task, other.waypoint, true), observations });
     trip = { ...trip, rerouted: true };
   }
   const units = batchUnits(held, tradeVolumeOf(market, good));
-  const res = await clients.sell(task.shipSymbol, good, units, { price: sold.sellPrice, more: false });
+  const res = await clients.sell(task.shipSymbol, good, units, { price, more: false });
   const { totalPrice } = res.data.transaction;
   return stay({
-    task: { ...task, trade: trip, cycleRevenue: task.cycleRevenue + totalPrice },
+    task: {
+      ...quote.task,
+      stopSeenAt: ctx.clock.now(),
+      prevUnitPrice: task.paidUnitPrice ?? null,
+      paidUnitPrice: totalPrice / units,
+      trade: trip,
+      cycleRevenue: task.cycleRevenue + totalPrice,
+    },
     event: "trade_sell",
     detail: { shipSymbol: task.shipSymbol, tradeSymbol: good, waypoint, units, totalPrice },
     observations,

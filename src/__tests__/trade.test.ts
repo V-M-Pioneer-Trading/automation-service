@@ -4,8 +4,9 @@
  */
 
 import type { Express } from "express";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import request from "supertest";
+import { ConfirmedCycles } from "../confirmedCycles";
 import { ContractRepo } from "../contractRepo";
 import { createPool, migrate } from "../db";
 import { autopilotRestored, stopSchedulers } from "../server";
@@ -335,11 +336,11 @@ describe("trading (meta#483)", () => {
       const app = await newApp();
       await seed();
       await until(app, () => posts("purchase").length === 1);
-      world.refused.set("purchase", 500);
-      for (let i = 0; i < 400 && (await row()).phase === "TRADE_BUY"; i++) {
-        await tick(app);
-        reconcile();
-      }
+      const answering = world.answer;
+      world.answer = (req) => (req.url.includes("/systems/X1-TEST/waypoints") ? { status: 404, body: {} } : answering(req));
+      for (let i = 0; i < 10 && (await row()).phase === "TRADE_BUY"; i++) await tick(app);
+      world.answer = answering;
+      expect(await reasons()).toEqual(["buying keeps failing"]);
       await until(app, over);
       expect(world.unitsSold).toBe(10);
     });
@@ -503,7 +504,7 @@ describe("trading (meta#483)", () => {
       const release = world.hold("purchase");
       const app = await newApp();
       await seed();
-      await until(app, () => posts("dock").length >= 0);
+      await until(app, async () => (await row()).phase === "TRADE_BUY");
       const ticking = (async () => {
         for (let i = 0; i < 10 && posts("purchase").length === 0; i++) await tick(app);
       })();
@@ -623,6 +624,263 @@ describe("trading (meta#483)", () => {
       await seed();
       for (let i = 0; i < 5; i++) await tick(app);
       expect(stub.calls.filter((c) => c.method === "POST" && c.url.startsWith("/ships/"))).toHaveLength(0);
+    });
+  });
+
+  describe("the faults found in review of the first round", () => {
+    const toSell = async (app: Express) => until(app, async () => (await row()).phase === "TRADE_TRAVEL_TO_SELL");
+    const holding = async (fields: Partial<TradeOrder> = {}) => {
+      const app = await newApp();
+      await seed(fields);
+      await toSell(app);
+      return app;
+    };
+    const readNow = (...at: number[]) => { at.forEach((i) => (world.markets[i].readAt = clock.now().toISOString())); };
+    const sales = async () => (await events("trade_sell")).map((d) => d.totalPrice);
+    const readsAt = (waypoint: string) => world.freshReads.filter((s) => s === waypoint).length;
+
+    it("costs the fuel of the flight mode flown before it buys", async () => {
+      // 20 units of distance at 5 credits: 100 in CRUISE, 200 in BURN. The batch gains 150.
+      world.ship.nav.flightMode = "BURN";
+      world.markets[0].price = world.markets[0].stored = 135;
+      await run();
+      expect(posts("purchase")).toHaveLength(0);
+      expect(await reasons()).toHaveLength(1);
+    });
+
+    it("costs the fuel of the flight mode when it looks for another market", async () => {
+      // 61 against 60 for 40 units is 40 more. The 40 units of distance there cost 28 in CRUISE and 56 in BURN.
+      addThird({ x: 60, sell: 61, sellStored: 61 });
+      world.ship.nav.flightMode = "BURN";
+      const app = await holding();
+      Object.assign(sellMarket(), { sell: 60, sellStored: 60 });
+      readNow(1, 2);
+      await until(app, over);
+      expect(await events("trade_rerouted")).toEqual([]);
+    });
+
+    it("sees what its own sales did to the price, with at most two live reads at the stop", async () => {
+      addThird({ sell: 140, sellStored: 140 });
+      const app = await holding();
+      sellMarket().fall = 40;
+      readNow(1, 2);
+      await until(app, async () => (await events("trade_rerouted")).length === 1);
+      expect(readsAt(SELL)).toBeLessThanOrEqual(2);
+      readNow(2);
+      await until(app, over);
+      expect(await sales()).toEqual([1500, 1100, 1400, 1400]);
+    });
+
+    it("judges a later batch by its own sales once the reads of the stop are spent", async () => {
+      addThird({ sell: 140, sellStored: 140 });
+      const app = await holding();
+      // 150, 130, 110, then 90: below the 100 paid, and no read is left to see it.
+      sellMarket().fall = 20;
+      sellMarket().readAt = new Date(0).toISOString();
+      readNow(2);
+      await until(app, async () => (await events("trade_rerouted")).length === 1);
+      expect(await sales()).toEqual([1500, 1300, 1100]);
+      expect(readsAt(SELL)).toBe(2);
+    });
+
+    it("does not decide the next batch on the price of a sale whose answer was lost", async () => {
+      addThird({ sell: 140, sellStored: 140 });
+      const app = await holding();
+      sellMarket().fall = 60;
+      readNow(1, 2);
+      world.faults.push({ action: "sell", nth: 1, carried: true, status: 503 });
+      await until(app, async () => (await events("trade_rerouted")).length === 1);
+      expect(world.unitsSold).toBe(10);
+    });
+
+    it("sells although the market refuses the refuel", async () => {
+      const app = await holding();
+      world.refused.set("refuel", 400);
+      await until(app, over);
+      expect(world.unitsSold).toBe(40);
+      expect(await events("trade_finished")).toHaveLength(1);
+    });
+
+    it("looks for the better market although the market refuses the refuel", async () => {
+      addThird({ sell: 140, sellStored: 140 });
+      const app = await holding();
+      world.refused.set("refuel", 400);
+      Object.assign(sellMarket(), { sell: 60, sellStored: 60 });
+      readNow(1, 2);
+      await until(app, async () => (await events("trade_rerouted")).length === 1);
+    });
+
+    it.each(["TRADE_TRAVEL_TO_SELL", "TRADE_BUY"])("ends the trip when the universe is reset in %s", async (phase) => {
+      const app = await newApp();
+      await seed();
+      if (phase === "TRADE_BUY") await until(app, () => posts("purchase").length === 2);
+      else await toSell(app);
+      expect((await row()).phase).toBe(phase);
+      world.markets.splice(0, 9, market("X1-TEST-NEW1", 0, {}), market("X1-TEST-NEW2", 20, {}));
+      Object.assign(world.ship.nav, { waypointSymbol: "X1-TEST-NEW1", status: "DOCKED" });
+      world.load(world.ship, 0);
+      world.reconcile();
+      await until(app, over);
+      expect((await row()).asteroidWaypoint).toBeNull();
+      expect(await events("trade_loss")).toHaveLength(1);
+    });
+
+    it("keeps the task of a first purchase still unclear at the last failure", async () => {
+      const app = await newApp();
+      await seed();
+      await tick(app);
+      const answering = world.answer;
+      world.answer = (req) => (req.url.includes("/systems/X1-TEST/waypoints") ? { status: 404, body: {} } : answering(req));
+      await tick(app);
+      await tick(app);
+      world.answer = answering;
+      expect((await row()).failureCount).toBe(2);
+      world.faults.push({ action: "purchase", nth: 1, carried: true, late: true, status: 200, body: "<html>" });
+      await until(app, async () => (await events("trade_finished")).length > 0);
+      expect(world.unitsSold).toBe(world.unitsBought);
+      expect((await events("trade_finished"))[0]).toMatchObject({ units: world.unitsBought });
+    });
+
+    it.each(["trade_finished", "trade_loss"])("reports the loss although the write of %s fails once", async (type) => {
+      const app = await holding();
+      Object.assign(sellMarket(), { sell: 60, sellStored: 60 });
+      readNow(1);
+      // `pool.query` takes a client by callback; a transaction takes one by promise.
+      const connect = pool.connect.bind(pool) as (...a: unknown[]) => unknown;
+      let failed = false;
+      const wrap = (query: (...a: unknown[]) => unknown) => (...args: unknown[]) => {
+        if (failed || !Array.isArray(args[1]) || !args[1].includes(type)) return query(...args);
+        failed = true;
+        return Promise.reject(new Error("write failed"));
+      };
+      const direct = pool.query.bind(pool) as (...a: unknown[]) => unknown;
+      const wrapped = async () => {
+        const client = (await connect()) as PoolClient;
+        const query = client.query.bind(client) as (...a: unknown[]) => unknown;
+        return { query: wrap(query), release: () => { client.release(); } };
+      };
+      const spies = [
+        jest.spyOn(pool, "query").mockImplementation(wrap(direct)),
+        jest.spyOn(pool, "connect").mockImplementation(((callback?: unknown) => (callback === undefined ? wrapped() : connect(callback))) as never),
+      ];
+      try {
+        await until(app, async () => failed && (await row()).asteroidWaypoint === null);
+        for (let i = 0; i < 5; i++) await tick(app);
+      } finally {
+        spies.forEach((s) => { s.mockRestore(); });
+      }
+      expect(await events("trade_loss")).toHaveLength(1);
+    });
+
+    it("looks for a better price after it only had to find a buyer", async () => {
+      addThird({ sell: 60, sellStored: 140 });
+      world.markets.push(market("X1-TEST-FOURTH", 40, { sell: 145, sellStored: 130 }));
+      const app = await holding();
+      sellMarket().goods = ["COPPER"];
+      sellMarket().readAt = new Date(0).toISOString();
+      readNow(2, 3);
+      await until(app, over);
+      expect((await events("trade_rerouted")).map((d) => d.to)).toEqual([THIRD, "X1-TEST-FOURTH"]);
+      expect(await events("trade_loss")).toEqual([]);
+    });
+  });
+
+  describe("what the reservation and the records hold", () => {
+    const toSell = async (app: Express) => until(app, async () => (await row()).phase === "TRADE_TRAVEL_TO_SELL");
+    const crash = () => Object.assign(sellMarket(), { sell: 60, sellStored: 60, readAt: clock.now().toISOString() });
+
+    it("leaves what another ship's trade has yet to spend", async () => {
+      addThird({ price: 90, stored: 90 });
+      world.addShip(SECOND);
+      await tasks().save({ ...startTradeTask(await tasks().getOrCreate(SECOND), order({ budget: 3000, buyWaypoint: THIRD })), waitingUntil: new Date(T0.getTime() + 60 * 60_000) });
+      world.credits = FLOOR + 1500 + 3000;
+      await run();
+      expect(world.unitsBought).toBe(15);
+    });
+
+    it("holds nothing back once the buying is over", async () => {
+      const app = await newApp();
+      await seed();
+      await toSell(app);
+      expect(await new ContractRepo(pool, clock).committedSpend([world.ship])).toBe(0);
+    });
+
+    it("sends no second purchase for a confirmed cycle", async () => {
+      jest.spyOn(ConfirmedCycles.prototype, "runs").mockReturnValue(true);
+      try {
+        const app = await newApp();
+        await seed();
+        await until(app, async () => (await row()).phase === "TRADE_BUY");
+        await pool.query("UPDATE ship_task SET bought_cycle = cycle_id WHERE ship_symbol = $1", [SHIP]);
+        for (let i = 0; i < 5; i++) await tick(app);
+        expect(posts("purchase")).toHaveLength(0);
+      } finally {
+        jest.restoreAllMocks();
+      }
+    });
+
+    it("reads the price on the spot before it stops on a guessed one", async () => {
+      world.markets[0].rise = 10;
+      Object.assign(sellMarket(), { sell: 115, sellStored: 115 });
+      const app = await newApp();
+      await seed({ minProfit: 0 });
+      await until(app, () => posts("purchase").length === 2);
+      Object.assign(world.markets[0], { price: 100, rise: 0 });
+      await until(app, over);
+      expect(world.unitsBought).toBe(40);
+    });
+
+    it.each(["purchase", "sell"])("marks a loss as estimated where the answer of a %s was lost", async (action) => {
+      const app = await newApp();
+      await seed();
+      if (action === "sell") {
+        await toSell(app);
+        crash();
+      }
+      world.faults.push({ action, nth: 1, carried: true, status: 503 });
+      if (action === "purchase") {
+        await toSell(app);
+        crash();
+      }
+      await until(app, over);
+      expect((await events("trade_loss"))[0]).toMatchObject({ estimated: true });
+    });
+
+    it("does not sell at a loss while the other markets cannot be read", async () => {
+      addThird({ sell: 140, sellStored: 140 });
+      const app = await newApp();
+      await seed();
+      await toSell(app);
+      crash();
+      world.markets[2].readAt = clock.now().toISOString();
+      const answering = world.answer;
+      world.answer = (req) => (req.url.split("?")[0] === "/systems/X1-TEST/markets" ? { status: 503, body: {} } : answering(req));
+      for (let i = 0; i < 8; i++) await tick(app);
+      expect(posts("sell")).toHaveLength(0);
+      world.answer = answering;
+      await until(app, over);
+      expect((await events("trade_rerouted")).map((d) => d.to)).toEqual([THIRD]);
+    });
+
+    it("holds the money of a purchase back from a contract handed out in the same tick", async () => {
+      const third = "TRADER-3";
+      world.contract.fulfilled = false;
+      world.addShip(SECOND);
+      world.addShip(third);
+      // This ship is idle and can carry nothing: it opens the planner's walk before the trade buys.
+      world.ship.cargo.capacity = 0;
+      const app = await newApp();
+      await tasks().getOrCreate(third);
+      await request(app).post(`${BASE}/ships/${third}/manual`).set("Authorization", bearer());
+      await seed({ budget: 2000 }, SECOND);
+      world.credits = 6000;
+      for (let i = 0; i < 10 && (await row(SECOND)).phase !== "TRADE_BUY"; i++) await tick(app);
+      await request(app).post(`${BASE}/ships/${third}/autopilot`).set("Authorization", bearer());
+      // The contract's goods cost 10,000, the trade pays 1,000 now and may spend 1,000 more.
+      world.credits = FLOOR + 11_600;
+      await tick(app);
+      expect(world.credits).toBe(FLOOR + 10_600);
+      expect((await row(third)).taskKind).not.toBe("contract");
     });
   });
 });

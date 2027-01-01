@@ -164,3 +164,7 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2027-01-01 CLAUDE.md:154: was (no bullet) → now "A trade buys only against a selling price it just asked for", see src/tradeActions.ts:1; why: new invariant (meta#483)
 - 2027-01-01 CHANGELOG.md:10: was (no entry) → now the entry "Trading, the routine (meta#483)", see src/tradeTask.ts:1; why: CLAUDE.md Conventions ask for an entry
 - 2027-01-01 README.md:590: was (no section) → now "Trading (meta#483)" and the `trade_loss` anomaly row, see src/anomaly.ts:1; why: CLAUDE.md Conventions ask for the README with the code
+- 2027-01-01 CLAUDE.md:160: was (no text on sales or drops) → now "A sale is not decided on a price from before the ship's own last sale at the stop" and "A trade task with an open note is never dropped", see src/tradeActions.ts:1; why: review of automation-service#173
+- 2027-01-01 README.md:595: was the "Trading (meta#483)" section without flight mode, own sales, refused refuel, unclear trade and reset → now those lines, see src/tradeActions.ts:1; why: review of automation-service#173
+- 2027-01-01 README.md:908: was "(mining, siphoning, contract; a scout earns nothing)" → now "(mining, siphoning, contract, trading; a scout earns nothing)", see src/shipTaskRepo.ts:282; why: a trading ship counts as earning (meta#483)
+- 2027-01-01 CHANGELOG.md:10: was the "Trading, the routine" entry → now with the review's behaviour, see src/tradeActions.ts:1; why: review of automation-service#173

@@ -594,13 +594,20 @@ refused.
 
 - Before each batch the selling market's stored price is asked again. It must not be older than the task's limit, and the
   batch must gain more than zero and at least the task's minimum, the fuel of the flight counted against the first batch.
-  The buying price is read by the contract's rule ([Never at a loss](#never-at-a-loss-meta607)).
+  The buying price is read by the contract's rule ([Never at a loss](#never-at-a-loss-meta607)). Fuel is costed for the
+  flight mode flown, here and when another market is looked for.
 - A trip spends at most its budget and its share of the money above the reserve floor. Until the purchase is over, what is
   left of the budget is held back from other spending.
 - Where buying stops with goods aboard, the ship goes on to sell them.
 - Where the selling price on arrival is below what was paid, the ship looks once for a market that brings more, after
   fuel, and flies there. Else it sells where it is. Where the market no longer buys the good, it looks for another buyer,
-  and waits with the goods where there is none (`trade_no_market_found`).
+  and waits with the goods where there is none (`trade_no_market_found`). Finding a buyer at all is not the one look.
+- A batch is not decided on a price from before the ship's own last sale at that market. At most two live reads per stop;
+  after them the price is worked out from what the last sales got, so a fall that speeds up, or another ship trading
+  there, is seen one batch late. A market that shows no price for the good is read again at every retry.
+- A refused refuel at the selling market does not hold the sale up.
+- A task is not dropped while its purchase or sale is unclear: the open trade is booked, or the ship is handed over. A trip
+  that keeps failing with none of its good aboard (a universe reset) ends.
 - A trip that spent more than it earned logs `trade_loss`, which raises the anomaly of that name.
 - An older release does not know a trade row: let running trades finish before rolling back a release that starts them.
 
@@ -905,7 +912,7 @@ armed. A broken ship stays worth reporting while an operator investigates.
 | `trade_loss` | A trading trip sold for less than it paid ([Trading](#trading-meta483)). |
 | `repeated_denied` | The fleet scheduler saw the same `denied` failure five times in a row from one source (replan or tick). One anomaly per ship per dedupe cooldown. In live mode the fifth denial of a ship's own action also takes the ship out of autopilot (see the take route, meta#137). |
 
-`earnings_stalled` is not raised while at least one ship works on a construction site and no ship has work that earns (mining, siphoning, contract; a scout earns nothing), as the operator asked (meta#589). A ship with a place on the site counts as working there for 10 minutes after its last cycle.
+`earnings_stalled` is not raised while at least one ship works on a construction site and no ship has work that earns (mining, siphoning, contract, trading; a scout earns nothing), as the operator asked (meta#589). A ship with a place on the site counts as working there for 10 minutes after its last cycle.
 
 `earnings_stalled` covers three readings of one problem, reported in
 `detail.reasons` and separately tunable. `profit_drop` and `credits_flat` were

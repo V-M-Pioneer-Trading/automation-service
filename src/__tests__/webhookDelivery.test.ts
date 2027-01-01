@@ -51,6 +51,7 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
     consecutiveFailures: 5,
   },
   ship_condition_low: { shipSymbol: "VMPT-1", part: "engine", conditionPercent: 41, thresholdPercent: 50 },
+  trade_loss: { shipSymbol: "VMPT-1", good: "IRON_ORE", buyWaypoint: "X1-AB12-A1", sellWaypoint: "X1-AB12-C3", amount: 1600, units: 40, estimated: true },
   autopilot_resumed_in_shadow: {
     message: "autopilot resumed in shadow after restart; was live; re-arm live to continue trading",
     was: { status: "armed", mode: "live" },
@@ -69,6 +70,7 @@ const EXPECTED_SUMMARIES: Record<string, string> = {
   market_stale: "market `X1-AB12-C3`, 45 min since read, threshold 30 min",
   repeated_denied: "ship `VMPT-1`, source `tick`, 5 denied in a row",
   ship_condition_low: "ship `VMPT-1`, `engine` at 41%, threshold 50%",
+  trade_loss: "ship `VMPT-1`, lost 1600 credits on `IRON_ORE`, estimated",
   autopilot_resumed_in_shadow: "was `armed` `live`, now shadow; re-arm live to continue trading",
 };
 

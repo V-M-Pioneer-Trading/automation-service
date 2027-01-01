@@ -158,6 +158,8 @@ for callers who look there first.
   A lost purchase is booked by the gate at the price it was judged on (`bookUnclearTrade`, `estimated`). One trade per
   good and buying market (a unique index; `asteroidWaypoint` is the buying market, so `isIdle` is unchanged). The trip
   reroutes once for a better price (`trade.rerouted`); a market that no longer buys the good does not use that up.
+  A sale is not decided on a price from before the ship's own last sale at the stop (`saleQuote`: `stopSeenAt`,
+  `paidUnitPrice`, at most `MAX_STOP_READS` live reads). A trade task with an open note is never dropped (`failTask`).
 - **The tick walks every ship of the stored copy** (meta#198). One `getShips()` (agent-service's copy, no game call)
   per tick is the fleet: ships walked in turn, ordered by symbol, each step on that list's snapshot (no per-ship
   `getShip`). A ship new in the copy is walked from the next tick on, no restart; rows of ships not in the copy are

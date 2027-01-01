@@ -69,9 +69,16 @@ export interface TickResult {
   /** A supply's answer (meta#589): the site's counts, stored with the task. */
   supplied?: { waypoint: string; materials: { tradeSymbol: string; required: number; fulfilled: number }[] };
   /** A second event of the same step, logged after `event`. */
-  also?: { event: string; detail: Record<string, unknown> };
+  also?: {
+    event: string;
+    detail: Record<string, unknown>;
+    /** Where the step ends the cycle, written with that save or not at all: it raises an alert (meta#483). */
+    withSave?: boolean;
+  };
   /** Set by a purchase that another batch follows (meta#472): the game answered this one, so its sent mark is cleared. */
   moreToBuy?: boolean;
+  /** Credits a trade's purchase cost (meta#483): the walk's balance drops by them, its reservation has already. */
+  paid?: number;
   /** Credits a purchase for the task's contract cost (meta#607), saved with the task. */
   spent?: number;
   /** With `spent`: the figures of the rest of a half-bought contract, saved with the money (meta#607). */
@@ -442,7 +449,7 @@ export const hasPrices = (market: MarketData): boolean => (market.tradeGoods?.le
 const MARKET_FRESH_MS = 60_000;
 
 /** A read time more than that ahead of this clock is not one, as market-service has it. */
-const isFresh = ({ readAt }: MarketData, now: Date): boolean => Math.abs(now.getTime() - Date.parse(readAt ?? "")) < MARKET_FRESH_MS;
+export const isFresh = ({ readAt }: MarketData, now: Date): boolean => Math.abs(now.getTime() - Date.parse(readAt ?? "")) < MARKET_FRESH_MS;
 
 /**
  * The market read of a ship docked to price `waypoint`: at most one live read. An answer without prices leaves the
