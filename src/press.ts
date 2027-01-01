@@ -20,7 +20,6 @@ import {
   type PressIdentity,
 } from "./confirmedCycles";
 import { beginConstruction } from "./constructionAssign";
-import { EventLog } from "./eventLog";
 import { goneContract } from "./goneContract";
 import type { ConstructionOrderView } from "./planner";
 import { ContractRepo, type TakeUp } from "./contractRepo";

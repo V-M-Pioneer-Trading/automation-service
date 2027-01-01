@@ -476,9 +476,11 @@ describe("work on a construction site (meta#589)", () => {
     // After its first 20 the contract ship still has 20 x 275 to spend: with 10 500 left and a floor of 5 000, nothing is free.
     world.credits = 10_700;
     const app = await startApp();
+    await drive(app, async () => (await released()).length > 0);
+    expect(sent("purchase").filter((c) => c.url.includes(SHIP))).toEqual([]);
+    // Later, with the contract bought, Live may pick it again: never below the floor, and not in circles.
     await settle(app);
     expect(await released()).toEqual(["reserve-floor"]);
-    expect(sent("purchase").filter((c) => c.url.includes(SHIP))).toEqual([]);
     expect(world.credits).toBeGreaterThanOrEqual(5000);
   });
 
@@ -574,7 +576,8 @@ describe("work on a construction site (meta#589)", () => {
       ["carried out, the site's numbers lost with it", true, false, true],
       ["not carried out", false, false, false],
     ])("%s: supplied exactly once, also over a restart", async (_name, carried, late, handOverLost) => {
-      await setUp(100);
+      // The site needs just this load, so Live starts no further cycle after it.
+      await setUp(40);
       world.handOverLost = handOverLost;
       world.faults.push({ action: "construction", carried, late });
       let app = await startApp();

@@ -120,7 +120,7 @@ export function planConstruction({ number, site, ships, money }: PlanInput): Pla
     for (const material of buyable()) {
       const { seller, tradeSymbol } = material;
       const units = Math.min(ship.room, left(material));
-      if (seller === null || seller.volume === null || units <= 0 || !ship.reaches(seller.waypoint)) continue;
+      if (seller?.volume == null || units <= 0 || !ship.reaches(seller.waypoint)) continue;
       // A purchase needs one batch above the floor; a start needs the whole load and one batch more. With the two at the
       // same line, money that hovers there starts and releases the ship over and over.
       const load = units * seller.price;
