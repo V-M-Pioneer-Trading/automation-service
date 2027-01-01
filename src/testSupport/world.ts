@@ -61,6 +61,8 @@ export interface WorldMarket {
   readAt: string;
   /** What it buys; unset, IRON_ORE. */
   goods?: string[];
+  /** meta#483: this market lists the good and shows no price for it. */
+  unpriced?: boolean;
   /** meta#483: what it pays for a unit on the spot (unset, 50), what each sale takes from that, and the stored row of it. */
   sell?: number;
   fall?: number;
@@ -245,8 +247,8 @@ export class World {
     const row = (m: WorldMarket) => ({
       symbol: m.symbol,
       readAt: m.readAt,
-      exchange: [{ symbol: "FUEL" }],
-      tradeGoods: this.unpriced
+      exchange: [{ symbol: "FUEL" }, ...(m.unpriced === true ? [{ symbol: "IRON_ORE" }] : [])],
+      tradeGoods: this.unpriced || m.unpriced === true
         ? []
         : (m.goods ?? ["IRON_ORE"]).map((symbol) => ({ symbol, sellPrice: m.sellStored ?? 50, purchasePrice: m.stored, ...(this.volume === undefined ? {} : { tradeVolume: this.volume }) })),
     });

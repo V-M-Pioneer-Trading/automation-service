@@ -249,6 +249,30 @@ describe("trading (meta#483)", () => {
       await nothingBought();
     });
 
+    it("buys nothing where the first batch only earns its fuel back", async () => {
+      // 10 units gain 10 each and the flight of 20 costs 100: nothing is left, and nothing is not a gain.
+      world.markets[0].price = world.markets[0].stored = 140;
+      await run({ minProfit: 0 });
+      await nothingBought();
+    });
+
+    it("counts the fuel of the flight against the first batch only", async () => {
+      const app = await newApp();
+      await seed();
+      await until(app, () => posts("purchase").length === 1);
+      // A later batch gains 50, less than the flight costs, and the flight is paid for by then.
+      Object.assign(sellMarket(), { sell: 105, sellStored: 105 });
+      await until(app, over);
+      expect(world.unitsBought).toBe(40);
+    });
+
+    it("ends the trip where the selling market is out of reach", async () => {
+      sellMarket().x = 5000;
+      await run();
+      await nothingBought();
+      expect(await reasons()).toEqual(["the selling market is out of reach"]);
+    });
+
     it.each([
       ["the selling price is older than the limit", () => (sellMarket().readAt = new Date(T0.getTime() - 31 * 60_000).toISOString()), "the selling price is too old"],
       ["the selling market no longer buys the good", () => (sellMarket().goods = ["COPPER"]), "the selling market does not buy the good"],
@@ -429,6 +453,31 @@ describe("trading (meta#483)", () => {
       }
       // 150 for the first batch, then 90: below the 100 paid.
       expect((await events("trade_sell")).map((d) => d.totalPrice)).toEqual([1500, 1400, 1400, 1400]);
+    });
+
+    it("waits where the selling market shows no prices, and does not fly off", async () => {
+      addThird({ sell: 140, sellStored: 140 });
+      const app = await holding();
+      sellMarket().unpriced = true;
+      sellMarket().readAt = new Date(0).toISOString();
+      for (let i = 0; i < 20; i++) await tick(app);
+      expect(await events("trade_rerouted")).toEqual([]);
+      expect(posts("sell")).toHaveLength(0);
+      sellMarket().unpriced = false;
+      await until(app, over);
+      expect(world.unitsSold).toBe(40);
+    });
+
+    it("takes a market that shows a price before one that only lists the good", async () => {
+      // The priced market is far and brings less than its fuel; the other is next door and shows nothing.
+      addThird({ x: 21, unpriced: true });
+      world.markets.push(market("X1-TEST-FOURTH", 100, { sell: 1, sellStored: 1 }));
+      const app = await holding();
+      world.markets[0].goods = ["COPPER"];
+      sellMarket().goods = ["COPPER"];
+      sellMarket().readAt = new Date(0).toISOString();
+      await until(app, async () => (await events("trade_rerouted")).length > 0);
+      expect((await events("trade_rerouted"))[0]).toMatchObject({ to: "X1-TEST-FOURTH" });
     });
 
     it("finds another buyer where the market no longer buys the good, also after the reroute", async () => {
@@ -723,6 +772,16 @@ describe("trading (meta#483)", () => {
       await until(app, over);
       expect((await row()).asteroidWaypoint).toBeNull();
       expect(await events("trade_loss")).toHaveLength(1);
+    });
+
+    it("reports no finished cycle for a hold emptied by hand", async () => {
+      const app = await newApp();
+      await seed();
+      await until(app, async () => (await row()).phase === "TRADE_TRAVEL_TO_SELL");
+      world.load(world.ship, 0);
+      world.reconcile();
+      await until(app, over);
+      expect(stub.calls.filter((c) => c.url.startsWith("/earnings/cycles"))).toHaveLength(0);
     });
 
     it("keeps the task of a first purchase still unclear at the last failure", async () => {
