@@ -45,7 +45,7 @@ export interface Survey {
 export async function surveyConstruction(input: SurveyInput): Promise<Survey | null> {
   const { clients, repo, context, fleet, rows, cycleState, scoreOf, held } = input;
   const gate = siteOf(context.waypoints);
-  if (gate === undefined) return null;
+  if (gate === undefined) return finishedSurvey(input);
   const waypoint = gate.symbol;
   const number = await repo.ships(context.systemSymbol);
   const { site } = await clients.getStoredConstruction(waypoint);
@@ -110,6 +110,26 @@ export async function surveyConstruction(input: SurveyInput): Promise<Survey | n
     return context.rows.size === 0 || ships.some((s) => s.member === "working") ? null : "no-seller";
   }
 }
+
+/**
+ * navigation-service ends a waypoint's `isUnderConstruction` in the transaction that stores its site complete, so a
+ * finished site is looked for at the system's jump gate. Asked only with a number set. Null: no finished site known.
+ */
+async function finishedSurvey({ clients, repo, context }: SurveyInput): Promise<Survey | null> {
+  if ((await repo.ships(context.systemSymbol)) === 0) return null;
+  for (const { symbol, type, isUnderConstruction } of context.waypoints) {
+    if (type !== "JUMP_GATE" || isUnderConstruction !== false) continue;
+    if ((await clients.getStoredConstruction(symbol)).site?.isComplete !== true) continue;
+    return { waypoint: symbol, plan: planConstruction({ number: 0, site: null, ships: [], money: 0 }), ended: "complete" };
+  }
+  return null;
+}
+
+/**
+ * The one rule of the proposals, the press and Live: a contract the planner picked is the ship's; else a site that
+ * picked the ship goes before its other work.
+ */
+export const siteGoesBefore = (plannerKind: string | undefined): boolean => plannerKind !== "contract";
 
 /**
  * The one way a site is asked, by the proposals, the construction read and Live, so that they cannot differ. The ships

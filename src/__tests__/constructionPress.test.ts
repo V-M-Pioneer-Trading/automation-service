@@ -22,7 +22,7 @@ import { databaseUrl } from "../testSupport/databaseUrl";
 import { FakeClock } from "../testSupport/fakeClock";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { startStub, type Stub } from "../testSupport/stubServers";
-import { CONTRACT, DEST, MARKET, SHIP, T0, World } from "../testSupport/world";
+import { BELT, CONTRACT, DEST, MARKET, SHIP, T0, World } from "../testSupport/world";
 
 const BASE = "/api/automation/v1/autopilot";
 const SYSTEM = "X1-TEST";
@@ -424,6 +424,41 @@ describe("picking ships for a construction site (meta#589)", () => {
     expect(await events("construction_leftover")).toHaveLength(1);
   });
 
+  it.each([false, true])("proposes a waiting contract before the site, as Live takes it (accepted by hand: %s)", async (operatorAccepted) => {
+    await setNumber(1);
+    const app = await newApp();
+    world.contract = { ...world.contract, fulfilled: false };
+    world.contract.terms.deliver[0].unitsRequired = 40;
+    await new ContractRepo(pool, clock).record({
+      contractId: CONTRACT, tradeSymbol: "IRON_ORE", destinationWaypoint: DEST, unitsRequired: 40, totalPayment: 91_000,
+      status: "accepted", expectedProfit: 80_000, cycleHours: 1, travelDistance: 40, procurementMarket: MARKET, operatorAccepted,
+    });
+    expect((await evaluate(app)).proposal).toMatchObject({ kind: "contract", target: CONTRACT });
+  });
+
+  it("takes the number before the ship's row when pressed, as a number change does", async () => {
+    await setNumber(1);
+    const app = await newApp();
+    await tasks().getOrCreate(SHIP);
+    const { stamp } = await evaluate(app);
+    const other = await pool.connect();
+    try {
+      await other.query("BEGIN");
+      await other.query("SELECT 1 FROM construction_setting WHERE system_symbol = $1 FOR UPDATE", [SYSTEM]);
+      const pressed = confirm(app, SHIP, { kind: "construction", target: DEST, proposal: true, stamp }).then((res) => res.status);
+      const waiting = async () => (await pool.query("SELECT 1 FROM pg_locks WHERE NOT granted")).rowCount !== 0;
+      for (let i = 0; i < 100 && !(await waiting()); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await waiting()).toBe(true);
+      // The waiting press must not hold the row a number change locks next.
+      await expect(other.query("SELECT 1 FROM ship_task WHERE ship_symbol = $1 FOR UPDATE NOWAIT", [SHIP])).resolves.toMatchObject({ rowCount: 1 });
+      await other.query("COMMIT");
+      expect(await pressed).toBe(200);
+    } finally {
+      await other.query("ROLLBACK").catch(() => undefined);
+      other.release();
+    }
+  });
+
   it("answers a press that meets a number change, without a deadlock", async () => {
     await setNumber(1);
     const app = await newApp();
@@ -455,15 +490,16 @@ describe("picking ships for a construction site (meta#589)", () => {
     }
     await setNumber(2);
     const app = await newApp();
-    world.contract = { ...world.contract, fulfilled: false };
-    world.contract.terms.deliver[0].unitsRequired = 60;
-    await new ContractRepo(pool, clock).record({
-      contractId: CONTRACT, tradeSymbol: "IRON_ORE", destinationWaypoint: DEST, unitsRequired: 60, totalPayment: 91_000,
-      status: "accepted", expectedProfit: 90_500, cycleHours: 1, travelDistance: 40, procurementMarket: MARKET, operatorAccepted: false,
-    });
+    await request(app).put("/api/automation/v1/planner/knobs/scout.creditsPerRefresh").set("Authorization", bearer()).send({ value: 100_000 }).expect(200);
+    clock.advance(24 * 60 * 60 * 1000);
+    world.readSite();
+    for (const symbol of [B, C]) {
+      const ship = world.ships.get(symbol);
+      if (ship !== undefined) ship.nav.waypointSymbol = BELT;
+    }
     await request(app).put("/api/automation/v1/planner/knobs/credit.reserveFloor").set("Authorization", bearer()).send({ value: 1000 }).expect(200);
     world.credits = 1700;
-    // The small holds earn less, so they rank first and the money pays both.
+    // The planner would scout with each: the ship at the market earns most, ranks last, and the money pays the other two.
     expect(await proposedFor(app)).toEqual([B, C]);
     expect((await project(app)).waitingFor).toBeNull();
   });

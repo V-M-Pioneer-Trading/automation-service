@@ -1,6 +1,6 @@
 import type { Clock } from "./clock";
 import type { ConstructionRepo } from "./construction";
-import { surveySite, type Survey } from "./constructionSurvey";
+import { siteGoesBefore, surveySite, type Survey } from "./constructionSurvey";
 import type { ConfirmedCycleState } from "./pauseState";
 import { goneContract } from "./goneContract";
 import { SELL_PHASES } from "./contractTask";
@@ -250,7 +250,7 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[], rea
     let proposal = planned;
     const survey = sites.get(ship.nav.systemSymbol);
     const pick = survey?.plan.picks.find((p) => p.shipSymbol === symbol);
-    if (survey !== undefined && pick !== undefined) {
+    if (survey !== undefined && pick !== undefined && siteGoesBefore(planned?.kind)) {
       const { tradeSymbol, market, units, price } = pick;
       proposal = { kind: "construction", target: survey.waypoint, construction: { tradeSymbol, market, units, estimatedCost: units * price } };
     }

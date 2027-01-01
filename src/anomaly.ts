@@ -4,7 +4,7 @@ import type { Clock } from "./clock";
 import type { ShipSnapshot } from "./gameClients";
 import type { KnobValues } from "./knobs";
 import type { MarketIntelRepo } from "./marketIntelRepo";
-import type { ShipTask } from "./shipTaskRepo";
+import type { ShipTask, ShipTaskRepo } from "./shipTaskRepo";
 import { isIdle } from "./shipTaskRepo";
 import type { EventLog } from "./eventLog";
 import {
@@ -199,7 +199,8 @@ export class AnomalyChecker {
     private marketIntel: MarketIntelRepo,
     private events: EventLog,
     /** agent-service's hourly ledger, newest hour first; null without game clients, and then `profit_drop` never fires. */
-    private readEarnings: (() => Promise<unknown>) | null
+    private readEarnings: (() => Promise<unknown>) | null,
+    private tasks: ShipTaskRepo
   ) {}
 
   /**
@@ -325,6 +326,8 @@ export class AnomalyChecker {
    *    firing for as long as the problem lasts.
    */
   private async checkEarningsStalled(now: Date, knobs: KnobValues): Promise<AnomalyCandidate | null> {
+    // meta#589: a fleet whose every working ship is on a construction site earns nothing, as the operator asked.
+    if (await this.tasks.allWorkOnConstruction()) return null;
     const readings = await Promise.all([
       this.detectProfitDrop(knobs),
       this.detectCreditsFlat(now, knobs),

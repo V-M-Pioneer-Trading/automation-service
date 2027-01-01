@@ -152,6 +152,14 @@ describe("ships work on a construction site by themselves in Live (meta#589)", (
     expect(await assigned()).toEqual([]);
   });
 
+  it.each([false, true])("gives the one ship the contract, though the site has its one place free (accepted by hand: %s)", async (operatorAccepted) => {
+    await setNumber(1);
+    await contractWaits({ operatorAccepted });
+    await tick(await newApp(), 1);
+    expect(await kindOf(SHIP)).toBe("contract");
+    expect(await assigned()).toEqual([]);
+  });
+
   it.each([false, true])("gives a waiting contract a ship before the site (accepted by hand: %s)", async (operatorAccepted) => {
     fleet(B);
     await setNumber(1);
@@ -220,6 +228,54 @@ describe("ships work on a construction site by themselves in Live (meta#589)", (
     await drive(app, async () => (await ended()).length > 0);
     await tick(app, 10);
     expect(await events("construction_ended")).toEqual([{ systemSymbol: SYSTEM, waypoint: DEST, reason: "complete" }]);
+    expect((await tasks().get(SHIP))?.constructionSite).toBeUndefined();
+  });
+
+  it("says once that the site is complete when somebody else finishes it", async () => {
+    world.setSite(40);
+    await setNumber(1);
+    const app = await newApp();
+    await tick(app, 1);
+    expect(await assigned()).toEqual([SHIP]);
+    world.site = { isComplete: true, materials: [{ tradeSymbol: "IRON_ORE", required: 40, fulfilled: 40 }] };
+    world.readSite();
+    await drive(app, async () => (await ended()).length > 0);
+    await tick(app, 10);
+    expect(await ended()).toEqual(["complete"]);
+    expect((await tasks().get(SHIP))?.constructionSite).toBeUndefined();
+  });
+
+  /** Runs `act` once the tick has picked the ship and waits for the locks it writes under. */
+  const whileAssigning = async (app: Express, act: () => Promise<unknown>) => {
+    const other = await pool.connect();
+    try {
+      await other.query("BEGIN");
+      await other.query("SELECT 1 FROM construction_setting WHERE system_symbol = $1 FOR UPDATE", [SYSTEM]);
+      const ticking = forceFleetTick(app);
+      const waiting = async () => (await pool.query("SELECT 1 FROM pg_locks WHERE NOT granted")).rowCount !== 0;
+      for (let i = 0; i < 100 && !(await waiting()); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await waiting()).toBe(true);
+      // Not awaited before the commit: abort and pause answer once the running tick has ended.
+      const acted = Promise.resolve(act());
+      await Promise.race([acted, new Promise((resolve) => setTimeout(resolve, 1000))]);
+      await other.query("COMMIT");
+      await Promise.all([ticking, acted]);
+    } finally {
+      await other.query("ROLLBACK").catch(() => undefined);
+      other.release();
+    }
+  };
+
+  it.each([
+    ["aborted", "abort", undefined],
+    ["paused", "pause", undefined],
+    ["taken by hand", `ships/${SHIP}/manual`, undefined],
+    ["pinned", `ships/${SHIP}/pin`, { kind: "mining" }],
+  ])("writes nothing when the ship or the autopilot is %s during the assignment", async (_what, path, body) => {
+    await setNumber(1);
+    const app = await newApp();
+    await whileAssigning(app, () => request(app).post(`${BASE}/${path}`).set("Authorization", bearer()).send(body).expect(200));
+    expect(await assigned()).toEqual([]);
     expect((await tasks().get(SHIP))?.constructionSite).toBeUndefined();
   });
 

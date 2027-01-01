@@ -11,6 +11,7 @@ import { resetDatabase } from "../testSupport/resetDatabase";
 import { KNOB_NAMES, KnobRepo } from "../knobs";
 import { AnomalyChecker } from "../anomaly";
 import { databaseUrl } from "../testSupport/databaseUrl";
+import { ShipTaskRepo } from "../shipTaskRepo";
 
 interface AnomalyRow {
   id: number;
@@ -474,6 +475,25 @@ describe("automation-service anomaly detection (meta#15)", () => {
     credits = 90_000; // 10 000 down, 15 000 of it into the site
     await forceAnomalyTick(gateway);
     await expectNoAnomaly(gateway, "earnings_stalled", 0);
+  }, 10_000);
+
+  it.each([
+    ["stays quiet while every ship with work is on a construction site", ["construction", "construction", null], false],
+    ["counts as before with one ship on other work", ["construction", "mining"], true],
+    ["counts as before with no ship at work", [null], true],
+  ])("stalled earnings: %s", async (_what, kinds, fires) => {
+    const gateway = app({ withMining: true });
+    await request(gateway).post("/api/automation/v1/autopilot/arm").set("Authorization", bearer()).send({});
+    await forceAnomalyTick(gateway);
+    clock.advance(2 * 60 * 60 * 1000 + 60_000);
+    for (const [i, kind] of kinds.entries()) {
+      await new ShipTaskRepo(pool, clock).getOrCreate(`SHIP-${String(i)}`);
+      if (kind !== null) await pool.query("UPDATE ship_task SET task_kind = $2, asteroid_waypoint = 'X1-A' WHERE ship_symbol = $1", [`SHIP-${String(i)}`, kind]);
+    }
+    credits = 90_000;
+    await forceAnomalyTick(gateway);
+    if (fires) expect((await waitForAnomaly(gateway, "earnings_stalled")).detail.reasons).toEqual(expect.arrayContaining(["credits_flat", "no_earnings"]));
+    else await expectNoAnomaly(gateway, "earnings_stalled", 0);
   }, 10_000);
 
   it("does not fire earnings_stalled on flat credits when credits have grown", async () => {

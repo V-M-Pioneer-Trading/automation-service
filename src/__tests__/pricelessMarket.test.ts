@@ -6,6 +6,7 @@
 import { AnomalyChecker } from "../anomaly";
 import { AutopilotState } from "../autopilotState";
 import { EventLog } from "../eventLog";
+import { ShipTaskRepo } from "../shipTaskRepo";
 import type { MarketData } from "../gameClients";
 import { KnobRepo } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
@@ -80,7 +81,7 @@ describe("a docked market without prices (meta#532)", () => {
     expect((await rig.one(SHIP)).phase).toBe("SELL");
     const state = new AutopilotState();
     state.arm("live");
-    const checker = new AnomalyChecker(rig.clock, state, new MarketIntelRepo(rig.pool, rig.clock), new EventLog(rig.pool, rig.clock), null);
+    const checker = new AnomalyChecker(rig.clock, state, new MarketIntelRepo(rig.pool, rig.clock), new EventLog(rig.pool, rig.clock), null, new ShipTaskRepo(rig.pool, rig.clock));
     const task = await rig.tasks().getOrCreate(SHIP);
     const found = checker.runShipChecks(SHIP, task, await new KnobRepo(rig.pool).getValues(), rig.game.ship);
     expect(found.map((a) => a.type)).toContain("ship_idle");

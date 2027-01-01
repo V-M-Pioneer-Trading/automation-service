@@ -92,6 +92,10 @@ export class World {
   /** What navigation-service's store has of it; a supply hands its answer over unless `handOverLost`. */
   storedSite: { isComplete: boolean; readAt: string; materials: { tradeSymbol: string; required: number; fulfilled: number }[] } | null = null;
   handOverLost = false;
+  /** As navigation-service's store: it ends the waypoint's flag in the transaction that stores a complete site. */
+  private get underConstruction(): boolean {
+    return this.site !== null && this.storedSite?.isComplete !== true;
+  }
   /** Units the site took, whatever was answered. */
   unitsSupplied = 0;
   /** Reads the site into the store, as navigation-service's refresh does. */
@@ -214,7 +218,7 @@ export class World {
         data: [
           ...this.markets.map((m) => ({ symbol: m.symbol, type: "PLANET", x: m.x, y: 0, traits: [{ symbol: "MARKETPLACE" }] })),
           { symbol: BELT, type: this.fieldType, x: 10, y: 0, traits: [] },
-          { symbol: DEST, type: "PLANET", x: 20, y: 0, traits: [], isUnderConstruction: this.site !== null },
+          { symbol: DEST, type: "JUMP_GATE", x: 20, y: 0, traits: [], isUnderConstruction: this.underConstruction },
         ],
       });
     }
@@ -224,7 +228,10 @@ export class World {
       exchange: [{ symbol: "FUEL" }],
       tradeGoods: this.unpriced ? [] : [{ symbol: "IRON_ORE", sellPrice: 50, purchasePrice: m.stored, ...(this.volume === undefined ? {} : { tradeVolume: this.volume }) }],
     });
-    if (url === `/waypoints/${DEST}/construction/refresh`) this.readSite();
+    if (url === `/waypoints/${DEST}/construction/refresh`) {
+      if (this.site !== null && !this.underConstruction) return { status: 409, body: { error: { message: "The stored waypoint is not under construction." } } };
+      this.readSite();
+    }
     if (url === `/waypoints/${DEST}/construction` || url === `/waypoints/${DEST}/construction/refresh`) {
       return ok({ symbol: DEST, site: this.storedSite });
     }

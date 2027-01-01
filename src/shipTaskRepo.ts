@@ -236,6 +236,15 @@ export class ShipTaskRepo {
   // larger atomic transaction.
   constructor(private pool: Pool | PoolClient, private clock: Clock) {}
 
+  /** Whether at least one ship the autopilot drives has work, and every such work is on a construction site (meta#589). */
+  async allWorkOnConstruction(): Promise<boolean> {
+    const { rows } = await this.pool.query<{ all: boolean | null }>(
+      `SELECT bool_and(task_kind = 'construction') AS "all" FROM ship_task
+        WHERE NOT manual AND (asteroid_waypoint IS NOT NULL OR contract_id IS NOT NULL)`
+    );
+    return rows[0].all === true;
+  }
+
   async getOrCreate(shipSymbol: string): Promise<ShipTask> {
     const existing = await this.get(shipSymbol);
     if (existing !== null) return existing;

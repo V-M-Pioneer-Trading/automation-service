@@ -39,7 +39,7 @@ import type { NextContractKeeper } from "./nextContract";
 import { advanceConstructionTask, constructionCargoAtStake } from "./constructionTask";
 import { blockMaterial, ConstructionRepo, lockNumber, recordSite } from "./construction";
 import { beginConstruction, type ConstructionOrder } from "./constructionAssign";
-import { surveySite } from "./constructionSurvey";
+import { siteGoesBefore, surveySite } from "./constructionSurvey";
 import { constructionGuard } from "./constructionWork";
 import { advanceContractTask, contractCargoAtStake, SELL_PHASES, startContractTask, type PurchaseGuard } from "./contractTask";
 import { EventLog } from "./eventLog";
@@ -1539,8 +1539,8 @@ export class FleetScheduler {
       return;
     }
 
-    // meta#589: a contract the planner picked is the ship's; else a site that picked the ship goes before its other work.
-    if (site !== null && assignment.kind !== "contract") {
+    // meta#589: the rule the proposals and the press ask too.
+    if (site !== null && siteGoesBefore(assignment.kind)) {
       await this.assignConstruction(task, ship, site);
       return;
     }
