@@ -106,7 +106,8 @@ const leftTheSeller = ({ stopReadAt: _readAt, ...task }: ShipTask): ShipTask => 
 function noMore(ctx: Ctx, reason: ReleaseReason): Outcome {
   if (held(ctx) === 0) return stay(release(ctx, reason));
   return done({
-    task: leftTheSeller(ctx.task),
+    // What it leaves without is another ship's to bring.
+    task: { ...leftTheSeller(ctx.task), constructionUnits: held(ctx) },
     event: "construction_purchase_skipped",
     detail: { shipSymbol: ctx.task.shipSymbol, reason },
   });
@@ -162,8 +163,10 @@ export async function buyMaterial(ctx: Ctx): Promise<Outcome> {
   // meta#589: only the reserve floor limits the spending, counting what the other ships have yet to spend.
   const floor = (await ctx.reserveFloor?.()) ?? 0;
   const money = (await clients.getAgent()).credits - (await construction.committed()) - floor;
-  const batch = Math.min(batchUnits(units, quote.volume), price > 0 ? Math.floor(money / price) : units);
-  if (batch <= 0) return noMore(ctx, "reserve-floor");
+  // A full batch or none: all the market sells in one purchase, or all this load still takes. Smaller ones would be one
+  // purchase after another as money trickles in.
+  const batch = batchUnits(units, quote.volume);
+  if (batch * price > money) return noMore(ctx, "reserve-floor");
 
   await ctx.beforePurchase?.();
   const more = batch < units;
@@ -192,6 +195,9 @@ export async function buyMaterial(ctx: Ctx): Promise<Outcome> {
   return more ? stay(result) : done(result);
 }
 
+/** How often a supply answered 404 is sent before it counts as refused. */
+const SUPPLY_404_TRIES = 5;
+
 export async function supplySite(ctx: Ctx): Promise<Outcome> {
   const { task, clients, construction } = ctx;
   const tradeSymbol = good(task);
@@ -217,8 +223,13 @@ export async function supplySite(ctx: Ctx): Promise<Outcome> {
   try {
     answer = await clients.supplyConstruction(task.shipSymbol, waypoint, tradeSymbol, units);
   } catch (err) {
-    // Refused twice in a row: the site does not take it, whatever its stored numbers say.
-    if (!(err instanceof UpstreamCallError) || err.kind !== "rejected" || task.failureCount === 0) throw err;
+    // Refused twice in a row: the site does not take it, whatever its stored numbers say. A 404 is also what a deploy
+    // under way answers, so it takes five. A ship with no place left does not try again.
+    if (!(err instanceof UpstreamCallError)) throw err;
+    const missing = err.status === 404;
+    if (err.kind !== "rejected" && !missing) throw err;
+    const again = missing ? task.failureCount + task.unrelatedFailureCount < SUPPLY_404_TRIES - 1 : task.failureCount === 0;
+    if (again && !facts.excess) throw err;
     await construction.block();
     return stay({ ...release(ctx, "refused"), also: { event: "construction_supply_refused", detail: { shipSymbol: task.shipSymbol, waypoint, tradeSymbol } } });
   }

@@ -55,6 +55,16 @@ export class ConstructionRepo {
       if (from === ships) return;
       await client.query("UPDATE construction_setting SET ships = $2 WHERE system_symbol = $1", [systemSymbol, ships]);
       await new EventLog(client, this.clock).append("construction_ships_changed", { systemSymbol, from, to: ships, actor });
+      // Members between two cycles that have no place any more leave at once: the last by symbol first.
+      await client.query(
+        `UPDATE ship_task SET construction_site = NULL WHERE ship_symbol IN (
+           SELECT ship_symbol FROM (
+             SELECT ship_symbol, asteroid_waypoint IS NULL AND contract_id IS NULL AS idle, row_number() OVER (
+               PARTITION BY construction_site ORDER BY asteroid_waypoint IS NULL AND contract_id IS NULL, ship_symbol) AS place
+             FROM ship_task WHERE starts_with(construction_site, $1) AND NOT manual) members
+           WHERE idle AND place > $2)`,
+        [`${systemSymbol}-`, ships]
+      );
     });
   }
 
@@ -105,6 +115,11 @@ export class ConstructionRepo {
       }));
   }
 
+  /** `takenByOthers`, for a ship that has none of them. */
+  async taken(waypoint: string, tradeSymbol: string): Promise<number> {
+    return takenByOthers(this.pool, waypoint, tradeSymbol, null);
+  }
+
   /** Every site a count was ever kept of. */
   async sites(): Promise<string[]> {
     const { rows } = await this.pool.query<{ waypoint: string }>("SELECT DISTINCT waypoint FROM construction_sample ORDER BY waypoint");
@@ -147,6 +162,26 @@ export async function recordSite(client: PoolClient, waypoint: string, site: Sit
        SET read_at = LEAST(s.read_at, EXCLUDED.read_at), seen_at = GREATEST(s.seen_at, EXCLUDED.seen_at)`,
     values
   );
+  // A finished site has no members between cycles (meta#589); a ship at work finds out by itself.
+  if (site.materials.length > 0 && site.materials.every((m) => m.fulfilled >= m.required)) {
+    await client.query("UPDATE ship_task SET construction_site = NULL WHERE construction_site = $1 AND asteroid_waypoint IS NULL AND contract_id IS NULL", [waypoint]);
+  }
+}
+
+/**
+ * The units of a material other ships still mean to bring, or have sent without an answer. The second stay counted after
+ * their ship left the site, until the trade gate settles its note (meta#606): then the count or a block shows them.
+ */
+export async function takenByOthers(db: Pool | PoolClient, waypoint: string, tradeSymbol: string, shipSymbol: string | null): Promise<number> {
+  const { rows } = await db.query<{ taken: string }>(
+    `SELECT COALESCE(SUM(GREATEST(
+       CASE WHEN construction_site = $1 AND trade_symbol = $2 AND task_kind = 'construction' THEN construction_units END,
+       CASE WHEN trade_note->>'action' = 'supply' AND trade_note->>'waypoint' = $1 AND trade_note->>'good' = $2
+         AND NOT (trade_note->>'answered')::boolean THEN (trade_note->>'units')::int END
+     )), 0) AS taken FROM ship_task WHERE ship_symbol IS DISTINCT FROM $3`,
+    [waypoint, tradeSymbol, shipSymbol]
+  );
+  return Number(rows[0].taken);
 }
 
 /** The material is not bought for this site until the site is read after `at` (meta#589). */
@@ -170,6 +205,7 @@ export async function resetConstruction(client: PoolClient, clock: Clock): Promi
   await client.query("DELETE FROM construction_setting");
   await client.query("DELETE FROM construction_sample");
   await client.query("DELETE FROM construction_block");
+  await client.query("UPDATE ship_task SET construction_site = NULL WHERE construction_site IS NOT NULL");
 }
 
 export interface ConstructionSeller {

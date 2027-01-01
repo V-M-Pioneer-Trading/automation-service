@@ -10,6 +10,7 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 
 ## Work on a construction site (meta#589)
 
+- A ship leaves a site for good on every way out: taken by hand, pinned, gone, given other work, the number lowered, the site finished, the game reset. A supply without an answer stays counted until the trade gate settles it. A supply answered 404 counts as refused after five tries. A purchase is a full batch (the trade volume, or all the load still takes) or none.
 - A new kind of task, `construction`: buy one material at one seller, fly to the site, supply it, in batches by the trade volume, never more than the site still needs and never below the reserve floor. Purchases carry the label `construction`. A supply is noted like a trade, so a lost answer neither supplies twice nor loses goods; a supply whose answer was lost blocks the material until the site is read again. A press starts it in armed Shadow (below); Live does not yet.
 - With ships set to a site, the autopilot picks them (ships without work first, then those that earn least) and the planner evaluation proposes a cycle to each picked ship: `proposal.kind` `construction`, `target` the site, and `construction` with `tradeSymbol`, `market`, `units`, `estimatedCost`. The press confirms one cycle (`construction_assigned`). A working ship is never interrupted.
 - `GET /construction/{systemSymbol}` answers `project.workers` (`shipSymbol`, `phase`, `tradeSymbol`, `units`), `project.waitingFor` (`site-not-read`, `no-seller`, `reserve-floor`, `no-ship` or null) and `blockedSince` per material.
@@ -17,7 +18,7 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 
 ## Never buy at a loss (meta#607)
 
-- A contract ship reads the price on the spot and buys nothing where the whole contract would lose money: it goes to another market, or the contract is put off until a newer price makes it pay. Also for contracts accepted by hand. New events `contract_market_changed` and `contract_put_off`, waiting reason `put-off`. One live market read per purchase stop.
+- A contract ship reads the price on the spot and buys nothing where the whole contract would lose money, or, once goods are bought, where the rest would not cost less than the contract still pays. Then it goes to another market, or the contract is put off until a newer price makes it pay. Also for contracts accepted by hand. New events `contract_market_changed` and `contract_put_off`, waiting reason `put-off`. One live market read per purchase stop.
 
 ## Contracts know what their goods cost (meta#607)
 

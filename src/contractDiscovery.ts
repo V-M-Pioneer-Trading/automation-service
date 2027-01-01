@@ -181,6 +181,7 @@ function toRecord(contract: Contract, evaluation: ContractEvaluation, status: Co
     destinationWaypoint: deliverable?.destinationSymbol ?? "",
     unitsRequired: deliverable !== undefined ? deliverable.unitsRequired - deliverable.unitsFulfilled : 0,
     totalPayment: contract.terms.payment.onAccepted + contract.terms.payment.onFulfilled,
+    onFulfilled: contract.terms.payment.onFulfilled,
     status,
     expectedProfit: evaluation.expectedProfit,
     cycleHours: evaluation.cycleHours,

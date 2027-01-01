@@ -11,6 +11,7 @@ import { ConstructionRepo, blockMaterial } from "../construction";
 import { createPool, migrate } from "../db";
 import { autopilotRestored, stopSchedulers } from "../server";
 import { ShipTaskRepo } from "../shipTaskRepo";
+import { writeTradeNote } from "../tradeNote";
 import { anomalyLine } from "../webhookDelivery";
 import { forceAnomalyTick, forceFleetTick, stopBackgroundSchedulers } from "../testSupport/appHooks";
 import { bearer } from "../testSupport/authTokens";
@@ -185,6 +186,20 @@ describe("picking ships for a construction site (meta#589)", () => {
     const app = await newApp();
     expect((await press(app)).status).toBe(200);
     expect((await evaluate(app, B)).proposal?.construction).toMatchObject({ units: 10 });
+  });
+
+  it("counts the units of a supply still without an answer, whoever sent it", async () => {
+    fleet(B);
+    world.setSite(60);
+    await setNumber(1);
+    const app = await newApp();
+    await tasks().getOrCreate(SHIP);
+    await writeTradeNote(pool, SHIP, {
+      action: "supply", good: "IRON_ORE", units: 40, waypoint: DEST, heldBefore: 40, price: null,
+      contractId: null, cycleId: null, more: false, sentAt: clock.now().toISOString(),
+    });
+    await request(app).post(`${BASE}/ships/${SHIP}/manual`).set("Authorization", bearer()).expect(200);
+    expect((await evaluate(app, B)).proposal?.construction).toMatchObject({ units: 20 });
   });
 
   it("refuses a press once the places are taken", async () => {

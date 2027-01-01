@@ -42,9 +42,6 @@ export async function surveyConstruction(input: SurveyInput): Promise<Survey | n
   const { site } = await clients.getStoredConstruction(waypoint);
   const blocked = await repo.blocked(waypoint);
   const priced = [...context.rows.values()].filter((row) => (row.tradeGoods?.length ?? 0) > 0);
-  /** The members whose cycle is under way. */
-  const working = rows.filter((t) => t.constructionSite === waypoint && t.taskKind === "construction" && !t.manual && !isIdle(t));
-
   const materials: PlanMaterial[] = [];
   for (const { tradeSymbol, required, fulfilled } of site?.materials ?? []) {
     const offer = cheapestOf(priced, tradeSymbol);
@@ -57,7 +54,7 @@ export async function surveyConstruction(input: SurveyInput): Promise<Survey | n
         offer === undefined
           ? null
           : { ...offer, volume: tradeVolumeOf(context.rows.get(offer.waypoint) ?? null, tradeSymbol) },
-      taken: working.filter((t) => t.tradeSymbol === tradeSymbol).reduce((sum, t) => sum + (t.constructionUnits ?? 0), 0),
+      taken: await repo.taken(waypoint, tradeSymbol),
     });
   }
 

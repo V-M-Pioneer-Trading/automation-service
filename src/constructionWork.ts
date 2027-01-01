@@ -2,7 +2,7 @@
 
 import type { Pool } from "pg";
 import type { Clock } from "./clock";
-import { blockMaterial, ConstructionRepo } from "./construction";
+import { blockMaterial, ConstructionRepo, takenByOthers } from "./construction";
 import type { ConstructionGuard, SiteFacts } from "./constructionActions";
 import { leavingMembers } from "./constructionPlan";
 import type { ContractRepo } from "./contractRepo";
@@ -78,12 +78,8 @@ export function constructionGuard(step: ConstructionStep): ConstructionGuard {
       return withTransaction(pool, async (client) => {
         // One ship at a time per system, so two can never take the same units.
         await client.query("SELECT 1 FROM construction_setting WHERE system_symbol = $1 FOR UPDATE", [systemOf(waypoint)]);
-        const { rows } = await client.query<{ taken: string }>(
-          `SELECT COALESCE(SUM(construction_units), 0) AS taken FROM ship_task
-            WHERE construction_site = $1 AND trade_symbol = $2 AND task_kind = 'construction' AND ship_symbol <> $3`,
-          [waypoint, tradeSymbol, ship.symbol]
-        );
-        const units = Math.max(0, Math.min(want, remaining - Number(rows[0].taken)));
+        const taken = await takenByOthers(client, waypoint, tradeSymbol, ship.symbol);
+        const units = Math.max(0, Math.min(want, remaining - taken));
         await client.query("UPDATE ship_task SET construction_units = $2, construction_price = $3 WHERE ship_symbol = $1", [
           ship.symbol,
           units,

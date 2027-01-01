@@ -512,20 +512,29 @@ CONTRACT_FULFILL                fulfil, end
 ### Never at a loss (meta#607)
 
 A contract ship buys nothing where finishing the contract would lose money. Before the first batch and between batches
-it judges the **whole** contract: payment (the part paid on accepting included) less everything ever bought for it, less
-the units still to buy at the price on the spot, less the fuel of the trips left. Below 0 nothing is bought, also where
-letting the contract run out costs more. It holds for contracts accepted by hand too.
+it judges the contract by the units still to buy at the price on the spot and the fuel of the trips left:
+
+- **Nothing bought yet:** the whole contract, over all its loads, against the whole payment. Below 0 nothing is bought.
+- **Goods bought** (`contract.goods_spent` above 0): that money is gone either way, so the rest alone, against what the
+  contract still pays (the payment on fulfilling; the one on accepting is received). Buying goes on only where the rest
+  costs **less** than that, also where the contract as a whole ends in a loss. Goods sold as ordinary cargo meanwhile
+  count as still to buy.
+
+It holds for contracts accepted by hand too. A row without `on_fulfilled` (recorded before this rule, and not listed by
+the game since) is judged on the whole contract.
 
 - **The price.** The first batch of a stop reads the market live (one game call), as does the first batch after a failed
   purchase. Later batches take the stored row of that read and judge at the highest of its price, the last price paid and
   the last one with its rise once more. A market that shows no price for the good is not bought at. So one batch can cost
-  more than judged, where the price jumped since the read; the next batch sees it.
+  more than judged, where the price jumped since the read; the next batch sees it. A purchase whose answer was lost is
+  followed by one more live read, for nobody knows what it paid. While the stored rows cannot be read, the stop's one
+  read is not repeated: the ship waits for them.
 - **Another market.** The price seen is kept on the contract and stands in for the stored row until that market is read
   anew. The ship goes to the market with the best result among those it can fly and deliver from before the deadline,
   judged on stored rows: `contract_market_changed`. Each visit rules its market out, so there is no circle.
 - **Put off.** No such market: the contract stays accepted, the ship is free, goods aboard are ordinary cargo
-  (`contract_put_off`, once, with the price it was judged at and the amount). Any ship takes it up again once stored and seen prices give a
-  result above 0 in time; nothing is reserved for it meanwhile. It waits as `put-off` in the contract list. **It still
+  (`contract_put_off`, once, with the price it was judged at and the amount). Any ship takes it up again once stored and seen prices pass the
+  same judgement in time; nothing is reserved for it meanwhile. It waits as `put-off` in the contract list. **It still
   holds the one free contract place, so no new contract comes until its deadline** if it never pays.
 - An offer whose estimate is a loss is not accepted by the autopilot, whatever `contract.minProfitThreshold` says.
 

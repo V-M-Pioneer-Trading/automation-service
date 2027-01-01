@@ -316,7 +316,10 @@ export class ShipTaskRepo {
            asteroid_waypoint = $8, failure_count = $9, contract_id = $10, destination_waypoint = $11,
            units_delivered = $12, cycle_started_at = $13, cycle_revenue = $14, cycle_travel_distance = $15,
            cycle_units_extracted = $16, unrelated_failure_count = $17, updated_at = $18, cycle_id = $19, cycle_began_at = $20, paid_unit_price = $21,
-           prev_unit_price = $22, stop_read_at = $23, construction_site = $24, construction_units = $25, construction_price = $26
+           prev_unit_price = $22, stop_read_at = $23, construction_site = CASE
+             WHEN $8::text IS NULL AND $10::text IS NULL THEN CASE WHEN manual OR pinned_kind IS NOT NULL THEN NULL ELSE $24::text END
+             WHEN $2 = 'construction' THEN $24::text
+           END, construction_units = $25, construction_price = $26
        WHERE ship_symbol = $1`,
       [
         task.shipSymbol,
@@ -373,7 +376,7 @@ export class ShipTaskRepo {
     const { rows } = await this.pool.query<TaskRow>(
       `INSERT INTO ship_task (ship_symbol, phase, updated_at, manual)
        VALUES ($1, 'TRAVEL_TO_ASTEROID', $2, true)
-       ON CONFLICT (ship_symbol) DO UPDATE SET manual = true WHERE NOT ship_task.manual
+       ON CONFLICT (ship_symbol) DO UPDATE SET manual = true, construction_site = NULL WHERE NOT ship_task.manual
        RETURNING ${TASK_COLUMNS}`,
       [shipSymbol, this.clock.now()]
     );
@@ -411,11 +414,21 @@ export class ShipTaskRepo {
    */
   async setPin(shipSymbol: string, kind: TaskKind | null): Promise<ShipTask> {
     const { rows } = await this.pool.query<TaskRow>(
-      `UPDATE ship_task SET pinned_kind = $2::text, updated_at = CASE WHEN $2::text IS NULL THEN $3 ELSE updated_at END
+      `UPDATE ship_task SET construction_site = CASE WHEN $2::text IS NULL OR asteroid_waypoint IS NOT NULL OR contract_id IS NOT NULL THEN construction_site END,
+         pinned_kind = $2::text, updated_at = CASE WHEN $2::text IS NULL THEN $3 ELSE updated_at END
        WHERE ship_symbol = $1 RETURNING ${TASK_COLUMNS}`,
       [shipSymbol, kind, this.clock.now()]
     );
     return rowToTask(rows[0]);
+  }
+
+  /** A ship between two cycles that left the fleet is a member of no site (meta#589). */
+  async endGoneMemberships(fleet: readonly string[]): Promise<void> {
+    await this.pool.query(
+      `UPDATE ship_task SET construction_site = NULL
+        WHERE construction_site IS NOT NULL AND asteroid_waypoint IS NULL AND contract_id IS NULL AND NOT (ship_symbol = ANY($1))`,
+      [fleet]
+    );
   }
 
   /**

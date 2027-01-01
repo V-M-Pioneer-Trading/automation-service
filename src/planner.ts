@@ -886,16 +886,17 @@ export class Planner {
    * reads only. `expectedProfit` and `travelDistance` are the row's baseline: every unit owed at that price, and this
    * ship's trip. Without a deadline nothing can be judged.
    */
-  takenUp(record: ContractRecord, ship: ShipSnapshot, now: Date, context: DecisionContext): ContractRecord | null {
+  takenUp(record: ContractRecord, ship: ShipSnapshot, now: Date, context: DecisionContext, delivered = 0): ContractRecord | null {
     if (record.deadline === undefined) return null;
     const { model, routeWaypoints } = context;
     const best = judgeMarkets({
       contract: {
         totalPayment: record.totalPayment,
         goodsSpent: record.goodsSpent ?? 0,
+        onFulfilled: record.onFulfilled,
         tradeSymbol: record.tradeSymbol,
         destinationWaypoint: record.destinationWaypoint,
-        owed: record.unitsRequired,
+        owed: record.unitsRequired - delivered,
         deadline: record.deadline,
       },
       ship,
@@ -912,6 +913,7 @@ export class Planner {
       procurementMarket: best.waypoint,
       travelDistance: best.distance,
       cycleHours: cycleHours({ distance: best.distance, speedUnitsPerHour: model.speedUnitsPerHour, overheadHours: model.transactOverheadHours }),
+      // Over every unit of the row: `committedSpend` takes from it the share still to buy.
       expectedProfit: contractResult({ totalPayment: record.totalPayment, goodsSpent: 0, unitsLeft: record.unitsRequired, price: best.price, fuelCredits }),
     };
   }

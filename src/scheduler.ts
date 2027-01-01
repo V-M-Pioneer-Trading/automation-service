@@ -575,6 +575,7 @@ export class FleetScheduler {
       const confirmed = new Set(await confirmedShips(pool));
       gone = gone.filter((task) => confirmed.has(task.shipSymbol));
     }
+    await tasks.endGoneMemberships([...fleet]);
     await this.releaseGoneNotes(fleet);
     let offered: Promise<Contract[]> | undefined;
     for (const task of gone) {
@@ -618,7 +619,10 @@ export class FleetScheduler {
       return;
     }
     for (const { shipSymbol, note } of gone) {
-      if (!isUnreconciled(new Date(note.sentAt), lastReconciledAt)) await clearTradeNote(pool, shipSymbol);
+      if (isUnreconciled(new Date(note.sentAt), lastReconciledAt)) continue;
+      // Nobody can say whether a supply arrived (meta#589): its material is not bought until the site is read.
+      if (note.action === "supply" && !note.answered) await blockMaterial(pool, note.waypoint, note.good, this.deps.clock.now());
+      await clearTradeNote(pool, shipSymbol);
     }
   }
 
@@ -668,12 +672,12 @@ export class FleetScheduler {
         await blockMaterial(client, open.waypoint, open.good, clock.now());
         if (row.cycleId === open.cycleId) await repo.save({ ...row, constructionUnits: Math.max(0, (row.constructionUnits ?? 0) - settled.units) });
       }
-      if (settled.happened && row.cycleId !== null && row.cycleId === open.cycleId && open.price !== null) {
-        await repo.save(
-          open.action === "buy"
-            ? { ...row, prevUnitPrice: row.paidUnitPrice ?? null, paidUnitPrice: open.price }
-            : { ...row, cycleRevenue: row.cycleRevenue + settled.units * open.price }
-        );
+      if (settled.happened && row.cycleId !== null && row.cycleId === open.cycleId) {
+        // meta#607: nobody knows what a lost purchase paid, so the next batch reads the price on the spot again.
+        if (open.action === "buy") {
+          const paid = open.price === null ? {} : { prevUnitPrice: row.paidUnitPrice ?? null, paidUnitPrice: open.price };
+          await repo.save({ ...row, ...paid, stopReadAt: null });
+        } else if (open.price !== null) await repo.save({ ...row, cycleRevenue: row.cycleRevenue + settled.units * open.price });
       }
       // Nothing bought, or another batch to come: the next purchase may be sent.
       if (open.action === "buy" && (!settled.happened || open.more)) await clearPurchaseMark(client, shipSymbol);
@@ -918,7 +922,7 @@ export class FleetScheduler {
 
     if (result.tooDear !== undefined) {
       this.dwell.drop(shipSymbol);
-      await this.leaveDearMarket(task, ship, result.tooDear);
+      await this.leaveDearMarket(result.task, ship, result.tooDear);
       return;
     }
 
@@ -1028,6 +1032,9 @@ export class FleetScheduler {
     const { shipSymbol, contractId } = task;
     const row = contractId === null ? null : await contracts.get(contractId);
     if (contractId === null || row === null) throw new Error(`contract ${String(contractId)} not found for ship ${shipSymbol}`);
+    // First, so that the stop's one live read is not made again while what follows cannot be read: the next tick judges
+    // by the stored row of that read, or waits for it.
+    await this.deps.tasks.save({ ...task, failureCount: 0 });
     // Not before the reading it came from, or that very row would count as a newer one.
     const readAt = Date.parse(dear.readAt ?? "");
     const at = new Date(Math.max(clock.now().getTime(), Number.isNaN(readAt) ? 0 : readAt)).toISOString();
@@ -1036,13 +1043,13 @@ export class FleetScheduler {
     const next = planner.takenUp(
       {
         ...row,
-        unitsRequired: row.unitsRequired - task.unitsDelivered,
         seenPrices: { ...row.seenPrices, [dear.market]: seen },
         deadline: offered.find((c) => c.id === contractId)?.terms.deadline,
       },
       ship,
       clock.now(),
-      context
+      context,
+      task.unitsDelivered
     );
     const units = ship.cargo.inventory.find((i) => i.symbol === row.tradeSymbol)?.units ?? 0;
     const detail = { shipSymbol, contractId, tradeSymbol: row.tradeSymbol, market: dear.market, price: dear.price, loss: dear.loss === null ? null : Math.ceil(dear.loss) };
@@ -1051,7 +1058,7 @@ export class FleetScheduler {
       const tasks = new ShipTaskRepo(client, clock);
       await repo.recordSeenPrice(contractId, dear.market, seen);
       if (next !== null) {
-        // The row keeps every unit it owes the task; only the figures of the trip change.
+        // The row keeps every unit it owes the task; only the figures change, over those units.
         await repo.changeMarket(contractId, next);
         await tasks.save({
           ...task,

@@ -34,6 +34,7 @@ describe("contract refresh from the game's unitsFulfilled (meta#279)", () => {
       destinationWaypoint: "X1-TEST-DEST",
       unitsRequired,
       totalPayment: 20000,
+      onFulfilled: 19000,
       status,
       expectedProfit: 5000,
       cycleHours: 1,
