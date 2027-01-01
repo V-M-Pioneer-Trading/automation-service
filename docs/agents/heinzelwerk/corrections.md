@@ -167,3 +167,5 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2027-01-01 CLAUDE.md:1178: was (no bullets) → now what a refused refuel does, and that an open trade note keeps a task, see src/taskFsm.ts and src/scheduler.ts; why: meta#634
 - 2027-01-01 README.md:888: was (no row) → now the anomaly `refuel_refused`, see src/anomaly.ts; why: meta#634
 - 2027-01-01 CHANGELOG.md:10: was (no entry) → now the entry "A refused refuel and an unclear purchase end (meta#634)", see src/taskFsm.ts; why: CLAUDE.md Conventions ask for an entry
+- 2027-01-01 CLAUDE.md:828: was the bullet "The old tasks end in the scheduler" without contracts → now with how their contract rows are settled after a later reconcile, see src/manualTaskDrop.ts; why: meta#634, a contract claimed before the reset was seen stayed assigned
+- 2027-01-01 README.md:974: was "Contract rows are left as they are." → now that the contract of an ended task is freed or ended after a later reconcile, see src/manualTaskDrop.ts; why: meta#634

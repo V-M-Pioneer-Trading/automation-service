@@ -48,7 +48,7 @@ import { UNRELATED_FAILURE_KINDS, UpstreamCallError } from "./gameClients";
 import { REFUEL_REFUSED, REPEATED_DENIED_EVENT } from "./fleetEvents";
 import { IntervalLoop } from "./intervalLoop";
 import type { KnobRepo } from "./knobs";
-import { dropGoneShipTask, dropOldUniverseTasks, oldTasksDue, dropManualTask, type GoneContract } from "./manualTaskDrop";
+import { dropGoneShipTask, contractsDueSince, dropOldUniverseTasks, oldTasksDue, settleResetContracts, dropManualTask, type GoneContract } from "./manualTaskDrop";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import { advanceMiningTask, miningCargoAtStake, startMiningTask } from "./miningTask";
 import { priorsFromKnobs, type ObservationRepo } from "./observations";
@@ -553,6 +553,8 @@ export class FleetScheduler {
     if (!(await this.dispatchLock.confirm())) return;
     await withTransaction(this.deps.pool, (client) => dropOldUniverseTasks(client, this.deps.clock));
 
+    await this.settleEndedContracts();
+
     // The fleet is the copy's ship list (meta#198 W1): one store read per tick, no game call, ordered by symbol. A ship
     // new in the copy is walked from the next tick on; each step uses this list's snapshot (no per-ship getShip).
     const ships = [...(await clients.getShips())].sort((a, b) => (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0));
@@ -602,6 +604,27 @@ export class FleetScheduler {
       if (replanned.has(ship.symbol) || detoured.has(ship.symbol)) continue;
       await this.unit(() => this.stepShipIsolated(ship, walk));
     }
+  }
+
+  /**
+   * The contracts of the tasks a reset ended (meta#634), once agent-service has reconciled since: stored reads only, and
+   * none outside that time. An unreadable copy waits for the next tick.
+   */
+  private async settleEndedContracts(): Promise<void> {
+    const { pool, clients, clock } = this.deps;
+    const seenAt = await contractsDueSince(pool);
+    if (seenAt === null) return;
+    let offered: Contract[];
+    try {
+      // The reconcile time first, then the contracts: see settledByReconcile.
+      const { lastReconciledAt } = await clients.getCopyStatus();
+      if (isUnreconciled(seenAt, lastReconciledAt)) return;
+      offered = await clients.getContracts();
+    } catch (err) {
+      logFailure("universe_reset_contract_error", err);
+      return;
+    }
+    await withTransaction(pool, (client) => settleResetContracts(client, clock, offered));
   }
 
   /**

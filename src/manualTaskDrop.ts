@@ -1,8 +1,11 @@
 import type { Pool, PoolClient } from "pg";
 import type { Clock } from "./clock";
-import { endConfirmedCycle } from "./confirmedCycles";
+import { clearPurchaseMark, endConfirmedCycle } from "./confirmedCycles";
 import { ContractRepo } from "./contractRepo";
 import { EventLog } from "./eventLog";
+import type { Contract } from "./gameClients";
+import { goneContract } from "./goneContract";
+import { clearTradeNote, listTradeNotes } from "./tradeNote";
 import { idleTask, isIdle, ShipTaskRepo, type ShipTask } from "./shipTaskRepo";
 
 /**
@@ -61,14 +64,64 @@ export async function dropOldUniverseTasks(client: PoolClient, clock: Clock): Pr
   const { rows } = await client.query<{ tasks_due: boolean }>("SELECT tasks_due FROM universe_reset WHERE id = 1 FOR UPDATE");
   if (rows.at(0)?.tasks_due !== true) return;
   const repo = new ShipTaskRepo(client, clock);
+  const contracts: DueContract[] = [];
   for (const { shipSymbol } of await repo.listAll()) {
     const task = await repo.getForUpdate(shipSymbol);
-    if (task === null || isIdle(task)) continue;
+    if (task === null) continue;
+    await clearTradeNote(client, shipSymbol);
+    await clearPurchaseMark(client, shipSymbol);
+    if (isIdle(task)) continue;
+    if (task.taskKind === "contract" && task.contractId !== null) contracts.push({ contractId: task.contractId, delivered: task.unitsDelivered });
     await endConfirmedCycle(client, clock, shipSymbol, "universe-reset");
     await endTask(client, clock, task, "universe_reset_task_dropped");
   }
-  await client.query("UPDATE ship_task SET trade_note = NULL, bought_cycle = NULL WHERE trade_note IS NOT NULL OR bought_cycle IS NOT NULL");
-  await client.query("UPDATE universe_reset SET tasks_due = false WHERE id = 1");
+  await client.query("UPDATE universe_reset SET tasks_due = false, contracts_due = contracts_due || $1::jsonb WHERE id = 1", [
+    JSON.stringify(contracts),
+  ]);
+}
+
+interface DueContract {
+  contractId: string;
+  delivered: number;
+}
+
+/** When the reset was seen, while contracts of tasks it ended are still unsettled; else null. */
+export async function contractsDueSince(pool: Pool): Promise<Date | null> {
+  const { rows } = await pool.query<{ seen_at: Date }>(
+    "SELECT seen_at FROM universe_reset WHERE id = 1 AND seen_at IS NOT NULL AND contracts_due <> '[]'::jsonb"
+  );
+  return rows.at(0)?.seen_at ?? null;
+}
+
+/**
+ * Settles the contracts of the tasks a reset ended (meta#634), on a copy reconciled after the reset was seen: one may be
+ * of the new universe, claimed before that. A row still `assigned` with no task and no open trade note goes back where
+ * the copy lists its contract, and is ended where it does not (back to the pool too, where nothing unlisted is ever
+ * assigned, as a dead contract is: meta#601). Rows of no ended task are not looked at.
+ */
+export async function settleResetContracts(client: PoolClient, clock: Clock, offered: Contract[]): Promise<void> {
+  const { rows } = await client.query<{ contracts_due: DueContract[] }>("SELECT contracts_due FROM universe_reset WHERE id = 1 FOR UPDATE");
+  const contracts = new ContractRepo(client, clock);
+  const tasks = await new ShipTaskRepo(client, clock).listAll();
+  const notes = await listTradeNotes(client);
+  const keep: DueContract[] = [];
+  for (const due of rows.at(0)?.contracts_due ?? []) {
+    const { contractId, delivered } = due;
+    if (tasks.some((t) => t.contractId === contractId)) continue;
+    if (notes.some((n) => n.note.contractId === contractId)) {
+      keep.push(due);
+      continue;
+    }
+    if ((await contracts.getForUpdate(contractId))?.status !== "assigned") continue;
+    const state = goneContract(
+      offered.find((c) => c.id === contractId),
+      clock.now()
+    );
+    if (state === "fulfilled") await contracts.settleAssigned(contractId);
+    else await contracts.release(contractId, delivered);
+    await new EventLog(client, clock).append(state === "dead" ? "universe_reset_contract_ended" : "universe_reset_contract_freed", { contractId });
+  }
+  await client.query("UPDATE universe_reset SET contracts_due = $1::jsonb WHERE id = 1", [JSON.stringify(keep)]);
 }
 
 /** Whether a reset has been seen whose tasks are not ended yet (meta#634): the tasks on the rows are then the old universe's. */
