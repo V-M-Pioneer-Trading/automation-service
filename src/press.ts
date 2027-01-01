@@ -20,6 +20,7 @@ import {
   type PressIdentity,
 } from "./confirmedCycles";
 import { goneContract } from "./goneContract";
+import { isHalfBought } from "./contractFigures";
 import { ContractRepo, type TakeUp } from "./contractRepo";
 import { SELL_PHASES, startContractTask } from "./contractTask";
 import { asTheGameHasIt, evaluateShips, heldOf, UNBOUGHT_PHASES, type CopyReads, type EvaluationDeps } from "./evaluation";
@@ -148,15 +149,16 @@ export function createPress(deps: PressDeps): Press {
 
     if (request.kind === "contract" && !continued) {
       const row = await deps.evaluation.contracts.get(request.target);
-      if (row?.putOffAt !== undefined) {
+      if (row !== null && (row.putOffAt !== undefined || isHalfBought(row))) {
         const { planner } = deps.evaluation;
         const context = await planner.loadContext(ship.nav.systemSymbol, ships);
         // The units and deadline as the evaluation judged them.
         const takeUp = asTheGameHasIt(row, stored.get(request.target), clock.now())
           .map((r) => planner.takenUp(r, ship, clock.now(), context))
           .at(0);
-        if (takeUp === undefined || takeUp === null) throw new PressRefusal("not-offered");
-        return { ...decision, takeUp };
+        if (takeUp !== undefined && takeUp !== null) return { ...decision, takeUp };
+        // A half-bought contract never put off goes as its row stands (`scoreContracts`).
+        if (row.putOffAt !== undefined) throw new PressRefusal("not-offered");
       }
     }
     return decision;

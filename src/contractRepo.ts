@@ -3,7 +3,8 @@ import type { Clock } from "./clock";
 import type { SeenPrice } from "./contractFigures";
 import type { Contract, ShipSnapshot } from "./gameClients";
 import { legFuel } from "./routeCost";
-import { committedContractSpend } from "./scoring";
+import { committedContractSpend, paymentAhead } from "./scoring";
+import type { RestFigures } from "./contractFigures";
 import { NO_OPEN_PURCHASE, openBuySpend } from "./tradeNote";
 
 export type ContractStatus = "declined" | "accepted" | "assigned" | "fulfilled";
@@ -30,6 +31,8 @@ export interface ContractRecord {
   goodsSpent?: number;
   /** The part of `totalPayment` paid on fulfilling (meta#607); missing on rows from before. */
   onFulfilled?: number;
+  /** Set once the figures are those of the rest (meta#607): the units still to buy they were judged over. */
+  restUnits?: number;
   /** Prices seen on the spot, by market (meta#607). */
   seenPrices?: Record<string, SeenPrice>;
   /** Set while the contract is put off: no market made it worth finishing. */
@@ -39,7 +42,7 @@ export interface ContractRecord {
 }
 
 /** What a put-off contract is taken up again with. */
-export type TakeUp = Pick<ContractRecord, "procurementMarket" | "expectedProfit" | "travelDistance" | "cycleHours">;
+export type TakeUp = Pick<ContractRecord, "procurementMarket" | "expectedProfit" | "travelDistance" | "cycleHours" | "restUnits">;
 
 /**
  * One row per contract this agent has ever seen. Recording the evaluation
@@ -105,10 +108,23 @@ export class ContractRepo {
   }
 
   /** Counts what a purchase cost against the contract (meta#607). Only ever adds. */
-  async addGoodsSpent(contractId: string, credits: number): Promise<void> {
+  async addGoodsSpent(contractId: string, credits: number, rest?: RestFigures): Promise<void> {
     // An answer without a figure must not fail the save of the purchase it came with.
     if (!Number.isFinite(credits)) return;
     await this.pool.query("UPDATE contract SET goods_spent = goods_spent + $2 WHERE contract_id = $1", [contractId, Math.max(0, Math.ceil(credits))]);
+    // With the money or not at all: from now on the row's figures are those of the rest.
+    if (rest !== undefined) await this.setRest(contractId, rest);
+  }
+
+  /** The figures of the rest of a contract with goods bought (meta#607), from `resultAt`. */
+  async setRest(contractId: string, rest: RestFigures): Promise<void> {
+    if (!Number.isFinite(rest.expectedProfit)) return;
+    await this.pool.query("UPDATE contract SET expected_profit = $2, rest_units = $3, travel_distance = $4 WHERE contract_id = $1", [
+      contractId,
+      rest.expectedProfit,
+      rest.restUnits,
+      rest.travelDistance,
+    ]);
   }
 
   /**
@@ -123,9 +139,10 @@ export class ContractRepo {
     const { rows } = await this.pool.query<ContractRow>(
       `UPDATE contract SET status = 'assigned', put_off_at = NULL, put_off_loss = NULL,
               procurement_market = COALESCE($2, procurement_market), expected_profit = COALESCE($3, expected_profit),
-              travel_distance = COALESCE($4, travel_distance), cycle_hours = COALESCE($5, cycle_hours)
+              travel_distance = COALESCE($4, travel_distance), cycle_hours = COALESCE($5, cycle_hours),
+              rest_units = CASE WHEN $2::text IS NULL THEN rest_units ELSE $6::int END
         WHERE contract_id = $1 AND status = 'accepted' AND ${NO_OPEN_PURCHASE} RETURNING *`,
-      [contractId, takeUp?.procurementMarket ?? null, takeUp?.expectedProfit ?? null, takeUp?.travelDistance ?? null, takeUp?.cycleHours ?? null]
+      [contractId, takeUp?.procurementMarket ?? null, takeUp?.expectedProfit ?? null, takeUp?.travelDistance ?? null, takeUp?.cycleHours ?? null, takeUp?.restUnits ?? null]
     );
     return rows.length === 0 ? null : rowToRecord(rows[0]);
   }
@@ -141,8 +158,8 @@ export class ContractRepo {
   /** Where the rest of an assigned contract is bought from now on (meta#607). */
   async changeMarket(contractId: string, to: TakeUp): Promise<void> {
     await this.pool.query(
-      `UPDATE contract SET procurement_market = $2, expected_profit = $3, travel_distance = $4, cycle_hours = $5 WHERE contract_id = $1`,
-      [contractId, to.procurementMarket, to.expectedProfit, to.travelDistance, to.cycleHours]
+      `UPDATE contract SET procurement_market = $2, expected_profit = $3, travel_distance = $4, cycle_hours = $5, rest_units = $6 WHERE contract_id = $1`,
+      [contractId, to.procurementMarket, to.expectedProfit, to.travelDistance, to.cycleHours, to.restUnits ?? null]
     );
   }
 
@@ -286,8 +303,10 @@ export class ContractRepo {
       units_required: number;
       units_delivered: number;
       travel_distance: string | number;
+      on_fulfilled: string | number | null;
+      rest_units: number | null;
     }>(
-      `SELECT t.ship_symbol, c.trade_symbol, c.total_payment, c.expected_profit, c.units_required, t.units_delivered, c.travel_distance
+      `SELECT t.ship_symbol, c.trade_symbol, c.total_payment, c.expected_profit, c.units_required, t.units_delivered, c.travel_distance, c.on_fulfilled, c.rest_units
          FROM contract c JOIN ship_task t ON t.contract_id = c.contract_id
         WHERE c.status = 'assigned' AND t.task_kind = 'contract' AND t.phase <> 'CONTRACT_FULFILL' AND t.ship_symbol = ANY($1)`,
       [[...ships.keys()]]
@@ -301,9 +320,14 @@ export class ContractRepo {
         const extraFuel = distance > 0 ? Math.max(0, legFuel(ship?.nav?.flightMode, distance) - distance) : 0;
         const held = ship?.cargo.inventory.find((i) => i.symbol === r.trade_symbol)?.units ?? 0;
         return {
-          totalPayment: Number(r.total_payment),
+          totalPayment: paymentAhead({
+            totalPayment: Number(r.total_payment),
+            ...(r.on_fulfilled === null ? {} : { onFulfilled: Number(r.on_fulfilled) }),
+            ...(r.rest_units === null ? {} : { restUnits: r.rest_units }),
+          }),
           expectedProfit: Number(r.expected_profit) - extraFuel * fuelPrice,
-          unitsRequired: r.units_required,
+          // A figure of the rest was judged over its own units, not over every unit the row owes.
+          unitsRequired: r.rest_units === null || r.rest_units === 0 ? r.units_required : r.rest_units,
           unitsToBuy: owed - Math.min(held, owed),
         };
       })
@@ -333,6 +357,7 @@ interface ContractRow extends QueryResultRow {
   on_fulfilled: string | number | null;
   seen_prices: Record<string, SeenPrice> | null;
   put_off_at: Date | null;
+  rest_units: number | null;
 }
 
 function rowToRecord(row: ContractRow): ContractRecord {
@@ -352,6 +377,7 @@ function rowToRecord(row: ContractRow): ContractRecord {
     ...(Number(row.goods_spent) === 0 ? {} : { goodsSpent: Number(row.goods_spent) }),
     ...(row.seen_prices === null ? {} : { seenPrices: row.seen_prices }),
     ...(row.on_fulfilled === null ? {} : { onFulfilled: Number(row.on_fulfilled) }),
+    ...(row.rest_units === null ? {} : { restUnits: row.rest_units }),
     ...(row.put_off_at === null ? {} : { putOffAt: row.put_off_at }),
   };
 }

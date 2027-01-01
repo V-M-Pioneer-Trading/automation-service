@@ -207,14 +207,15 @@ describe("never buy at a loss (meta#607)", () => {
     await tick(60);
 
     expect(world.unitsBought).toBe(20);
-    expect(await events("contract_put_off")).toEqual([expect.objectContaining({ unitsAboard: 20 })]);
+    expect(world.contract.terms.deliver[0].unitsFulfilled).toBe(20);
+    expect(await events("contract_put_off")).toEqual([expect.objectContaining({ unitsAboard: 0 })]);
     expect((await task()).contractId).toBeNull();
   });
 
   /** The rest risk of judging later batches on stored reads: a jump nobody stored costs that one batch. */
   it("buys one batch more where only the price on the spot jumped, then stops", async () => {
     world.volume = 20;
-    // One load, so one stop: no second live read.
+    // One load, so one stop: the second live read only confirms the "no".
     world.ship.cargo.capacity = 120;
     await seed();
     await tick();
@@ -223,8 +224,10 @@ describe("never buy at a loss (meta#607)", () => {
     await tick(60);
 
     expect(world.unitsBought).toBe(40);
-    expect(await events("contract_put_off")).toEqual([expect./* judged at 2,000 and its rise once more */ objectContaining({ price: 3990, unitsAboard: 40 })]);
-    expect(world.freshReads).toEqual([MARKET]);
+    // Guessed at 2,000 and its rise once more, confirmed at 2,000; the goods are delivered, then it is put off.
+    expect(await events("contract_put_off")).toEqual([expect.objectContaining({ price: 2000, unitsAboard: 0 })]);
+    expect(world.contract.terms.deliver[0].unitsFulfilled).toBe(40);
+    expect(world.freshReads).toEqual([MARKET, MARKET, MARKET]);
   });
 
   it("stops when the price rises batch by batch, with no more than one batch's rise lost", async () => {
@@ -239,9 +242,9 @@ describe("never buy at a loss (meta#607)", () => {
     // Batches of 10 at 500, 1,100, 1,700, ...: the rest, judged at the last price and its rise once more, soon costs
     // more than the contract still pays.
     expect(world.unitsBought).toBeGreaterThan(0);
-    expect(world.unitsBought).toBeLessThanOrEqual(30);
+    expect(world.unitsBought).toBeLessThanOrEqual(40);
+    expect(world.contract.terms.deliver[0].unitsFulfilled).toBe(world.unitsBought);
     expect(await events("contract_put_off")).toHaveLength(1);
-    expect(world.freshReads).toEqual([MARKET]);
   });
 
   /** 60 units left after 40: at 1,800 they cost 108,000, more than the 90,000 still to come; at 1,000 they do not. */
@@ -398,7 +401,7 @@ describe("never buy at a loss (meta#607)", () => {
     expect(world.unitsBought).toBe(40);
   });
 
-  it("reads the market again after a refused purchase, and judges that price", async () => {
+  it("does not read the market again after a refused purchase: one batch more, then the guess is confirmed", async () => {
     world.volume = 20;
     world.ship.cargo.capacity = 120;
     await seed();
@@ -409,8 +412,8 @@ describe("never buy at a loss (meta#607)", () => {
 
     await tick(20);
 
-    expect(world.unitsBought).toBe(20);
-    expect(world.freshReads).toEqual([MARKET, MARKET]);
+    expect(world.unitsBought).toBe(40);
+    expect(world.contract.terms.deliver[0].unitsFulfilled).toBe(40);
     expect(await events("contract_put_off")).toHaveLength(1);
   });
 
@@ -543,7 +546,8 @@ describe("never buy at a loss (meta#607)", () => {
     await tick(20);
 
     expect(world.unitsBought).toBe(20);
-    expect(world.freshReads).toEqual([MARKET, MARKET]);
+    // The stop's first read, the one because the row did not keep it, and one at the stop after the delivery.
+    expect(world.freshReads).toEqual([MARKET, MARKET, MARKET]);
   });
 
   it.each([
@@ -675,7 +679,7 @@ describe("never buy at a loss (meta#607)", () => {
     await tick(20);
 
     expect(world.unitsBought).toBe(40);
-    expect(world.freshReads).toEqual([MARKET, MARKET]);
+    expect(world.freshReads).toEqual([MARKET, MARKET, MARKET]);
     expect(await events("contract_put_off")).toHaveLength(1);
   });
 
@@ -713,5 +717,186 @@ describe("never buy at a loss (meta#607)", () => {
 
     if (status === "accepted") expect((await row()).status).not.toBe("declined");
     else expect(stub.calls.filter((c) => c.url.endsWith("/accept"))).toEqual([]);
+  });
+
+  /** Fix round 2: the figures of the rest, the reads of a stop, and goods aboard. */
+  const card = async () => {
+    const res = await request(app).get(`${BASE}/autopilot/contracts`).expect(200);
+    const list = (res.body as { contracts: { contractId: string; waiting: string | null; expectedProfit: number; expectedCost: number }[] }).contracts;
+    return list.find((c) => c.contractId === CONTRACT);
+  };
+  const figures = async () =>
+    (await pool.query<{ expected_profit: string; rest_units: number | null; goods_spent: string }>("SELECT * FROM contract WHERE contract_id = $1", [CONTRACT])).rows[0];
+  /** 40 of 100 units left, and they cost 60,000 of the 90,000 still to come; the ship's own market is far too dear. */
+  const changedMarket = async () => {
+    world.markets[0].price = 5000;
+    addMarket(1_500);
+    await seedDelivered(60, 40_000);
+    await tick();
+    expect(await events("contract_market_changed")).toHaveLength(1);
+  };
+
+  it("keeps the figures of the rest after a market change, and finishes the contract once it is given back", async () => {
+    await changedMarket();
+    const kept = await figures();
+    expect(Number(kept.expected_profit)).toBeGreaterThan(29_000);
+    expect(Number(kept.expected_profit)).toBeLessThanOrEqual(30_000);
+    expect(kept.rest_units).toBe(40);
+
+    await post(`autopilot/ships/${SHIP}/manual`);
+    await post(`autopilot/ships/${SHIP}/autopilot`);
+    const shown = await card();
+    expect(shown?.waiting).toBeNull();
+    expect(shown?.expectedProfit).toBeGreaterThan(29_000);
+    expect(shown?.expectedCost).toBeGreaterThanOrEqual(60_000);
+    expect(shown?.expectedCost).toBeLessThan(61_000);
+
+    await post("planner/replan");
+    await tick(40);
+
+    expect(world.contract.terms.deliver[0].unitsFulfilled).toBe(100);
+    expect(world.unitsBought).toBe(40);
+  });
+
+  it("puts a contract given back off, and says so on the card, where no market pays its rest", async () => {
+    await changedMarket();
+    await post(`autopilot/ships/${SHIP}/manual`);
+    await post(`autopilot/ships/${SHIP}/autopilot`);
+    for (const market of world.markets) Object.assign(market, { price: 5000, stored: 5000, readAt: clock.now().toISOString() });
+
+    await post("planner/replan");
+    await tick(20);
+
+    expect(world.unitsBought).toBe(0);
+    const shown = await card();
+    expect(shown?.waiting).toBe("put-off");
+    // The figures are those of the loss that puts it off: 40 units at 5,000 against 90,000 still to come.
+    expect(shown?.expectedCost).toBeGreaterThanOrEqual(200_000);
+    expect(shown?.expectedProfit).toBeLessThanOrEqual(-110_000);
+  });
+
+  it("stores the figures of the rest with each purchase", async () => {
+    world.volume = 20;
+    await seed();
+
+    await tick();
+
+    const kept = await figures();
+    expect(kept.rest_units).toBe(80);
+    expect(Number(kept.expected_profit)).toBeGreaterThan(88_000);
+    expect(Number(kept.expected_profit)).toBeLessThanOrEqual(89_200);
+  });
+
+  const liveReads = () => stub.calls.filter((c) => c.url.includes("forceRefresh=true")).length;
+  const answering = async (override: (url: string) => { status: number; body: unknown } | undefined) => {
+    await stub.close();
+    stub = await startStub((req) => override(req.url) ?? world.answer(req));
+    await stopSchedulers(app);
+    await startApp();
+  };
+
+  it.each([
+    ["the market does not sell the good and the stored rows cannot be read", "unpriced"],
+    ["the live read fails", "failed"],
+  ])("reads a market live at most twice a stop, restarts and all, where %s", async (_how, what) => {
+    world.unpriced = what === "unpriced";
+    world.markets[0].readAt = "2025-12-31T00:00:00.000Z"; // the row from before the stop
+    await seed();
+    await answering((url) => {
+      if (what === "unpriced" && url === "/systems/X1-TEST/markets") return { status: 503, body: {} };
+      if (what === "failed" && url.includes("forceRefresh=true")) return { status: 503, body: {} };
+      return undefined;
+    });
+
+    await tick(15);
+    await restart();
+    await tick(15);
+
+    expect(liveReads()).toBeLessThanOrEqual(2);
+    expect(liveReads()).toBeGreaterThan(0);
+    expect(purchases()).toBe(0);
+  });
+
+  it("confirms a guessed no on the spot: a jump and its rise do not put off a contract that pays", async () => {
+    world.volume = 20;
+    await seed();
+    await tick();
+    world.markets[0].price = 905;
+
+    await tick(40);
+
+    expect(world.contract.terms.deliver[0].unitsFulfilled).toBe(100);
+    expect(await events("contract_put_off")).toEqual([]);
+  });
+
+  it("delivers the goods aboard of a contract whose buying keeps failing before it gives the contract up", async () => {
+    world.volume = 20;
+    await seed();
+    await tick();
+    // A failed stored read is nobody's fault: its budget is long, so the task starts one short of it.
+    await pool.query("UPDATE ship_task SET unrelated_failure_count = 299");
+    let down = true;
+    await answering((url) => (down && url === `/waypoints/${MARKET}/market` ? { status: 400, body: {} } : undefined));
+
+    await tick(12);
+    down = false;
+
+    expect(world.contract.terms.deliver[0].unitsFulfilled).toBe(20);
+    expect(world.ship.cargo.units).toBe(0);
+  });
+
+  /** The price jumps after the first batch of every stop and is back once the goods are gone. */
+  it("never buys a unit twice, however the price swings", async () => {
+    world.volume = 10;
+    world.markets[0].price = world.markets[0].stored = 880;
+    await seed();
+
+    for (let i = 0; i < 300; i++) {
+      await tick();
+      const aboard = world.ship.cargo.units > 0;
+      world.markets[0].price = aboard ? 1_100 : 880;
+      if (!aboard) Object.assign(world.markets[0], { stored: 880, readAt: clock.now().toISOString() });
+      if (i % 20 === 19) await post("planner/replan");
+    }
+
+    expect(world.unitsBought).toBeLessThanOrEqual(100);
+    expect(world.contract.terms.deliver[0].unitsFulfilled).toBe(world.unitsBought);
+  });
+
+  it("buys the first batch of a contract that exactly breaks even", async () => {
+    await pool.query("UPDATE knob SET value = 0 WHERE name = 'fuel.creditsPerUnitDistancePrior'");
+    world.markets[0].price = world.markets[0].stored = 910;
+    await seed();
+
+    await tick(3);
+
+    expect(world.unitsBought).toBeGreaterThan(0);
+  });
+
+  it("buys nothing at an unknown price: after a lost answer with no read left, what is aboard goes first", async () => {
+    world.volume = 20;
+    await seed(100, { task: { stopReads: 2, stopReadAt: T0 } });
+    world.faults.push({ action: "purchase", carried: true, late: true });
+    await tick();
+    clock.advance(200_000);
+    world.reconcile();
+
+    await tick(2);
+
+    expect(world.unitsBought).toBe(20);
+    expect((await task()).phase).toBe("CONTRACT_TRAVEL_TO_DESTINATION");
+  });
+
+  it("keeps the price paid before a purchase whose answer was lost", async () => {
+    world.volume = 20;
+    await seed(100, { task: { paidUnitPrice: 8, stopReads: 2, stopReadAt: T0 } });
+    world.faults.push({ action: "purchase", carried: true, late: true });
+    await tick();
+    clock.advance(200_000);
+    world.reconcile();
+
+    await tick();
+
+    expect(await task()).toEqual(expect.objectContaining({ prevUnitPrice: 8, paidUnitPrice: 10, stopReads: 2 }));
   });
 });

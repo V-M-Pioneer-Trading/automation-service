@@ -38,7 +38,31 @@ export interface JudgedMarket {
   result: number;
   /** The length of the trip, from the ship through every load still owed. */
   distance: number;
+  /** The fuel of that trip, as `result` counts it. */
+  fuelCredits: number;
 }
+
+/** Goods were bought for it and what is paid on fulfilling is known: only the rest of it counts (`resultAt`). */
+export const isHalfBought = (c: { goodsSpent?: number; onFulfilled?: number }): boolean => (c.goodsSpent ?? 0) > 0 && c.onFulfilled !== undefined;
+
+/** The stored figures of a contract with goods bought: what is still paid less what the rest costs. */
+export interface RestFigures {
+  expectedProfit: number;
+  /** The units still to buy the figure was judged over; its presence says the figure is one of the rest. */
+  restUnits: number;
+  travelDistance: number;
+}
+
+/** A judged rest as a row keeps it: fuel by distance, the baseline the planner adjusts per ship (meta#321). */
+export const restFigures = (
+  at: { result: number; distance: number; fuelCredits: number },
+  restUnits: number,
+  fuelCreditsPerUnitDistance: number
+): RestFigures => ({
+  expectedProfit: at.result + at.fuelCredits - at.distance * fuelCreditsPerUnitDistance,
+  restUnits: Math.max(0, restUnits),
+  travelDistance: at.distance,
+});
 
 export interface ContractToJudge {
   totalPayment: number;
@@ -84,16 +108,18 @@ export function resultAt({ contract, ship, routeWaypoints, fuelCreditsPerUnitDis
   // bought yet, the whole contract must not be a loss. Once goods were bought, what they cost is gone either way: the
   // rest must cost less than the contract still pays, the part paid on accepting being received.
   const { onFulfilled } = contract;
-  const bought = contract.goodsSpent > 0 && onFulfilled !== undefined;
+  const bought = isHalfBought(contract);
+  const unitsLeft = Math.max(0, owed - held);
+  const fuelCredits = fuelBurnt(ship, targets, distance) * fuelCreditsPerUnitDistance;
   const result = contractResult({
-    totalPayment: bought ? onFulfilled : contract.totalPayment,
+    totalPayment: bought ? (onFulfilled ?? contract.totalPayment) : contract.totalPayment,
     goodsSpent: bought ? 0 : contract.goodsSpent,
-    unitsLeft: Math.max(0, owed - held),
+    unitsLeft,
     price,
-    fuelCredits: fuelBurnt(ship, targets, distance) * fuelCreditsPerUnitDistance,
+    fuelCredits,
   });
   const buys = bought ? result > 0 : result >= 0;
-  return { result, buys, distance, flyable: trip !== null, trips };
+  return { result, buys, distance, flyable: trip !== null, trips, fuelCredits, unitsLeft };
 }
 
 /**
@@ -136,7 +162,7 @@ export function judgeMarkets(input: Judging & { markets: Iterable<MarketData>; s
     if (!(now.getTime() + seconds * 1000 < Date.parse(contract.deadline))) continue;
 
     // No ship goes to a market for a contract that only breaks even.
-    if (at.buys && at.result !== 0) judged.push({ waypoint: market.symbol, price, result: at.result, distance: at.distance });
+    if (at.buys && at.result !== 0) judged.push({ waypoint: market.symbol, price, result: at.result, distance: at.distance, fuelCredits: at.fuelCredits });
   }
   return judged.sort((a, b) => b.result - a.result);
 }
