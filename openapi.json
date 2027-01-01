@@ -1175,6 +1175,12 @@
             "nullable": true,
             "description": "Live reads of this stop's market, each counted before it is made (meta#607)."
           },
+          "stopSeenAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When a price was last seen at this stop (meta#607): an answered read or purchase."
+          },
           "cycleStartedAt": {
             "type": "string",
             "format": "date-time",
@@ -1397,6 +1403,12 @@
             "format": "double",
             "nullable": true,
             "description": "Live reads of this stop's market, each counted before it is made (meta#607)."
+          },
+          "stopSeenAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When a price was last seen at this stop (meta#607): an answered read or purchase."
           },
           "cycleStartedAt": {
             "type": "string",
