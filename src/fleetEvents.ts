@@ -89,6 +89,9 @@ export const REPEATED_DENIED_ANOMALY = "repeated_denied";
 export const TRADE_UNCLEAR_EVENT = "trade_unclear_limit";
 export const TRADE_UNCLEAR_ANOMALY = "trade_unclear";
 
+/** A ship handed to the operator because a refuel it needs is refused (meta#634): event and anomaly share the word. */
+export const REFUEL_REFUSED = "refuel_refused";
+
 /** A ship handed to the operator with a site's material aboard (meta#589), and the anomaly from it: event and anomaly share the word. */
 export const CONSTRUCTION_LEFTOVER = "construction_leftover";
 

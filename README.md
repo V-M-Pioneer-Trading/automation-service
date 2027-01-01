@@ -885,6 +885,7 @@ armed. A broken ship stays worth reporting while an operator investigates.
 | `market_stale` | A market the sell leg priced in the last 24h hasn't been read in person by a ship within N minutes (or ever). |
 | `ship_condition_low` | The stored copy shows a ship's frame, reactor or engine under `anomaly.shipConditionPercent` (meta#527). Every ship of the copy, manual or idle too, one problem per ship naming the worst part. Exactly at the threshold is not under it. A part without a condition is not judged, and an unreadable copy raises nothing. Nothing is repaired, no ship changes its work and it asks for no replan. |
 | `trade_unclear` | A purchase or sale stayed unclear for 30 minutes and the ship was taken out of autopilot ([An unclear purchase or sale](#an-unclear-purchase-or-sale-meta606)). |
+| `refuel_refused` | The game refused a refuel a ship cannot fly on without, twice in a row, and the ship was taken out of autopilot (meta#634). A refused refuel a flight can do without is passed over. |
 | `repeated_denied` | The fleet scheduler saw the same `denied` failure five times in a row from one source (replan or tick). One anomaly per ship per dedupe cooldown. In live mode the fifth denial of a ship's own action also takes the ship out of autopilot (see the take route, meta#137). |
 
 `earnings_stalled` is not raised while at least one ship works on a construction site and no ship has work that earns (mining, siphoning, contract; a scout earns nothing), as the operator asked (meta#589). A ship with a place on the site counts as working there for 10 minutes after its last cycle.
@@ -1018,6 +1019,10 @@ game's `resetDate`. A date **later** than the stored one empties
 refill by the normal path (scouting, mining, flying) and the planner scores on
 its cold-start priors until they have. The check makes **no SpaceTraders
 request**, asks for no replan and no reconcile; it sends no credential.
+
+A drop for a date seen to change (not the first run) also ends every ship task of the old universe (meta#634): the next tick
+while armed or paused, in Live or Shadow, idles each one (`universe_reset_task_dropped`),
+ends its confirmed cycle and forgets an unclear trade. Contract rows are left as they are.
 
 - The status URL is `AUTH_INTROSPECTION_URL` with its trailing `/introspect`
   replaced by `/status`; a URL not ending in `/introspect` refuses to start.

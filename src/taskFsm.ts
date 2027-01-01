@@ -306,6 +306,37 @@ export async function plannedTrip({ ship, clients }: TaskContext, targets: strin
   throw unread.at(0) ?? noRoute(ship, targets);
 }
 
+/**
+ * The game refused a refuel the ship cannot go on without (meta#634): the scheduler hands it to the operator instead of
+ * repeating the step.
+ */
+export class RefuelRefused extends Error {
+  constructor(
+    readonly refusal: UpstreamCallError,
+    readonly waypoint: string
+  ) {
+    super(`refuel refused at ${waypoint}`);
+  }
+}
+
+/**
+ * What a refused refuel leads to: the next hop where the fuel aboard still flies to `destination`, refuel stops further
+ * on included. Where it does not, the step fails once as it is and then throws `RefuelRefused`. Any other failure throws.
+ */
+async function afterRefusedRefuel({ task, ship, clients }: TaskContext, destination: string, err: unknown): Promise<string> {
+  if (!(err instanceof UpstreamCallError) || err.kind !== "rejected") throw err;
+  const here = ship.nav.waypointSymbol;
+  const waypoints = await clients.getSystemWaypoints(ship.nav.systemSymbol);
+  const rows = await storedRefuelPoints(clients, ship.nav.systemSymbol, waypoints, () => undefined);
+  const refuelPoints = new Set(rows.refuelPoints);
+  refuelPoints.delete(here); // it refuses: no fuel from here
+  const map = toRouteWaypoints(waypoints, refuelPoints, rows.unread);
+  const trip = tripOf(ship)(map, here, [destination], ship.fuel.current, ship.fuel.capacity);
+  if (trip !== null && trip.fuelNeeded <= ship.fuel.current) return trip.nextHop ?? destination;
+  if (task.failureCount === 0) throw err;
+  throw new RefuelRefused(err, here);
+}
+
 /** No route with what the ship can fly: stored data was read and says so. */
 export class NoRouteError extends Error {}
 
@@ -385,14 +416,25 @@ export async function travelTo(
     };
   }
   let hop = destination;
+  let refused = false;
   if (ship.fuel.capacity !== 0) {
     const trip = await tripOnward(ctx, [destination, ...onward], [destination, ...needed], exit);
-    if (trip.fuelNeeded > ship.fuel.current) return (await dockIfNeeded(ctx, prefix)) ?? refuelShip(ctx, prefix);
     hop = trip.nextHop ?? destination;
+    if (trip.fuelNeeded > ship.fuel.current) {
+      const docking = await dockIfNeeded(ctx, prefix);
+      if (docking !== null) return docking;
+      try {
+        return await refuelShip(ctx, prefix);
+      } catch (err) {
+        hop = await afterRefusedRefuel(ctx, destination, err);
+        refused = true;
+      }
+    }
   }
   if (ship.nav.status === "DOCKED") {
     await clients.orbit(task.shipSymbol);
-    return { task, event: `${prefix}_orbit`, detail: { shipSymbol: task.shipSymbol } };
+    // After a refused refuel the flight follows at once: a tick later the trip would ask for the fuel again (meta#634).
+    if (!refused) return { task, event: `${prefix}_orbit`, detail: { shipSymbol: task.shipSymbol } };
   }
   const res = await clients.navigate(task.shipSymbol, hop);
   const flight = measureFlight(res.data.nav.route);
@@ -465,12 +507,21 @@ export const tankIsFull = ({ fuel }: ShipSnapshot): boolean => fuel.current >= f
  *
  * A failed stored read throws, so the ship stays on its step and asks again:
  * going on would fly off dry from a market that may well sell FUEL.
+ *
+ * A refused refuel does not hold the step up (meta#634). A stop that spends on goods names where they go
+ * (`destination`): nothing is bought that the fuel aboard cannot fly there.
  */
-export async function refuelIfNeeded(ctx: TaskContext, prefix: EventPrefix): Promise<TickResult | null> {
+export async function refuelIfNeeded(ctx: TaskContext, prefix: EventPrefix, destination?: string): Promise<TickResult | null> {
   const { ship, clients } = ctx;
   if (tankIsFull(ship)) return null;
   if (!sellsFuel(await clients.getStoredMarket(ship.nav.waypointSymbol))) return null;
-  return refuelShip(ctx, prefix);
+  try {
+    return await refuelShip(ctx, prefix);
+  } catch (err) {
+    if (!(err instanceof UpstreamCallError) || err.kind !== "rejected") throw err;
+    if (destination !== undefined) await afterRefusedRefuel(ctx, destination, err);
+    return null;
+  }
 }
 
 /**

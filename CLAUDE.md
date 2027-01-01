@@ -851,7 +851,8 @@ wraps an `IntervalLoop`. Semantics you can rely on:
 - **Compared as instants, forward only.** An older date keeps the store (one log line per distinct older date); an equal instant in any RFC 3339 form or as a plain date (midnight UTC) does nothing. `resetDate` missing, null, blank or unparseable, a non-200, a redirect (`redirect: "manual"`), a body over 64 KiB or a 2 s timeout is "unknown": nothing dropped, one WARN per failure streak, one INFO on recovery. Never throws out of the loop.
 - **First run (no row): store the date, and drop only if one of the five tables holds a row older than it.** A reset before the first poll is caught only through such a row (known limit, README).
 - `createApp` starts it only when given `universeReset: { statusUrl }`; `productionAppOptions(config, deps)` is the one place the real server builds its options, and `productionOptions.test.ts` pins that it carries it. `createTestApp` builds none (no timer, no request to the shared auth stub); tests drive a watcher directly, with their own counting status stub, `forceTick()`, and never `stop()` then `forceTick()`. `start()` runs one poll at once; `firstPoll()` resolves when it ended, and a test awaits it before the next `resetDatabase`.
-- Out of its reach: `ship_task` (its cycle tallies), `contract`, `event_log`, `anomaly`, `knob`, `copy_difference_cursor`. `universe_reset_dropped` is in the digest list.
+- Out of its reach: `ship_task`, `contract`, `event_log`, `anomaly`, `knob`, `copy_difference_cursor`. `universe_reset_dropped` is in the digest list.
+- **The old tasks end in the scheduler** (meta#634): a drop on a date **seen to change** (never the first run's guess from old rows: a failed, partial or older answer, a restart or a renewed token drop nothing) also sets `universe_reset.tasks_due`, and the next armed or paused tick, before any step, ends every task that is not idle, whatever its kind and in either mode (`dropOldUniverseTasks`, `manualTaskDrop.ts`: `universe_reset_task_dropped`, confirmed cycles ended, trade notes and purchase marks cleared, contract rows left), in one transaction. Ending them in the watcher would let a step in flight save one back. While the flag is set no ship is stepped, and a call that was under way is not saved, observed or counted (`oldTasksDue`, `universe_reset_result_discarded`).
 
 ## Market freshness
 
@@ -1115,7 +1116,7 @@ any `detail.actor` in the body.
 - **The report** (`POST /earnings/cycles` on agent-service) is the last thing of `stepShip`, after the save and the
   event, with the task as it was before the step: one try, 2 s (a machine token to be fetched comes on top), a failure
   is one log line (`cycle_report_error`). Nothing stores or repeats it: a lost report only undercounts.
-- **Known limit:** a task that survives a universe reset can still spend under its old route.
+- **Known limit:** between a universe reset and the watcher seeing it, a task still runs on its old route; the game refuses what it sends.
 
 ## Upstream services and SpaceTraders facts
 
@@ -1174,6 +1175,13 @@ any `detail.actor` in the body.
   same tick refuels, however full the tank looks (never tank 0): the refuel answer writes the fuel. A refused refuel
   still goes back. For the scout this is the one place an action, not the interpreter, sets a phase. A target abandoned on
   `rejected` or `internal` failures is held from that ship for an hour (`Planner.holdRefused`, in memory).
+- **A refused refuel** (`rejected`, meta#634): a top-up is passed over, and a flight goes on where the fuel aboard
+  covers it with no fuel from here (`afterRefusedRefuel`; it orbits and navigates in the same tick). Where it does not,
+  the step fails once and the next refusal is `RefuelRefused`: the ship goes to the operator
+  (`ship_manual_control_taken` `refuel_refused`, event and anomaly `refuel_refused`). A purchase stop names its
+  destination to `refuelIfNeeded`, so nothing is bought that cannot be flown there.
+- **A task with an open trade note is not abandoned** (meta#634), whatever its count: the gate books the trade, or
+  hands the ship over after `TRADE_UNCLEAR_LIMIT_MS`.
 - **Only targets the ship can leave** (meta#456, `routeCost.ts`): `routeOut` (one target, a direct search over the
   last stop, because every idle ship asks it for every target on every tick) and `planTripOut` (`planTrip` with the
   exit appended). The exit is the nearest refuel point after the last target, else the nearest unread marketplace; its

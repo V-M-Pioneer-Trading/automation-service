@@ -148,7 +148,7 @@ export async function buyMaterial(ctx: Ctx): Promise<Outcome> {
   const seller = requireTarget(task.marketWaypoint, "marketWaypoint");
   const elsewhere = await backToTravel(ctx, seller, "CONSTRUCTION_TRAVEL_TO_MARKET", "construction");
   if (elsewhere !== null) return stay({ ...elsewhere, task: leftTheSeller(elsewhere.task) });
-  const refuel = await refuelIfNeeded(ctx, "construction");
+  const refuel = await refuelIfNeeded(ctx, "construction", site(task));
   if (refuel !== null) return stay(refuel);
 
   const room = ship.cargo.capacity - ship.cargo.units;
