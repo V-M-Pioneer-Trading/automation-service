@@ -102,7 +102,7 @@ export function constructionSeller({ task }: Ctx): Place {
 export const constructionSite = ({ task }: Ctx): Place => ({ waypoint: site(task) });
 
 /** The task away from the seller: the next purchase starts with a fresh read. The price paid stays with the cycle. */
-const leftTheSeller = ({ stopReadAt: _readAt, stopReads: _reads, ...task }: ShipTask): ShipTask => task;
+const leftTheSeller = ({ stopReadAt: _readAt, stopReads: _reads, stopSeenAt: _seenAt, ...task }: ShipTask): ShipTask => task;
 
 /** Nothing more is bought: what is aboard goes to the site, and with nothing aboard the ship is released. */
 function noMore(ctx: Ctx, reason: ReleaseReason): Outcome {
@@ -188,6 +188,7 @@ export async function buyMaterial(ctx: Ctx): Promise<Outcome> {
   const { totalPrice } = res.data.transaction;
   const bought: ShipTask = {
     ...quote.task,
+    stopSeenAt: ctx.clock.now(),
     constructionUnits: aboard + units,
     constructionPrice: price,
     prevUnitPrice: task.paidUnitPrice ?? null,

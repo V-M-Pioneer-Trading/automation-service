@@ -339,6 +339,75 @@ describe("work on a construction site (meta#589)", () => {
     expect(world.unitsSupplied).toBe(20);
   });
 
+  it("buys only on a price seen in the last 5 minutes, through pauses, failed reads and restarts, with two live reads a stop at most (meta#607)", async () => {
+    world.volume = 10;
+    await setUp(4000);
+    const answer = world.answer;
+    let failing = false;
+    let reads = 0;
+    let seenHere = -Infinity;
+    const tooOld: number[] = [];
+    const tally = { purchases: 0, failedReads: 0, restarts: 0, pauses: 0, mostReads: 0 };
+    world.answer = (req) => {
+      const live = req.url.includes("forceRefresh=true");
+      if (live) {
+        tally.mostReads = Math.max(tally.mostReads, ++reads);
+        if (failing) {
+          tally.failedReads++;
+          return { status: 503, body: { error: { message: "down" } } };
+        }
+      }
+      // A new stop: the ship has left the market.
+      if (req.method === "POST" && /\/(navigate|construction\/supply)$/.test(req.url)) [reads, seenHere] = [0, -Infinity];
+      const buying = req.method === "POST" && req.url.endsWith("/purchase");
+      if (buying) {
+        const age = clock.now().getTime() - Math.max(seenHere, Date.parse(world.markets[0].readAt));
+        if (age > 5 * 60_000) tooOld.push(age);
+        tally.purchases++;
+      }
+      const answered = answer(req);
+      if (live || buying) seenHere = clock.now().getTime();
+      return answered;
+    };
+    // Any fixed sequence that mixes the events.
+    let seed = 7;
+    const chance = (p: number) => (seed = (seed * 48271) % 2147483647) / 2147483647 < p;
+
+    let app = await startApp();
+    for (let i = 0; i < 700; i++) {
+      if ((await row()).taskKind !== "construction") await start();
+      if (chance(0.3)) clock.advance(6 * 60_000);
+      if (chance(0.3)) failing = !failing;
+      // Somebody else reads the market now and then.
+      if (!failing && chance(0.05)) world.markets[0].readAt = clock.now().toISOString();
+      if (chance(0.03)) {
+        app = await restart(app);
+        tally.restarts++;
+      }
+      if (chance(0.03)) {
+        await request(app).post(`${BASE}/pause`).set("Authorization", bearer()).expect(200);
+        clock.advance(6 * 60_000);
+        await tick(app);
+        await arm(app);
+        tally.pauses++;
+      }
+      await tick(app);
+      if (i % 40 === 39) world.reconcile();
+    }
+    expect(tooOld).toEqual([]);
+    expect(tally.mostReads).toBe(2);
+    expect(Math.min(tally.purchases, tally.failedReads, tally.restarts, tally.pauses)).toBeGreaterThan(9);
+  }, 170_000);
+
+  it("notes an answered purchase as a price seen at the stop (meta#607)", async () => {
+    // The second of four batches is bought without a read of its own.
+    world.volume = 10;
+    await setUp();
+    const app = await startApp();
+    await drive(app, () => bought().length === 2);
+    expect((await row()).stopSeenAt).toEqual(new Date(clock.now().getTime() - 5000));
+  });
+
   it("buys nothing at a market that shows no trade volume", async () => {
     await setUp();
     world.volume = undefined;

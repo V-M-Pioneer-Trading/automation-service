@@ -529,7 +529,8 @@ the game since) is judged on the whole contract.
   twice**, counted before each call, so a failed read, a restart or a repeated tick buys no further one. The second read
   also replaces a first that did not arrive (it failed, or the answer of the purchase after it was lost), or one older
   than 5 minutes (a pause, an outage, a refused purchase tried again later). With both used, what was paid at this stop
-  stands in for a row that did not keep the read, while that read is recent; after a lost answer, or with nothing seen in
+  stands in for a row that did not keep the read, while a price was seen here in the last 5 minutes (an answered read or
+  purchase; a read that failed or never answered is none); after a lost answer, or with nothing seen in
   the last 5 minutes, goods aboard are delivered first, and with nothing aboard the ship waits for a newer stored row. A market that shows no price
   for the good is not bought at. So one batch can cost more than judged, where the price jumped since the read: a later
   batch, or a retry of a failed purchase.
