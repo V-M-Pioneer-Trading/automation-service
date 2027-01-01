@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## The routines can be read (meta#628)
+
+- `GET /autopilot/routines`, public: the routines the service has loaded, step by step, for the interface to show a ship's place in one.
+
 ## A dead contract ends (meta#601)
 
 - A refused delivery or fulfil of a contract that is past its deadline or gone from the stored copy ends it (`contract_ended_undelivered`) instead of being retried on every tick; the goods become ordinary cargo.

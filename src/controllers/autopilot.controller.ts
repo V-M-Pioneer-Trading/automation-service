@@ -11,6 +11,7 @@ import { handControlVerdict } from "../handControl";
 import { dropManualTask } from "../manualTaskDrop";
 import type { NegotiateAnswer, NextContract } from "../nextContract";
 import { PressBusy, PressRefusal } from "../press";
+import { loadedRoutines, type LoadedRoutine } from "../routine";
 import { confirmedCycleOf, pauseStateOf, type ConfirmedCycleState, type PauseState } from "../pauseState";
 import { cannotDo, unableOf, type UnableKind } from "../shipCapability";
 import type { ShipSnapshot } from "../gameClients";
@@ -39,6 +40,10 @@ export interface ShipTaskChange extends ShipTaskRow {
 // when the ship can do all, when the copy has no answer for it or when the copy could not be read.
 export interface ShipTask extends ShipTaskChange {
   unable: UnableKind[];
+}
+
+export interface RoutinesAnswer {
+  routines: LoadedRoutine[];
 }
 
 export interface ShipTasksAnswer {
@@ -162,6 +167,17 @@ export class AutopilotController extends Controller {
     // A failed restore leaves the process disarmed, and that is what it reports.
     await lifecycle.restored.catch(() => undefined);
     return { status: state.getStatus(), mode: state.getMode() };
+  }
+
+  /**
+   * The routines the service has loaded (meta#628): what a ship of each kind of work does in one cycle. A task's
+   * `phase` is the name of an action step of its kind's routine. A decision whose last case leads back to an earlier
+   * step is a loop, and its first case names the condition that ends it. Answers from memory: no store, no game call.
+   */
+  @Extension("x-auth", "public")
+  @Get("routines")
+  public routines(): RoutinesAnswer {
+    return { routines: loadedRoutines() };
   }
 
   /** Arms the autopilot. The body is `{ "mode": "live" | "shadow" }`, live when absent. */
