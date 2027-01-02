@@ -435,6 +435,12 @@ describe("the ship proposal (meta#518)", () => {
     expect((await read()).proposal).toMatchObject({ shipType: "SHIP_MINING_DRONE", work: { kind: "mining" }, paybackHours: 9.6 });
   });
 
+  it("and affordable, it is what the ship would take: no-free-work, never the floor", async () => {
+    await new ContractRepo(pool, clock).record(advanced());
+    offeredByGame();
+    expect(await read()).toEqual(none("no-free-work"));
+  });
+
   it("nor does it hide the floor on a miner", async () => {
     await new ContractRepo(pool, clock).record(advanced());
     offeredByGame();
