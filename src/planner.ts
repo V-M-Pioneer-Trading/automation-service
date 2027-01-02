@@ -639,6 +639,13 @@ export class Planner {
     return contextOf(systemSymbol, read, { ...walk.shared, committedCredits });
   }
 
+  /** How long `ship` flies to `target` under the current model; null where it cannot (meta#518). Stored reads only. */
+  async flightHours(ship: ShipSnapshot, waypoints: WaypointSummary[], target: string, fleet: readonly ShipSnapshot[]): Promise<number | null> {
+    const context = contextOf(ship.nav.systemSymbol, await this.mapOf(ship.nav.systemSymbol, waypoints), await this.loadShared(fleet));
+    const route = flightTo(ship, context, target);
+    return typeof route === "string" ? null : route.distance / context.model.speedUnitsPerHour;
+  }
+
   /**
    * The ship of `ships` nearest to one of `targets` in its own system, and that waypoint (meta#511); null when none can
    * go. The way is judged as `scoutCandidate` judges it: reachable with a way out, the reserve floor, not held after a

@@ -127,6 +127,12 @@ const NOTABLE_EVENT_TYPES = [
   // scores on priors and market_stale can fire, so the digest must say why.
   "universe_reset_dropped",
 
+  // meta#518: a ship bought, or a press that bought none.
+  "ship_purchased",
+  "ship_purchase_refused_price",
+  "ship_purchase_unclear",
+  "ship_purchase_ended",
+
   // meta#19's ai-service supervisor logs these via POST /events, included
   // here so both the digest (an operator's hourly review) and the
   // supervisor's own next run (which reads this same digest for context)

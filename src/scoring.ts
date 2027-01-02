@@ -297,3 +297,6 @@ export function rankSellMarkets(params: {
   );
   return { best: sorted.at(0)?.choice ?? null, outOfRange: buyers.length - candidates.length };
 }
+
+/** The most a ship may cost at the yard (meta#518): 10 % above the price the operator was shown, fixed. */
+export const priceLimitOf = (shownPrice: number): number => Math.floor((shownPrice * 11) / 10);

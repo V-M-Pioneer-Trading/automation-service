@@ -86,7 +86,8 @@ export interface WaypointSummary {
  * without it counts as made by hand. Each is 1 to 64 printable ASCII characters. `workLabel.ts` builds it.
  */
 export interface WorkLabel {
-  kind: TaskKind;
+  /** A task's kind, or the purchase of a ship (meta#518), which no task does. */
+  kind: TaskKind | "ship";
   cycle: string;
   contract: string | null;
   from: string | null;
@@ -428,6 +429,9 @@ const STORED_READ_TIMEOUT_MS = 2_000;
  */
 export const HAND_ACCEPT_TIMEOUT_MS = 35_000;
 
+/** As for the hand accept, and for the same reason: agent-service waits up to 30 s on the gateway (meta#518). */
+export const PURCHASE_TIMEOUT_MS = 35_000;
+
 /**
  * A full reconcile walks every ship and contract at the gateway's rate (about 9 s for 60 ships,
  * about 30 s for 1,100 contracts), so it gets its own deadline. On the shared one a reconcile
@@ -599,6 +603,10 @@ export function createGameClients(config: {
         (answer) => answer?.data ?? null
       ),
 
+    /** A signed-in read past the store (meta#518): always one game call, with prices only while a ship of ours is there. */
+    getFreshShipyard: (waypointSymbol: string) =>
+      callJson<{ ships?: ShipyardShip[] }>(`${config.navigationServiceUrl}/waypoints/${waypointSymbol}/shipyard?forceRefresh=true`),
+
     /** The stored shipyard of a waypoint (meta#518), on the same terms: null when it is not stored (401). */
     getStoredShipyard: (waypointSymbol: string): Promise<StoredShipyard | null> =>
       bare(`${config.navigationServiceUrl}/waypoints/${waypointSymbol}/shipyard`, "stored shipyard unread", async (res) => {
@@ -632,6 +640,15 @@ export function createGameClients(config: {
 
       /** Asks the faction where the ship is for a contract (meta#511). The default timeout; fleet-service stores the answer. */
       negotiateContract: (shipSymbol: string) => fleetAction<{ data: { contract: Contract } }>(shipSymbol, "negotiate/contract"),
+
+      /** Buys a ship at a yard where one of ours is (meta#518): the one call, made once. The answer is read unchecked. */
+      purchaseShip: (shipType: string, waypointSymbol: string) =>
+        send<{ ship?: { symbol?: unknown }; transaction?: { price?: unknown } } | undefined>(
+          label,
+          `${config.agentServiceUrl}/ships/purchase`,
+          { shipType, waypointSymbol },
+          PURCHASE_TIMEOUT_MS
+        ),
 
       fulfillContract: (contractId: string) =>
         send<{ agent: AgentSnapshot; contract: Contract }>(label, `${config.agentServiceUrl}/contracts/${contractId}/fulfill`),

@@ -176,12 +176,18 @@ describe("the ship proposal (meta#518)", () => {
   };
   const calls = () => upstream.calls.map((c) => `${c.method} ${c.url}`).sort();
 
+  /** No press yet and not armed (meta#518). */
+  const untouched = { stamp: "0", pressable: false, blocked: "disarmed", order: null };
+
   it("a type that pays back in time is proposed, with its numbers", async () => {
     // 1000 a cycle of 20 units at 100 an hour plus 1 h: 833.33 an hour, 8000 in 9.6 h.
     expect(await read()).toEqual({
       reason: null,
       nearest: null,
+      ...untouched,
       proposal: {
+        priceLimit: 8800,
+        buyer: { state: "at-yard", shipSymbol: "PROBE-1", scout: true, flightHours: 0 },
         shipType: "SHIP_MINING_DRONE",
         name: "ship_mining_drone",
         yard: "X1-HOME",
@@ -218,7 +224,7 @@ describe("the ship proposal (meta#518)", () => {
     expect((await read()).proposal?.priceReadAt).toBeNull();
   });
 
-  const none = (reason: string, nearest: Answer["nearest"] = null) => ({ proposal: null, reason, nearest });
+  const none = (reason: string, nearest: Answer["nearest"] = null) => ({ proposal: null, reason, nearest, ...untouched });
   const drone = (paybackHours = 9.6, price = 8000, shipType = "SHIP_MINING_DRONE") => ({ shipType, yard: "X1-HOME", price, paybackHours });
   const probe = offer("SHIP_PROBE", 100, { mounts: [], hold: 0 });
 

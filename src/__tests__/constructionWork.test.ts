@@ -23,6 +23,7 @@ import { databaseUrl } from "../testSupport/databaseUrl";
 import { FakeClock } from "../testSupport/fakeClock";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { startStub, type Stub } from "../testSupport/stubServers";
+import { unclearShipOrder } from "../testSupport/unclearShipOrder";
 import { CONTRACT, DEST, MARKET, SHIP, T0, World } from "../testSupport/world";
 
 const BASE = "/api/automation/v1/autopilot";
@@ -190,6 +191,16 @@ describe("work on a construction site (meta#589)", () => {
     expect(bought()).toEqual([20]);
     expect(world.credits).toBe(1100);
     expect(await events("construction_supplied")).toMatchObject([{ units: 20 }]);
+  });
+
+  it("buys nothing with the credits a ship purchase still unanswered may have taken (meta#518)", async () => {
+    await setUp();
+    world.credits = 1300;
+    await unclearShipOrder(pool, 500); // holds 550 of the 300 above the floor
+    await request(await startApp()).put("/api/automation/v1/planner/knobs/credit.reserveFloor").set("Authorization", bearer()).send({ value: 1000 }).expect(200);
+    await drive(apps[0], async () => (await released()).length > 0);
+    expect(await released()).toEqual(["reserve-floor"]);
+    expect(bought()).toEqual([]);
   });
 
   it("releases a ship that cannot pay for one unit, with nothing bought", async () => {

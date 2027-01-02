@@ -20,6 +20,7 @@ import { databaseUrl } from "../testSupport/databaseUrl";
 import { FakeClock } from "../testSupport/fakeClock";
 import { fuelAtFive, resetDatabase } from "../testSupport/resetDatabase";
 import { startStub, type Recorded, type Stub } from "../testSupport/stubServers";
+import { unclearShipOrder } from "../testSupport/unclearShipOrder";
 import { MARKET, SHIP, T0, World, type WorldMarket } from "../testSupport/world";
 
 const BASE = "/api/automation/v1/autopilot";
@@ -284,6 +285,15 @@ describe("trading (meta#483)", () => {
       await run();
       await nothingBought();
       expect(await reasons()).toEqual([reason]);
+    });
+
+    it("buys nothing with the credits a ship purchase still unanswered may have taken (meta#518)", async () => {
+      // The limit of a ship shown at 500 is 550: what is left above the floor buys nothing.
+      world.credits = FLOOR + 600;
+      await unclearShipOrder(pool, 500);
+      await run();
+      await nothingBought();
+      expect(await reasons()).toEqual(["not enough credits"]);
     });
 
     it("buys nothing while the credits cannot be read", async () => {

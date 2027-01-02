@@ -37,7 +37,7 @@ import { EventLog } from "./eventLog";
 import { acceptByHand, listContractDecisions } from "./contractDecisions";
 import { NextContractKeeper } from "./nextContract";
 import { evaluateShips, waitingAtSite } from "./evaluation";
-import { readShipProposal } from "./shipProposal";
+import { ShipOrderKeeper } from "./shipOrder";
 import { UpstreamCallError } from "./gameClients";
 import { logFailure } from "./failureDetail";
 import { createGameClients } from "./gameClients";
@@ -254,6 +254,21 @@ export function createApp(options: AppOptions) {
     gameClients !== null && planner !== null
       ? new NextContractKeeper({ pool, clock, clients: gameClients, knobs, state, tasks, events, planner, confirmed })
       : null;
+  // meta#518: one for the tick, the read and the press, so they judge by one rule.
+  const shipOrder =
+    gameClients !== null && planner !== null
+      ? new ShipOrderKeeper({
+          pool,
+          clock,
+          clients: gameClients,
+          state,
+          confirmed,
+          tasks,
+          contracts,
+          planner,
+          nextReset: () => universeResetWatcher?.nextReset() ?? null,
+        })
+      : null;
   const scheduler =
     mining !== undefined && gameClients !== null && planner !== null
       ? new FleetScheduler({
@@ -270,6 +285,7 @@ export function createApp(options: AppOptions) {
           pool,
           confirmed,
           nextContract: nextContract ?? undefined,
+          shipOrder: shipOrder ?? undefined,
           intervalMs: mining.schedulerIntervalMs,
           replanIntervalMs: mining.replanIntervalMs,
         })
@@ -358,18 +374,7 @@ export function createApp(options: AppOptions) {
     confirmed,
     readShip: gameClients !== null ? (shipSymbol: string, timeoutMs?: number) => gameClients.getShip(shipSymbol, timeoutMs) : null,
     readShips: gameClients !== null ? (timeoutMs?: number) => gameClients.getShips(timeoutMs) : null,
-    shipProposal:
-      gameClients !== null && planner !== null
-        ? () =>
-            readShipProposal({
-              clients: gameClients,
-              planner,
-              tasks,
-              contracts,
-              clock,
-              nextReset: () => universeResetWatcher?.nextReset() ?? null,
-            })
-        : null,
+    shipOrder,
     contractDecisions:
       decisionDeps !== null
         ? { list: () => listContractDecisions(decisionDeps), accept: (id: string, actor: string | null) => acceptByHand(decisionDeps, id, actor) }
@@ -431,6 +436,7 @@ export function createApp(options: AppOptions) {
     omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/cycle");
     omitted.add("GET /api/automation/v1/autopilot/contracts");
     omitted.add("GET /api/automation/v1/autopilot/ship-proposal");
+    omitted.add("POST /api/automation/v1/autopilot/ship-proposal/confirm");
     omitted.add("POST /api/automation/v1/autopilot/contracts/:contractId/accept");
     omitted.add("POST /api/automation/v1/autopilot/contracts/negotiate");
     omitted.add("GET /api/automation/v1/autopilot/ships/:shipSymbol/hand-control");

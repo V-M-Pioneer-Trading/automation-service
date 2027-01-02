@@ -3,7 +3,7 @@ import type { Clock } from "./clock";
 import type { SeenPrice } from "./contractFigures";
 import type { Contract, ShipSnapshot } from "./gameClients";
 import { legFuel } from "./routeCost";
-import { committedContractSpend, paymentAhead } from "./scoring";
+import { committedContractSpend, paymentAhead, priceLimitOf } from "./scoring";
 import type { RestFigures } from "./contractFigures";
 import { CONSTRUCTION_BUYING, NO_OPEN_PURCHASE, openBuySpend, TRADE_BUYING } from "./tradeNote";
 
@@ -313,12 +313,23 @@ export class ContractRepo {
    * shortcut: the fuel and refuel spends of mining and scout tasks in flight are not reserved (accepted on meta#198: small,
    * judged per target, no stored per-task cost); upgrade if the floor is ever breached by them.
    */
+  /**
+   * Money a purchase already sent may have taken without an answer: the open trade notes (meta#606), but not those of
+   * `reserved` ships' assigned contracts, and a ship order that is `buying` or `unclear` (meta#518). Part of
+   * `committedSpend`, and what a contract's own buy step holds back. Nothing else may put these together.
+   */
+  async openPurchases(reserved: readonly string[] = []): Promise<number> {
+    const noted = await openBuySpend(this.pool, reserved);
+    const { rows } = await this.pool.query<{ shown_price: number }>("SELECT shown_price FROM ship_order WHERE state IN ('buying', 'unclear')");
+    return rows.reduce((sum, row) => sum + priceLimitOf(row.shown_price), noted);
+  }
+
   async committedSpend(
     fleet: readonly (Pick<ShipSnapshot, "symbol" | "cargo"> & { nav?: Pick<ShipSnapshot["nav"], "flightMode"> })[],
     fuelPrice = 0
   ): Promise<number> {
     // meta#606: the money of an open purchase is held back too, whoever's it is.
-    let open = await openBuySpend(this.pool, fleet.map((s) => s.symbol));
+    let open = await this.openPurchases(fleet.map((s) => s.symbol));
     if (fleet.length === 0) return open;
     const ships = new Map(fleet.map((s) => [s.symbol, s]));
     // meta#589: what the construction cycles have still to buy.

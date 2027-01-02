@@ -8,6 +8,7 @@ import {
   endConfirmedCycle,
   markPurchaseSent,
   purchaseWasSent,
+  startConfirmedCycle,
   type ConfirmedCycles,
 } from "./confirmedCycles";
 import { discoverAndEvaluateContracts } from "./contractDiscovery";
@@ -27,7 +28,6 @@ import { heldOf,
   isSurelyRefused,
   listTradeNotes,
   markAlerted,
-  openBuySpend,
   readTradeNote,
   settledByHold,
   settledByReconcile,
@@ -36,6 +36,7 @@ import { heldOf,
   type TradeNote,
 } from "./tradeNote";
 import type { NextContractKeeper } from "./nextContract";
+import type { OrderTurn, ShipOrderKeeper } from "./shipOrder";
 import { advanceConstructionTask, constructionCargoAtStake } from "./constructionTask";
 import { blockMaterial, ConstructionRepo, lockNumber, recordSite } from "./construction";
 import { beginConstruction, type ConstructionOrder } from "./constructionAssign";
@@ -144,6 +145,8 @@ export interface FleetSchedulerDeps {
   confirmed: ConfirmedCycles;
   /** Asks for a contract when the game holds none (meta#511). Absent in suites that drive the walk alone. */
   nextContract?: NextContractKeeper;
+  /** Carries out the order of a ship (meta#518). Absent in suites that drive the walk alone. */
+  shipOrder?: ShipOrderKeeper;
   intervalMs: number;
   replanIntervalMs: number;
 }
@@ -553,7 +556,10 @@ export class FleetScheduler {
 
     // First of all (meta#634): no step of this tick works a task of a universe that is gone.
     if (!(await this.dispatchLock.confirm())) return;
-    await withTransaction(this.deps.pool, (client) => dropOldUniverseTasks(client, this.deps.clock));
+    await withTransaction(this.deps.pool, async (client) => {
+      await dropOldUniverseTasks(client, this.deps.clock);
+      await this.deps.shipOrder?.endAtReset(client); // meta#518
+    });
 
     await this.settleEndedContracts();
 
@@ -575,8 +581,11 @@ export class FleetScheduler {
     const detoured = new Set<string>();
     if (status === "armed") {
       if (!(await this.dispatchLock.confirm())) return;
+      // The ship order first: the ship it sent or that waits at the yard is not the next contract's to take.
+      const waiting = await this.tickShipOrder(walk);
+      if (waiting !== null) detoured.add(waiting);
       const send = async (ship: ShipSnapshot, waypoint: string): Promise<void> => {
-        if (await this.sendOnDetour(ship, waypoint)) detoured.add(ship.symbol);
+        if (!detoured.has(ship.symbol) && (await this.sendOnDetour(ship, waypoint))) detoured.add(ship.symbol);
       };
       await this.unit(async () => this.deps.nextContract?.tick(ships, walk.mode, send));
     }
@@ -588,7 +597,7 @@ export class FleetScheduler {
     if (status === "armed" && walk.mode === "live") {
       if (!(await this.dispatchLock.confirm())) return;
       try {
-        const result = await this.unit(() => this.maybeReplan(walk));
+        const result = await this.unit(() => this.maybeReplan(walk, detoured));
         if (result !== null) {
           if (!this.failedThisTick.has(REPLAN_STREAK)) this.streaks.delete(REPLAN_STREAK); // a replan ran clean
           replanned = result;
@@ -606,6 +615,29 @@ export class FleetScheduler {
       if (replanned.has(ship.symbol) || detoured.has(ship.symbol)) continue;
       await this.unit(() => this.stepShipIsolated(ship, walk));
     }
+  }
+
+  /** The order of a ship (meta#518), its own unit: pause, abort and shutdown wait for it. */
+  private async tickShipOrder(walk: Walk): Promise<string | null> {
+    const { shipOrder } = this.deps;
+    const { mode } = walk;
+    if (shipOrder === undefined || mode === null || !(await this.dispatchLock.confirm())) return null;
+    const sent: string[] = [];
+    const turn: OrderTurn = {
+      mode,
+      send: async (ship, waypoint, actor) => {
+        const done = await this.sendOnDetour(ship, waypoint, { event: "ship_purchase_ship_sent", shadow: mode === "shadow", actor });
+        if (done) sent.push(ship.symbol);
+        return done;
+      },
+      confirmLock: () => this.dispatchLock.confirm(),
+      stopped: () => this.loop.stopped,
+      replan: () => {
+        this.requestReplan("ship-bought");
+      },
+    };
+    const waiting = await this.unit(() => shipOrder.tick(walk.ships, turn));
+    return sent.at(0) ?? waiting;
   }
 
   /**
@@ -965,7 +997,7 @@ export class FleetScheduler {
           alreadySent,
           beforePurchase,
           reserveFloor: () => this.deps.knobs.get("credit.reserveFloor"),
-          openBuys: () => openBuySpend(this.deps.pool),
+          openBuys: () => this.deps.contracts.openPurchases(),
           committedByOthers: async () =>
             this.deps.contracts.committedSpend(
               walk.ships.filter((s) => s.symbol !== shipSymbol),
@@ -1411,7 +1443,7 @@ export class FleetScheduler {
    * last replan of any kind; the periodic fallback runs on replanIntervalMs
    * regardless, so a replan still happens even if nobody asks for one.
    */
-  private async maybeReplan(walk: Walk): Promise<Set<string> | null> {
+  private async maybeReplan(walk: Walk, held: ReadonlySet<string>): Promise<Set<string> | null> {
     const { clock, knobs, replanIntervalMs } = this.deps;
     const now = clock.now();
     const debounceMs = (await knobs.get("replan.debounceSeconds")) * 1000;
@@ -1443,7 +1475,8 @@ export class FleetScheduler {
       this.reportedStale.add(symbol);
       console.warn(`automation-service: replan ignoring ship_task row for ${symbol}: not a ship of the stored copy`);
     }
-    const idle = await this.deps.tasks.listIdle(fleetSymbols);
+    // A ship on a detour, or waiting at a yard for its purchase (meta#518), gets no new work.
+    const idle = await this.deps.tasks.listIdle(fleetSymbols.filter((s) => !held.has(s)));
     // Each idle ship's snapshot comes from the tick's list (no ship read); one systems read per walk.
     const bySymbol = new Map(walk.ships.map((s) => [s.symbol, s]));
     const plannable: { task: ShipTask; ship: ShipSnapshot }[] = [];
@@ -1592,24 +1625,35 @@ export class FleetScheduler {
    * The detour to a faction waypoint (meta#511), written with an assignment's checks under the row's lock: still Live,
    * not manual, still idle, and a pin that allows scouting. An ordinary scout task from here on.
    */
-  private async sendOnDetour(ship: ShipSnapshot, waypoint: string): Promise<boolean> {
-    const { clock, events, pool, tasks } = this.deps;
+  private async sendOnDetour(
+    ship: ShipSnapshot,
+    waypoint: string,
+    as: { event: string; shadow: boolean; actor: string | null } = { event: "negotiation_ship_sent", shadow: false, actor: null }
+  ): Promise<boolean> {
+    const { clock, confirmed, events, pool, state, tasks } = this.deps;
+    const may = (): boolean => state.getStatus() === "armed" && state.getMode() === (as.shadow ? "shadow" : "live");
     await tasks.getOrCreate(ship.symbol);
     const written = await withTransaction(pool, async (client) => {
       const repo = new ShipTaskRepo(client, clock);
       const row = await repo.getForUpdate(ship.symbol);
       // Status and mode after the lock wait.
-      if (!this.isArmedLive() || row === null || row.manual || !isIdle(row)) return false;
-      if ((await readTradeNote(client, ship.symbol)) !== null) return false; // meta#606: it moves nowhere either
-      if (row.pinnedKind !== null && row.pinnedKind !== "scout") return false;
+      if (!may() || row === null || row.manual || !isIdle(row)) return null;
+      if ((await readTradeNote(client, ship.symbol)) !== null) return null; // meta#606: it moves nowhere either
+      if (row.pinnedKind !== null && row.pinnedKind !== "scout") return null;
       await repo.save(startScoutTask(row, waypoint));
-      return true;
+      // meta#518: in shadow the flight is one confirmed cycle, so this ship alone moves, for this one trip.
+      return { cycle: as.shadow ? await startConfirmedCycle(client, clock, ship.symbol, { actor: as.actor, continued: false }) : null };
     });
-    if (!written) return false;
+    if (written === null) return false;
+    if (written.cycle !== null) {
+      // No await between the check and the registration.
+      if (!may()) return false;
+      confirmed.start(ship.symbol, written.cycle);
+    }
     this.reportedNoTarget.delete(ship.symbol);
     this.dwell.drop(ship.symbol);
     if (ship.nav.status !== "IN_TRANSIT") this.dwell.open(ship.symbol, clock.now());
-    await events.append("negotiation_ship_sent", { shipSymbol: ship.symbol, waypoint });
+    await events.append(as.event, { shipSymbol: ship.symbol, waypoint });
     return true;
   }
 

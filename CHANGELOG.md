@@ -7,6 +7,14 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Buying the proposed ship (meta#518, the press)
+
+- `POST /autopilot/ship-proposal/confirm` (operator): one order, one purchase call, never repeated. The tick sends a ship to the yard where none is there, judges the purchase again on a fresh yard price (at most 10 % above the shown one) and buys.
+- Scouts read a shipyard on their visit (one game call), so the stored prices follow them.
+- The read gains `stamp`, `pressable`, `blocked`, `order`, `proposal.priceLimit` and `proposal.buyer`.
+- Work label kind `ship`, cycle `buy-<stamp>`.
+- A universe reset ends an open order; an unanswered purchase is held back from every buy.
+
 ## The ship worth buying (meta#518, the read)
 
 - `GET /autopilot/ship-proposal` (public): the ship type that pays its stored yard price back soonest, by the work it would find free, or why there is none and which type came closest. Nothing is bought: confirming comes later.

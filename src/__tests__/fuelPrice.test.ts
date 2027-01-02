@@ -32,7 +32,8 @@ describe("the measured fuel price (meta#459)", () => {
     const { model } = res.body as { model: { fuelCreditsPerUnitDistance: number; provenance: { fuel: string } } };
     expect(model.provenance.fuel).toBe("measured");
     expect(model.fuelCreditsPerUnitDistance).toBeCloseTo(0.72);
-    // No new game request: these are the refuelling tick's calls as they were before the fix.
-    expect(rig.game.calls).toEqual(["getShips", "getStoredMarket", "refuel"]);
+    // No new game request: these are the refuelling tick's calls as they were before the fix. The stored waypoints,
+    // asked for a yard (meta#518), reach no game.
+    expect(rig.game.calls).toEqual(["getShips", "getStoredWaypoints", "getStoredMarket", "refuel"]);
   });
 });

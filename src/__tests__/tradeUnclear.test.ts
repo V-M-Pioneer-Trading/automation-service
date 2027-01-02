@@ -22,6 +22,7 @@ import { databaseUrl } from "../testSupport/databaseUrl";
 import { FakeClock } from "../testSupport/fakeClock";
 import { resetDatabase } from "../testSupport/resetDatabase";
 import { startStub, type Stub } from "../testSupport/stubServers";
+import { unclearShipOrder } from "../testSupport/unclearShipOrder";
 import { BELT, CONTRACT, DEST, MARKET, SHIP, T0, World, type Fault } from "../testSupport/world";
 import { isSurelyRefused } from "../tradeNote";
 import { withTransaction } from "../transaction";
@@ -565,6 +566,24 @@ describe("an unclear purchase or sale (meta#606)", () => {
 
       // 1000 - 400 open - 400 for its own load is under 500.
       expect(sent("purchase")).toHaveLength(1);
+    });
+
+    it.each([
+      ["no ship order", 0, 1],
+      ["a ship purchase still unanswered (meta#518)", 500, 0],
+    ])("a contract buys its load only with money that is still there: %s", async (_name, shownPrice, purchases) => {
+      hold(40);
+      world.credits = 1000;
+      world.chargesPurchases = true;
+      world.volume = 40;
+      await pool.query("UPDATE knob SET value = 500 WHERE name = 'credit.reserveFloor'");
+      await seedContract(40);
+      if (shownPrice > 0) await unclearShipOrder(pool, shownPrice);
+      const app = await startApp();
+
+      await tick(app);
+
+      expect(sent("purchase")).toHaveLength(purchases);
     });
 
     it.each([1300, 1350])("the money of an answered purchase counts once: with %i and a floor of 500 both ships buy", async (balance) => {

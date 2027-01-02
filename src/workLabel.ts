@@ -38,6 +38,9 @@ export function labelOf(task: ShipTask & { cycleId: string }): WorkLabel {
   }
 }
 
+/** A purchase of a ship is one send with no task (meta#518): one cycle per order. */
+export const purchaseLabel = (stamp: number): WorkLabel => ({ kind: "ship", cycle: `buy-${String(stamp)}`, contract: null, ...route(null, null, null) });
+
 /** A negotiation is one send with no task and no contract yet (meta#511): one cycle per request. */
 export const negotiateLabel = (stamp: number): WorkLabel => ({ kind: "contract", cycle: `negotiate-${String(stamp)}`, contract: null, ...route(null, null, null) });
 
