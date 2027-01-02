@@ -12,7 +12,7 @@ import { storedRefuelPoints } from "./refuelPoints";
 import type { ShipTask } from "./shipTaskRepo";
 import { breachesReserveFloor, contractHold, roundTrips, tripsFor } from "./scoring";
 import type { PurchaseGuard, TaskContext, TickResult } from "./taskFsm";
-import { backToTravel, dockIfNeeded, NoRouteError, plannedTrip, refuelIfNeeded, requireTarget, travelTo, withPhase } from "./taskFsm";
+import { backToTravel, dockIfNeeded, NoRouteError, plannedTrip, REFUEL_WAITING, refuelIfNeeded, requireTarget, travelTo, withPhase } from "./taskFsm";
 
 /**
  * The words of the contract routine (meta#447): its places, its actions and its condition, for the interpreter in
@@ -301,6 +301,28 @@ export function restAfter(
   return restFigures(at, at.unitsLeft, after.fuelCreditsPerUnitDistance);
 }
 
+/** agent-service's stored copy of the task's contract (no game call); undefined where it says nothing. */
+async function storedContract({ clients, contract }: ContractContext): Promise<Contract | undefined> {
+  try {
+    return (await clients.getContracts()).find((c) => c.id === contract.contractId);
+  } catch {
+    return undefined;
+  }
+}
+
+const deadlinePassed = ({ task, contract }: ContractContext): TickResult => ({
+  task,
+  event: "contract_deadline_passed",
+  detail: { shipSymbol: task.shipSymbol, contractId: contract.contractId },
+  giveBack: true,
+  expired: true,
+});
+
+async function pastDeadline(ctx: ContractContext): Promise<TickResult | null> {
+  const game = await storedContract(ctx);
+  return game !== undefined && goneContract(game, ctx.clock.now()) === "dead" ? deadlinePassed(ctx) : null;
+}
+
 export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Outcome> {
   const { task, ship, clients, contract } = ctx;
   if (ctx.alreadySent === true) return afterUnknownPurchase(ctx);
@@ -328,7 +350,12 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   }
   // Top up before the delivery leg, where the procurement market sells FUEL (meta#394).
   const refuel = await refuelIfNeeded(ctx, "contract", { waypoint: contract.destinationWaypoint, exit: "preferred" });
-  if (refuel !== null) return stay(refuel);
+  if (refuel === "waiting") return null;
+  if (refuel !== null) {
+    // Waiting for fuel does not hold a contract past its deadline.
+    const late = refuel.event === REFUEL_WAITING ? await pastDeadline(ctx) : null;
+    return stay(late ?? refuel);
+  }
 
   if (units <= 0) {
     return done({
@@ -359,26 +386,13 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   // The operator may have settled the contract by hand while the ship travelled (meta#353): one read of the stored
   // copy (no game call) before the only call that spends credits. An unreadable copy or a contract missing from it
   // says nothing, so the ship buys as before; only the read is guarded, so a bug in the rule stays loud.
-  let game: Contract | undefined;
-  try {
-    game = (await clients.getContracts()).find((c) => c.id === contract.contractId);
-  } catch {
-    game = undefined;
-  }
+  const game = await storedContract(ctx);
   const handWork = game === undefined ? null : decideHandWork(task, contract, game);
   if (handWork !== null) {
     return stay({ task, event: "contract_hand_work", detail: { shipSymbol: task.shipSymbol, contractId: contract.contractId, kind: handWork.kind }, handWork });
   }
   // Past its deadline nothing can be delivered any more, so nothing is bought for it (meta#452).
-  if (game !== undefined && goneContract(game, ctx.clock.now()) === "dead") {
-    return stay({
-      task,
-      event: "contract_deadline_passed",
-      detail: { shipSymbol: task.shipSymbol, contractId: contract.contractId },
-      giveBack: true,
-      expired: true,
-    });
-  }
+  if (game !== undefined && goneContract(game, ctx.clock.now()) === "dead") return stay(deadlinePassed(ctx));
   // Nor where the contract cannot be delivered in time, flown in the ship's own mode (meta#545): every load still owed,
   // this one and there and back for each further one, for a part of a contract pays nothing. An engine whose speed the
   // stored ship does not say cannot be judged, and only the deadline itself counts.

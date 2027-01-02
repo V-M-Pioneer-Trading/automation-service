@@ -1180,9 +1180,13 @@ any `detail.actor` in the body.
   `tripOnward`; it orbits and navigates in the same tick): a mining or siphon ship to the field and on to fuel, a scout
   to its stop and on, a contract ship to the seller and the delivery point, a construction ship to the seller, the site
   and on to fuel (`refusedExit`). Goods aboard are delivered wherever that was so before the refusal. Where it does not
-  cover, the step fails once and the next refusal is `RefuelRefused`: the ship goes to the operator
-  (`ship_manual_control_taken` `refuel_refused`, event and anomaly `refuel_refused`). A flight or orbit refused after a
-  refused refuel counts up to `mine.failureRetryLimit` and ends the same way; the dock in between is no progress
+  cover, the ship stays docked and asks again once a minute (`refuel_waiting`, `ship_task.refuel_refused_since`/`_at`,
+  kept over a restart; not a failure). Refused for ten minutes, it is `RefuelRefused`: the ship goes to the operator
+  (`ship_manual_control_taken` `refuel_refused`, event and anomaly `refuel_refused`). A refuel that works, a new task,
+  a reset or a take clears the time, and so does ten minutes without an ask (paused). A contract past its deadline and
+  a finished site end the task meanwhile. Both times are constants (`taskFsm.ts`). A flight or orbit the game fails
+  after a refused refuel counts as any failure, once a minute; one it refuses ends the same way at
+  `mine.failureRetryLimit`; the dock in between is no progress
   (`TickResult.keepsFailures`). A purchase stop names its destination to `refuelIfNeeded`, so nothing is bought that
   cannot be flown there; `canReachAndLeave` counts no fuel at the market that refused.
 - **A task with an open trade note is not abandoned** (meta#634), whatever its count: the gate books the trade, or

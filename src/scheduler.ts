@@ -982,10 +982,18 @@ export class FleetScheduler {
       if (trade.unwritten) throw err;
       // A ship that cannot fly on (meta#634): the step is not repeated.
       if (err instanceof RefuelRefused) {
-        // The flight on the fuel aboard was refused too: counted like any failure, up to the usual limit.
-        const again = err.flight !== undefined && task.failureCount + 1 < (await this.deps.knobs.get("mine.failureRetryLimit"));
-        if (again) await this.handleTickFailure(task, err.flight, ship);
-        else await this.strand(task, err);
+        const { flight } = err;
+        // The flight on the fuel aboard failed too: counted like any failure; one the game refuses, up to the usual limit.
+        const giveUp =
+          flight === undefined ||
+          (flight.kind === "rejected" && task.failureCount + 1 >= (await this.deps.knobs.get("mine.failureRetryLimit")));
+        if (giveUp) {
+          await this.strand(task, err);
+          return;
+        }
+        // Kept so that the next attempt waits its minute.
+        if (this.keepsResult(task)) await tasks.noteRefuelRefused(shipSymbol, err.since);
+        await this.handleTickFailure(task, flight, ship);
         return;
       }
       // A refusal the stored copy explains (meta#304) is applied, not counted.

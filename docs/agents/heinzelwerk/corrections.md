@@ -175,3 +175,6 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2027-01-02 CLAUDE.md:1178: was "a flight goes on where the fuel aboard covers it with no fuel from here" → now the way each work needs, way out included, and the failure limit, see src/taskFsm.ts; why: meta#634 fix round 1
 - 2027-01-02 README.md:888: was "twice in a row, ... A refused refuel a flight can do without is passed over." → now when exactly the ship is taken, see src/scheduler.ts; why: meta#634 fix round 1
 - 2027-01-02 CHANGELOG.md:12: was "the ship flies on where its fuel covers the flight" → now where it covers the way out too, see src/taskFsm.ts; why: meta#634 fix round 1
+- 2027-01-02 CLAUDE.md:1183: was "the step fails once and the next refusal is `RefuelRefused`" → now the ship waits, asking once a minute, and is taken after ten minutes, see src/taskFsm.ts; why: meta#634 fix round 2
+- 2027-01-02 README.md:888: was "on its second counted failure" → now after ten minutes of refusals, see src/taskFsm.ts; why: meta#634 fix round 2
+- 2027-01-02 CHANGELOG.md:12: was "else it goes to the operator" → now after ten minutes of refusals, see src/taskFsm.ts; why: meta#634 fix round 2

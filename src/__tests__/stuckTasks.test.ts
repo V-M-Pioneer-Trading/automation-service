@@ -13,7 +13,7 @@ import { startConstructionTask } from "../constructionTask";
 import { ContractRepo, type ContractRecord } from "../contractRepo";
 import { startContractTask } from "../contractTask";
 import { createPool, migrate } from "../db";
-import { autopilotRestored } from "../server";
+import { autopilotRestored, stopSchedulers } from "../server";
 import { ShipTaskRepo, type ShipTask } from "../shipTaskRepo";
 import { forceAnomalyTick, forceFleetTick, stopBackgroundSchedulers } from "../testSupport/appHooks";
 import { bearer } from "../testSupport/authTokens";
@@ -124,6 +124,8 @@ describe("tasks that did not end (meta#634)", () => {
     world.ship.fuel.current = fuel;
     world.refused.set("refuel", 400);
   };
+  /** Past the ten minutes a market may refuel nobody (meta#634). */
+  const pastPatience = () => ticks(125);
   const takenFor = async () => (await events("ship_manual_control_taken")).map((e) => e.reason);
 
   describe("siphon, which flies by the same travel step", () => {
@@ -135,16 +137,15 @@ describe("tasks that did not end (meta#634)", () => {
 
     it("goes to the operator where the fuel covers the leg and not the way back", async () => {
       await outbound(35);
-      await ticks(8);
+      await pastPatience();
       expect(await takenFor()).toEqual(["refuel_refused"]);
       expect(sent("navigate")).toEqual([]);
     });
 
     it("goes to the operator where it does not", async () => {
       await outbound(5);
-      await ticks(8);
+      await pastPatience();
       expect(await takenFor()).toEqual(["refuel_refused"]);
-      expect(sent("refuel")).toHaveLength(2);
     });
   });
 
@@ -160,7 +161,7 @@ describe("tasks that did not end (meta#634)", () => {
       far(30);
       await tasks().save({ ...(await tasks().getOrCreate(SHIP)), taskKind: "scout", phase: "SCOUT_TRAVEL", asteroidWaypoint: FAR });
       refusedRefuel(35);
-      await ticks(8);
+      await pastPatience();
       expect(await takenFor()).toEqual(["refuel_refused"]);
       expect(sent("navigate")).toEqual([]);
     });
@@ -172,7 +173,7 @@ describe("tasks that did not end (meta#634)", () => {
       await new ContractRepo(pool, clock).record(toFar);
       await tasks().save(startContractTask(await tasks().getOrCreate(SHIP), toFar, world.ship as never));
       refusedRefuel(17);
-      await ticks(8);
+      await pastPatience();
       expect(await takenFor()).toEqual(["refuel_refused"]);
       expect(sent("navigate")).toEqual([]);
     });
@@ -197,10 +198,101 @@ describe("tasks that did not end (meta#634)", () => {
 
     it("goes to the operator with an empty hold", async () => {
       await atSeller(0);
-      await ticks(8);
+      await pastPatience();
       expect(await takenFor()).toEqual(["refuel_refused"]);
       expect(sent("purchase")).toEqual([]);
       expect(sent("navigate")).toEqual([]);
+    });
+  });
+
+  describe("patience with a market that refuses (meta#634)", () => {
+    const waiting = async () => {
+      await start.contract();
+      await tasks().save({ ...(await row()), phase: "CONTRACT_TRAVEL_TO_DESTINATION", tradeSymbol: "IRON_ORE" });
+      world.load(world.ship, 20);
+      refusedRefuel(5);
+    };
+    const minutes = (n: number) => ticks(n * 12);
+
+    it("asks about once a minute, docked, and alarms nothing meanwhile", async () => {
+      await waiting();
+      await ticks(12);
+      expect(sent("refuel")).toHaveLength(1);
+      await minutes(8);
+      await forceAnomalyTick(app);
+      await forceAnomalyTick(app);
+
+      expect(sent("refuel")).toHaveLength(9);
+      expect(world.ship.nav.status).toBe("DOCKED");
+      expect(await takenFor()).toEqual([]);
+      expect(await row()).toMatchObject({ failureCount: 0, unrelatedFailureCount: 0 });
+      expect((await pool.query("SELECT type FROM anomaly")).rows).toEqual([]);
+    });
+
+    it("goes on once the market sells again, and the next refusal starts over", async () => {
+      await waiting();
+      await minutes(8);
+      world.refused.delete("refuel");
+      await ticks(14);
+
+      expect(sent("navigate").length).toBeGreaterThan(0);
+      expect(await takenFor()).toEqual([]);
+      expect(await row()).not.toHaveProperty("refuelRefusedSince");
+    });
+
+    it("keeps its time over a restart", async () => {
+      await waiting();
+      await minutes(6);
+      expect(await takenFor()).toEqual([]);
+      // As a deploy does it: every loop stopped, nothing aborted.
+      await stopSchedulers(app);
+      app = createTestApp(
+        pool,
+        clock,
+        { agentServiceUrl: stub.url, fleetServiceUrl: stub.url, navigationServiceUrl: stub.url, marketServiceUrl: stub.url, schedulerIntervalMs: 100_000_000, replanIntervalMs: 100_000_000_000 },
+        { intervalMs: 100_000_000 }
+      );
+      await autopilotRestored(app);
+      await request(app).post(`${BASE}/arm`).set("Authorization", bearer()).send({ mode: "live" });
+
+      await minutes(5);
+
+      expect(await takenFor()).toEqual(["refuel_refused"]);
+    });
+
+    it("starts over after a take by hand", async () => {
+      await waiting();
+      await minutes(8);
+      expect(await row()).toHaveProperty("refuelRefusedSince");
+      await request(app).post(`${BASE}/ships/${SHIP}/manual`).set("Authorization", bearer()).expect(200);
+
+      expect(await row()).not.toHaveProperty("refuelRefusedSince");
+      expect(await row()).not.toHaveProperty("refuelRefusedAt");
+    });
+
+    it("does not hold a contract past its deadline", async () => {
+      await start.contract();
+      await tasks().save({ ...(await row()), phase: "CONTRACT_PURCHASE" });
+      world.contract.terms.deadline = new Date(T0.getTime() + 3 * 60_000).toISOString();
+      refusedRefuel(5);
+
+      await minutes(5);
+
+      expect(await events("contract_deadline_passed")).toHaveLength(1);
+      expect(await takenFor()).toEqual([]);
+    });
+
+    it("does not hold a finished site", async () => {
+      await start.construction();
+      await tasks().save({ ...(await row()), phase: "CONSTRUCTION_BUY" });
+      refusedRefuel(5);
+      await minutes(3);
+      world.setSite(100, 100);
+
+      await minutes(1);
+
+      expect(await events("construction_released")).toHaveLength(1);
+      expect(await takenFor()).toEqual([]);
     });
   });
 
@@ -222,16 +314,17 @@ describe("tasks that did not end (meta#634)", () => {
       await start[kind]();
       refusedRefuel(5);
 
-      await ticks(6);
+      await pastPatience();
       const refuels = sent("refuel").length;
-      await ticks(6);
+      await ticks(12);
 
       expect(await takenFor()).toEqual(["refuel_refused"]);
       expect(await events("refuel_refused")).toEqual([expect.objectContaining({ shipSymbol: SHIP, waypoint: MARKET })]);
       expect(await row()).toMatchObject({ manual: true, contractId: null, destinationWaypoint: null });
       expect(sent("purchase")).toEqual([]);
       expect(sent("refuel")).toHaveLength(refuels);
-      expect(refuels).toBe(2);
+      // One a minute for ten minutes.
+      expect(refuels).toBe(11);
     });
 
     it("with goods aboard the same, and they stay aboard", async () => {
@@ -240,11 +333,10 @@ describe("tasks that did not end (meta#634)", () => {
       world.load(world.ship, 20);
       refusedRefuel(5);
 
-      await ticks(8);
+      await pastPatience();
 
       expect(await takenFor()).toEqual(["refuel_refused"]);
       expect(world.ship.cargo.units).toBe(20);
-      expect(sent("refuel")).toHaveLength(2);
     });
 
     it.each(["orbit", "navigate"])("ends at the usual limit where %s is refused too", async (action) => {
@@ -254,7 +346,7 @@ describe("tasks that did not end (meta#634)", () => {
       refusedRefuel(30);
       world.refused.set(action, 400);
 
-      await ticks(30);
+      await ticks(40);
 
       expect(await takenFor()).toEqual(["refuel_refused"]);
       expect(await events("refuel_refused")).toHaveLength(1);
@@ -269,10 +361,14 @@ describe("tasks that did not end (meta#634)", () => {
       refusedRefuel(30);
       world.refused.set("navigate", 503);
 
-      await ticks(12);
+      await ticks(100);
       expect(await takenFor()).toEqual([]);
+      // One attempt a minute, not one every other tick.
+      expect(sent("navigate").length).toBeLessThanOrEqual(9);
+      expect(sent("refuel").length).toBeLessThanOrEqual(9);
+      expect(sent("dock").length).toBeLessThanOrEqual(9);
       world.refused.delete("navigate");
-      await ticks(12);
+      await ticks(24);
 
       expect(sent(handedIn).length).toBeGreaterThan(0);
     });
@@ -280,7 +376,7 @@ describe("tasks that did not end (meta#634)", () => {
     it("is told to the operator with an alert", async () => {
       await start[kind]();
       refusedRefuel(5);
-      await ticks(6);
+      await pastPatience();
 
       await forceAnomalyTick(app);
       await forceAnomalyTick(app);

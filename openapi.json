@@ -1304,6 +1304,18 @@
             "nullable": true,
             "description": "When a price was last seen at this stop (meta#607): an answered read or purchase."
           },
+          "refuelRefusedSince": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "Since when the market has refused a refuel the ship cannot go on without (meta#634); cleared by one that works."
+          },
+          "refuelRefusedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When it last refused: the next ask waits from here."
+          },
           "cycleStartedAt": {
             "type": "string",
             "format": "date-time",
@@ -1537,6 +1549,18 @@
             "format": "date-time",
             "nullable": true,
             "description": "When a price was last seen at this stop (meta#607): an answered read or purchase."
+          },
+          "refuelRefusedSince": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "Since when the market has refused a refuel the ship cannot go on without (meta#634); cleared by one that works."
+          },
+          "refuelRefusedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When it last refused: the next ask waits from here."
           },
           "cycleStartedAt": {
             "type": "string",

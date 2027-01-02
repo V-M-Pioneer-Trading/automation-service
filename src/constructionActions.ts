@@ -161,6 +161,7 @@ export async function buyMaterial(ctx: Ctx): Promise<Outcome> {
     exit: aboard > 0 ? "preferred" : "required",
     refused: () => (dry = true),
   });
+  if (refuel === "waiting") return null;
   if (refuel !== null) return stay(refuel);
 
   const room = ship.cargo.capacity - ship.cargo.units;
