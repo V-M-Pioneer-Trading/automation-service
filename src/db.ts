@@ -106,6 +106,9 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS cycle_began_at TIMESTAMPTZ`);
   // meta#472: what the last purchase paid per unit; NULL until one did.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS paid_unit_price DOUBLE PRECISION`);
+  // meta#607, not read or written yet: the price paid before the last one, and when this stop's market was read.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS prev_unit_price DOUBLE PRECISION`);
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS stop_read_at TIMESTAMPTZ`);
   // meta#484: a confirmed cycle (confirmedCycles.ts, the only writer). Nothing here says a cycle runs: that is memory.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirmed_cycle TEXT`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirm_stamp INTEGER NOT NULL DEFAULT 0`);
@@ -303,6 +306,12 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS operator_accepted BOOLEAN NOT NULL DEFAULT FALSE`);
   // meta#472: `reserve-floor` for a contract declined for that alone. Rows from before say nothing.
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS decline_reason TEXT`);
+  // meta#607. `goods_spent`: every good ever bought for the contract. The other three are not read or written yet: prices
+  // seen on the spot, and when and at what loss the contract was put off.
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS goods_spent BIGINT NOT NULL DEFAULT 0`);
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS seen_prices JSONB`);
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS put_off_at TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS put_off_loss BIGINT`);
 
   // Progress of one-off background maintenance (legacyScrub.ts): where a walk
   // over a large table got to, and when it finished. Lets a restart resume

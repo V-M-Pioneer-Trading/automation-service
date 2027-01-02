@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Contracts know what their goods cost (meta#607)
+
+- Each purchase is counted on the contract, and one function now prices a contract's result for offers and for ships. No change in behaviour.
+
 ## A universe reset ends the old tasks (meta#634)
 
 - A ship keeps its symbol over a reset, so its task flew on to a market that no longer exists, for ever. The first tick after the reset is seen now ends every task (`universe_reset_task_dropped`).

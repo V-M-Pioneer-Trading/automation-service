@@ -54,6 +54,8 @@ export interface FlightRecord {
 export interface TickResult {
   /** Set by a purchase that another batch follows (meta#472): the game answered this one, so its sent mark is cleared. */
   moreToBuy?: boolean;
+  /** Credits a purchase for the task's contract cost (meta#607), saved with the task. */
+  spent?: number;
   /** Set with `giveBack` (meta#472): the reserve floor holds back even the first batch. */
   unaffordable?: boolean;
   task: ShipTask;

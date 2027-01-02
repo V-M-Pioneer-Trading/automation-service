@@ -7,7 +7,8 @@ import type { MarketIntel, MarketIntelRepo } from "./marketIntelRepo";
 import type { ObservationRepo, ScoringModel } from "./observations";
 import { priorsFromKnobs } from "./observations";
 import type { NoRoute, RouteResult, RouteWaypoint } from "./routeCost";
-import { exitInReach, fuelAwareRoute, hopFuel, legFuel, routeOut, straightRoute, toRouteWaypoints, tripFuel } from "./routeCost";
+import { contractResult, fuelBurnt } from "./contractFigures";
+import { exitInReach, fuelAwareRoute, hopFuel, legFuel, routeOut, straightRoute, toRouteWaypoints } from "./routeCost";
 import { breachesReserveFloor, contractBreachesReserveFloor, contractHold, cycleHours, floorCredits, contractScore, isViableCandidate, miningScore, roundTrips, scoutScore, tripsFor } from "./scoring";
 import { purchasesNeeded, tradeVolumeOf } from "./tradeBatch";
 import type { MiningDecisionRecord, PlannerCandidate } from "./plannerDecision";
@@ -207,6 +208,8 @@ export interface SystemMap {
   waypoints: WaypointSummary[];
   refuelPoints: ReadonlySet<string>;
   unreadMarkets: ReadonlySet<string>;
+  /** The stored market rows the system was read with. */
+  rows: ReadonlyMap<string, MarketData>;
   /** Worked out once per system, not per ship (meta#532). */
   sites: ReadonlyMap<string, SellLeg>;
 }
@@ -424,7 +427,7 @@ export class Planner {
     const { refuelPoints, unread, rows } = await storedRefuelPoints(this.clients, systemSymbol, waypoints, (err) => {
       throw err;
     });
-    return { waypoints, refuelPoints, unreadMarkets: unread, sites: miningSites(waypoints, rows, unread) };
+    return { waypoints, refuelPoints, unreadMarkets: unread, rows, sites: miningSites(waypoints, rows, unread) };
   }
 
   /**
@@ -896,7 +899,7 @@ export class Planner {
       if (trip === null) return null;
       travelDistance = trip.distance;
       // What the ship's mode burns (meta#545); a ship without a tank is priced by distance, as said above.
-      const burnt = ship.fuel.capacity === 0 ? trip.distance : tripFuel(ship.nav.flightMode, ship.nav.waypointSymbol, targets, trip.distance);
+      const burnt = fuelBurnt(ship, targets, trip.distance);
       extraFuel = Math.max(0, burnt - trip.distance);
       expectedProfit = record.expectedProfit - (burnt - record.travelDistance) * model.fuelCreditsPerUnitDistance;
       hours = cycleHours({
@@ -1036,7 +1039,7 @@ export class Planner {
       const travelDistance = toMarket.distance + fromMarket.distance;
       const travelCost = travelDistance * model.fuelCreditsPerUnitDistance;
       const procurementCost = unitsRequired * price;
-      const expectedProfit = totalPayment - procurementCost - travelCost;
+      const expectedProfit = contractResult({ totalPayment, goodsSpent: 0, unitsLeft: unitsRequired, price, fuelCredits: travelCost });
       return [{ waypoint, price, readAt, volume, travelDistance, travelCost, procurementCost, expectedProfit }];
     };
     // The highest expected profit: it passes the threshold and the reserve floor if any market does. A tie keeps the first.
@@ -1049,8 +1052,9 @@ export class Planner {
       const targets = roundTrips(candidate.waypoint, deliverable.destinationSymbol, loads);
       const trip = tripOutOf(ship)(routeWaypoints, ship.nav.waypointSymbol, targets, ship.fuel.current, tank);
       if (trip === null) return [];
-      const burnt = tripFuel(ship.nav.flightMode, ship.nav.waypointSymbol, targets, trip.distance);
-      return [{ candidate, expectedProfit: totalPayment - candidate.procurementCost - burnt * model.fuelCreditsPerUnitDistance }];
+      const fuelCredits = fuelBurnt(ship, targets, trip.distance) * model.fuelCreditsPerUnitDistance;
+      const { price } = candidate;
+      return [{ candidate, expectedProfit: contractResult({ totalPayment, goodsSpent: 0, unitsLeft: unitsRequired, price, fuelCredits }) }];
     }).sort((x, y) => y.expectedProfit - x.expectedProfit);
     const own = flownHere.at(0);
     const best = routed.at(0);

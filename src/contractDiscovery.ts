@@ -77,7 +77,7 @@ export async function discoverAndEvaluateContracts(deps: {
   // The refuel points come from the markets in hand, the live reads included: on a cold store this pass is what fills
   // it, and a decline is permanent (meta#394). None is counted as unread (meta#456).
   const refuelPoints = new Set(marketplaces.filter((_, i) => sellsFuel(markets[i])).map((w) => w.symbol));
-  const context = contextOf(system, { waypoints, refuelPoints, unreadMarkets: new Set(), sites: new Map() }, shared);
+  const context = contextOf(system, { waypoints, refuelPoints, unreadMarkets: new Set(), rows: new Map(), sites: new Map() }, shared);
   const evaluate = (contract: Contract) => planner.evaluateContract({ contract, ship, context, markets });
 
   for (const contract of orphanedAccepted) {
