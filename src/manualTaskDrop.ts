@@ -57,8 +57,9 @@ export async function dropGoneShipTask(client: PoolClient, clock: Clock, shipSym
 /**
  * After a universe reset (meta#634) every task is one of the universe that is gone: the ships keep their symbols, but
  * their holds are empty and the task's markets, sites and contract no longer exist. Each ends the way a gone ship's does,
- * and what waited on an old trade (its note, its purchase mark) goes too. Contract rows are left: an old one is not in
- * the stored copy, so it is neither offered nor counted. One transaction, once per reset (`universe_reset.tasks_due`).
+ * and what waited on an old trade (its note, its purchase mark) goes too. Contract rows are left here and settled
+ * later (`settleResetContracts`); an old one is not in the stored copy, so it is neither offered nor counted. One
+ * transaction, once per reset (`universe_reset.tasks_due`).
  */
 export async function dropOldUniverseTasks(client: PoolClient, clock: Clock): Promise<void> {
   const { rows } = await client.query<{ tasks_due: boolean }>("SELECT tasks_due FROM universe_reset WHERE id = 1 FOR UPDATE");

@@ -61,6 +61,8 @@ export interface WorldMarket {
   readAt: string;
   /** What it buys; unset, IRON_ORE. */
   goods?: string[];
+  /** It sells no FUEL. */
+  noFuel?: boolean;
 }
 
 export interface Answer {
@@ -239,7 +241,7 @@ export class World {
     const row = (m: WorldMarket) => ({
       symbol: m.symbol,
       readAt: m.readAt,
-      exchange: [{ symbol: "FUEL" }],
+      exchange: m.noFuel === true ? [] : [{ symbol: "FUEL" }],
       tradeGoods: this.unpriced
         ? []
         : (m.goods ?? ["IRON_ORE"]).map((symbol) => ({ symbol, sellPrice: 50, purchasePrice: m.stored, ...(this.volume === undefined ? {} : { tradeVolume: this.volume }) })),

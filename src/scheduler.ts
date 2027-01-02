@@ -45,7 +45,7 @@ import { advanceContractTask, contractCargoAtStake, SELL_PHASES, startContractTa
 import { EventLog } from "./eventLog";
 import type { Contract, ShipSnapshot, UnlabelledClients, UpstreamFailureKind } from "./gameClients";
 import { UNRELATED_FAILURE_KINDS, UpstreamCallError } from "./gameClients";
-import { REPEATED_DENIED_EVENT } from "./fleetEvents";
+import { REFUEL_REFUSED, REPEATED_DENIED_EVENT } from "./fleetEvents";
 import { IntervalLoop } from "./intervalLoop";
 import type { KnobRepo } from "./knobs";
 import { dropGoneShipTask, contractsDueSince, dropOldUniverseTasks, oldTasksDue, settleResetContracts, dropManualTask, type GoneContract } from "./manualTaskDrop";
@@ -62,7 +62,7 @@ import type { SellModel } from "./scoring";
 import { cannotDo } from "./shipCapability";
 import type { ShipTask, TaskKind } from "./shipTaskRepo";
 import { hasPendingWait, idleTask, isIdle, mayTakeContract, ShipTaskRepo } from "./shipTaskRepo";
-import type { FlightRecord, TickObservations, TickResult, TooDear } from "./taskFsm";
+import { RefuelRefused, type FlightRecord, type TickObservations, type TickResult, type TooDear } from "./taskFsm";
 import { withTransaction } from "./transaction";
 
 /**
@@ -980,6 +980,22 @@ export class FleetScheduler {
       if (err instanceof StoodDown) return;
       // The note could not be written (meta#606): nothing was sent.
       if (trade.unwritten) throw err;
+      // A ship that cannot fly on (meta#634): the step is not repeated.
+      if (err instanceof RefuelRefused) {
+        const { flight } = err;
+        // The flight on the fuel aboard failed too: counted like any failure; one the game refuses, up to the usual limit.
+        const giveUp =
+          flight === undefined ||
+          (flight.kind === "rejected" && task.failureCount + 1 >= (await this.deps.knobs.get("mine.failureRetryLimit")));
+        if (giveUp) {
+          await this.strand(task, err);
+          return;
+        }
+        // Kept so that the next attempt waits its minute.
+        if (this.keepsResult(task)) await tasks.noteRefuelRefused(shipSymbol, err.since);
+        await this.handleTickFailure(task, flight, ship);
+        return;
+      }
       // A refusal the stored copy explains (meta#304) is applied, not counted.
       if (await this.reconcileHandWork(task, ship, err)) return;
       await this.handleTickFailure(task, err, ship);
@@ -1041,8 +1057,8 @@ export class FleetScheduler {
     }
     this.stalls.delete(shipSymbol);
 
-    // Any successful action clears both consecutive-failure counts.
-    const saved = { ...result.task, failureCount: 0, unrelatedFailureCount: 0 };
+    // Any successful action clears both consecutive-failure counts, unless it is no progress (meta#634).
+    const saved = result.keepsFailures === true ? result.task : { ...result.task, failureCount: 0, unrelatedFailureCount: 0 };
     // No identity any more: the cycle is over (a finished cycle, a delivered or skipped trip).
     if (saved.cycleId === null) await this.saveCycleEnd(saved, result.event === "contract_fulfilled" ? task.contractId : null, trade.answered, result);
     else if (!trade.answered) await tasks.save(saved);
@@ -1840,9 +1856,16 @@ export class FleetScheduler {
     if (denied >= REPEATED_DENIED_THRESHOLD && this.keepsResult(task)) await this.takeShip(task, "repeated_denied");
   }
 
+  /** A refused refuel the ship cannot do without (meta#634): the failure is recorded and the operator gets the ship. */
+  private async strand(task: ShipTask, { refusal, flight, waypoint }: RefuelRefused): Promise<void> {
+    this.failedThisTick.add(task.shipSymbol);
+    await this.recordStepFailure(flight ?? refusal, "tick", task.shipSymbol);
+    await this.takeShip(task, "refuel_refused", { waypoint });
+  }
+
   /**
    * The autopilot takes a ship: whose own action keeps failing with the game's `denied` (meta#137), or whose trade
-   * stayed unclear past the limit (meta#606). The same flag,
+   * stayed unclear past the limit (meta#606), or that cannot fly on without a refused refuel (meta#634). The same flag,
    * the same task drop and the same skip as the operator's take, so a stale ship symbol after a universe reset stops
    * looping every tick. One transaction: flag, `ship_manual_control_taken` (only when the flag changed, with the
    * autopilot actor and the reason), then the idempotent drop. It never calls `settled()`: it runs inside the unit in
@@ -1853,7 +1876,7 @@ export class FleetScheduler {
    * both are held (meta#424): after an abort or a switch to shadow nothing is written. A committed take ends the ship's
    * run of refusals, so a ship handed back is taken again only after five new ones.
    */
-  private async takeShip(task: ShipTask, reason: "repeated_denied" | "trade_unclear"): Promise<void> {
+  private async takeShip(task: ShipTask, reason: "repeated_denied" | "trade_unclear" | "refuel_refused", stranded?: { waypoint: string }): Promise<void> {
     const { pool, clock } = this.deps;
     const { shipSymbol } = task;
     try {
@@ -1868,6 +1891,8 @@ export class FleetScheduler {
             actor: AUTOPILOT_ACTOR,
             reason,
           });
+          // With the hand-over or not at all: this event raises the operator's alert.
+          if (stranded !== undefined) await new EventLog(client, clock).append(REFUEL_REFUSED, { shipSymbol, ...stranded });
         }
         await dropManualTask(client, clock, shipSymbol);
         return true;
@@ -1916,7 +1941,9 @@ export class FleetScheduler {
     const retryLimit =
       (await knobs.get("mine.failureRetryLimit")) * (blamesTarget ? 1 : UNRELATED_FAILURE_RETRY_MULTIPLIER);
     const spent = blamesTarget ? counted.failureCount : counted.unrelatedFailureCount;
-    if (spent < retryLimit || cargoAtStake) {
+    // Nor while its purchase or sale is unclear (meta#634): the gate books it, or hands the ship over after its limit.
+    const unclear = (await readTradeNote(pool, shipSymbol)) !== null;
+    if (spent < retryLimit || cargoAtStake || unclear) {
       await tasks.recordFailure(counted);
       return deniedCount;
     }

@@ -183,6 +183,7 @@ describe("openapi.json anomaly types", () => {
         "earnings_stalled",
         "error_rate",
         "market_stale",
+        "refuel_refused",
         "repeated_denied",
         "ship_condition_low",
         "ship_idle",

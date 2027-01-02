@@ -138,12 +138,16 @@ describe("the tasks of the old universe after a reset (meta#634)", () => {
     destinationWaypoint: "X1-DEST",
     unitsDelivered: 10,
   };
+  const siphon: Partial<ShipTask> = { taskKind: "siphon", phase: "SIPHON_TRAVEL_TO_MARKET", asteroidWaypoint: "X1-GIANT", tradeSymbol: "LIQUID_HYDROGEN", marketWaypoint: "X1-MARKET" };
+  const construction: Partial<ShipTask> = { taskKind: "construction", phase: "CONSTRUCTION_TRAVEL_TO_SITE", asteroidWaypoint: "X1-GATE", tradeSymbol: "IRON_ORE", marketWaypoint: "X1-MARKET", destinationWaypoint: "X1-GATE" };
   const scout: Partial<ShipTask> = { taskKind: "scout", phase: "SCOUT_TRAVEL", asteroidWaypoint: "X1-MARKET" };
 
   it.each([
     ["mining", mining],
     ["contract", contract],
     ["scout", scout],
+    ["siphon", siphon],
+    ["construction", construction],
   ])("ends a %s task, sends nothing for it and reports no failure", async (kind, fields) => {
     state.arm("live");
     const s = build();
@@ -400,6 +404,60 @@ describe("the tasks of the old universe after a reset (meta#634)", () => {
       await s.forceTick();
       expect(await statusOf()).not.toBe("assigned");
       expect(await events("universe_reset_contract_ended")).toMatchObject([{ detail: { contractId: "C-1" } }]);
+    });
+
+    const due = async () => (await pool.query<{ contracts_due: unknown[] }>("SELECT contracts_due FROM universe_reset")).rows[0].contracts_due;
+
+    it("owes what was not delivered, and is looked at no more", async () => {
+      const s = await dropped();
+      reconciledAt = after(200_000);
+      await s.forceTick();
+      expect((await contracts().get("C-1"))?.unitsRequired).toBe(20);
+      expect(await due()).toEqual([]);
+    });
+
+    it("waits for the open trade note of its purchase", async () => {
+      const s = await dropped();
+      await withTransaction(pool, (client) =>
+        writeTradeNote(client, SHIP, {
+          action: "buy",
+          good: "IRON_ORE",
+          units: 1,
+          waypoint: "X2-HQ",
+          heldBefore: 0,
+          price: 1,
+          contractId: "C-1",
+          cycleId: null,
+          more: false,
+          // Sent after the reconcile below: the gate cannot settle it yet.
+          sentAt: after(600_000),
+        })
+      );
+      reconciledAt = after(200_000);
+      await s.forceTick();
+      expect(await statusOf()).toBe("assigned");
+      expect(await due()).toHaveLength(1);
+    });
+
+    it("stays due over a second reset, which counts from its own sighting", async () => {
+      const s = await dropped();
+      clock.advance(300_000);
+      await contracts().record(claimed("C-2"));
+      await seed({ ...contract, contractId: "C-2" });
+      resetDate = "2026-12-20T00:00:00Z";
+      const w = watcher();
+      await w.forceTick();
+      await w.stop();
+      copy = ["C-1", "C-2"];
+      // Late enough for the first reset, not for the second.
+      reconciledAt = after(200_000);
+      await s.forceTick();
+      await s.forceTick();
+      expect(await due()).toHaveLength(2);
+      expect(await statusOf()).toBe("assigned");
+      reconciledAt = after(500_000);
+      await s.forceTick();
+      expect([await statusOf(), await statusOf("C-2")]).toEqual(["accepted", "accepted"]);
     });
 
     it("is left to a task that took it since, and no other assigned row is touched", async () => {

@@ -164,5 +164,17 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2027-01-01 CLAUDE.md:1092: was "**Known limit:** a task that survives a universe reset can still spend under its old route." → now the limit is only the time until the watcher sees the reset, see src/scheduler.ts; why: no task survives a seen reset any more (meta#634)
 - 2027-01-01 README.md:973: was (no paragraph) → now what a reset does to ship tasks, see src/manualTaskDrop.ts; why: meta#634
 - 2027-01-01 CHANGELOG.md:9: was (no entry) → now the entry "A universe reset ends the old tasks (meta#634)", see src/manualTaskDrop.ts; why: CLAUDE.md Conventions ask for an entry
+- 2027-01-01 CLAUDE.md:1178: was (no bullets) → now what a refused refuel does, and that an open trade note keeps a task, see src/taskFsm.ts and src/scheduler.ts; why: meta#634
+- 2027-01-01 README.md:888: was (no row) → now the anomaly `refuel_refused`, see src/anomaly.ts; why: meta#634
+- 2027-01-01 CHANGELOG.md:10: was (no entry) → now the entry "A refused refuel and an unclear purchase end (meta#634)", see src/taskFsm.ts; why: CLAUDE.md Conventions ask for an entry
 - 2027-01-01 CLAUDE.md:828: was the bullet "The old tasks end in the scheduler" without contracts → now with how their contract rows are settled after a later reconcile, see src/manualTaskDrop.ts; why: meta#634, a contract claimed before the reset was seen stayed assigned
 - 2027-01-01 README.md:974: was "Contract rows are left as they are." → now that the contract of an ended task is freed or ended after a later reconcile, see src/manualTaskDrop.ts; why: meta#634
+- 2027-01-02 CLAUDE.md:87: was the `manualTaskDrop.ts` row with `dropManualTask` only → now also the universe reset drop and settle, see src/manualTaskDrop.ts; why: meta#634
+- 2027-01-02 CLAUDE.md:209: was "Never end a contract on the copy alone." → now with the reset as its exception, see src/manualTaskDrop.ts; why: meta#634
+- 2027-01-02 CLAUDE.md:669: was the tick order without the drop and settle → now names them, see src/scheduler.ts; why: meta#634
+- 2027-01-02 CLAUDE.md:1178: was "a flight goes on where the fuel aboard covers it with no fuel from here" → now the way each work needs, way out included, and the failure limit, see src/taskFsm.ts; why: meta#634 fix round 1
+- 2027-01-02 README.md:888: was "twice in a row, ... A refused refuel a flight can do without is passed over." → now when exactly the ship is taken, see src/scheduler.ts; why: meta#634 fix round 1
+- 2027-01-02 CHANGELOG.md:12: was "the ship flies on where its fuel covers the flight" → now where it covers the way out too, see src/taskFsm.ts; why: meta#634 fix round 1
+- 2027-01-02 CLAUDE.md:1183: was "the step fails once and the next refusal is `RefuelRefused`" → now the ship waits, asking once a minute, and is taken after ten minutes, see src/taskFsm.ts; why: meta#634 fix round 2
+- 2027-01-02 README.md:888: was "on its second counted failure" → now after ten minutes of refusals, see src/taskFsm.ts; why: meta#634 fix round 2
+- 2027-01-02 CHANGELOG.md:12: was "else it goes to the operator" → now after ten minutes of refusals, see src/taskFsm.ts; why: meta#634 fix round 2

@@ -7,6 +7,15 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## A refused refuel and an unclear purchase end (meta#634)
+
+- A refused refuel no longer repeats a step for ever: the ship flies on where its fuel covers the way its work needs, way out included, else it asks again once a minute and after ten minutes of refusals goes to the operator with the anomaly `refuel_refused`. A refused flight after it ends the same way at the failure limit.
+- A task with a purchase or sale that is still unclear is not abandoned at its last allowed failure.
+
+## A universe reset ends the old tasks (meta#634)
+
+- A ship keeps its symbol over a reset, so its task flew on to a market that no longer exists, for ever. The first tick after the reset is seen now ends every task (`universe_reset_task_dropped`).
+
 ## Siphoning gas, the routine (meta#515)
 
 - A new kind of task, `siphon`: fly to a gas giant, siphon until the hold is full, sell each gas at the best market for it, refuel. Mining's cycle without a survey; events `siphon_*`, phases `SIPHON_*`, work label `siphon` (gas giant to market). Nothing starts it yet. Its cycles are stored apart from mining's (`mining_observation.work_kind`), and a siphoning ship counts as earning for `earnings_stalled`.
@@ -32,10 +41,6 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 ## Contracts know what their goods cost (meta#607)
 
 - Each purchase is counted on the contract, and one function now prices a contract's result for offers and for ships. No change in behaviour.
-
-## A universe reset ends the old tasks (meta#634)
-
-- A ship keeps its symbol over a reset, so its task flew on to a market that no longer exists, for ever. The first tick after the reset is seen now ends every task (`universe_reset_task_dropped`).
 
 ## A dead contract ends (meta#601)
 

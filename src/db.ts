@@ -113,6 +113,9 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS stop_reads INTEGER`);
   // meta#607: when a price was last seen at this stop: an answered read or purchase. A read only counted is none.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS stop_seen_at TIMESTAMPTZ`);
+  // meta#634: since when the market has refused a refuel the ship cannot go on without, and when it last did.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS refuel_refused_since TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS refuel_refused_at TIMESTAMPTZ`);
   // meta#484: a confirmed cycle (confirmedCycles.ts, the only writer). Nothing here says a cycle runs: that is memory.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirmed_cycle TEXT`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirm_stamp INTEGER NOT NULL DEFAULT 0`);

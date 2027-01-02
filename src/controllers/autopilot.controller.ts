@@ -244,7 +244,8 @@ export class AutopilotController extends Controller {
    * refusals (`denied`) in a row of the ship's own action: `ship_manual_control_taken` then carries
    * `actor: "system:autopilot"` and `reason: "repeated_denied"`, and only an operator hands the ship back. It also takes a
    * ship whose purchase or sale stayed unclear for 30 minutes (meta#606): `reason: "trade_unclear"`, and one that leaves a
-   * construction site with material aboard (meta#589): `reason: "construction_leftover"`.
+   * construction site with material aboard (meta#589): `reason: "construction_leftover"`; and one whose needed refuel is
+   * refused (meta#634): `reason: "refuel_refused"`.
    */
   @Extension("x-auth", SCOPE_FLEET_CONTROL)
   @Post("ships/{shipSymbol}/manual")
