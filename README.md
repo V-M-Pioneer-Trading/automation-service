@@ -540,8 +540,8 @@ the game since) is judged on the whole contract.
   above; a purchase whose answer is not known is counted at it too. Where the money above the floor pays less than two
   batches, a batch is bought only on a price read live just before it, also on the retry of a refused purchase (one of
   the two reads, so none may be left to confirm a later "no"). With no read left, goods aboard are delivered, and with
-  nothing aboard the ship buys nothing and waits until the money pays two batches (or the task is given up like any
-  other that cannot go on). The check cannot close every gap: a price that jumps between the read and the purchase, by
+  nothing aboard the contract is given back (`contract_reserve_floor`), which the ship then leaves for an hour. The
+  check cannot close every gap: a price that jumps between the read and the purchase, by
   another ship or anyone else, or that rose unseen where the money paid two batches, can take the balance below the
   floor by one batch times that rise.
 - **Another market.** The price seen is kept on the contract and stands in for the stored row until that market is read

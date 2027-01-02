@@ -467,8 +467,10 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   // counts, and what an unclear purchase is noted at.
   const unitPrice = Math.max(quote.price, task.paidUnitPrice ?? 0);
   if (funds !== undefined) {
-    if (breaches(unitPrice, 1)) {
-      if (held > 0) return goOnWithWhatIsAboard({ ...ctx, task: leftTheStop(task) }, "reserve floor");
+    // Near the floor with no read left to see the price, nothing is bought either.
+    const short = breaches(unitPrice, 1);
+    if (short || (!readNow() && breaches(unitPrice, 2))) {
+      if (held > 0) return goOnWithWhatIsAboard({ ...ctx, task: leftTheStop(task) }, short ? "reserve floor" : "price unknown");
       return stay({
         task,
         event: "contract_reserve_floor",
@@ -476,11 +478,6 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
         giveBack: true,
         unaffordable: true,
       });
-    }
-    // No read left to see the price: what is aboard is delivered, else the stop waits for more money above the floor.
-    if (!readNow() && breaches(unitPrice, 2)) {
-      if (held > 0) return goOnWithWhatIsAboard({ ...ctx, task: leftTheStop(task) }, "price unknown");
-      throw new UpstreamCallError(`the price at ${waypoint} cannot be read again this close to the reserve floor`, "unavailable");
     }
   }
   await ctx.beforePurchase?.();

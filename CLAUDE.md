@@ -579,8 +579,8 @@ for callers who look there first.
   delivers what is aboard, or gives the contract back with nothing aboard. The price judged at is `quoteAt`'s: the
   listed one on a live read or a stored row, its guess after a purchase. Where the money above the floor pays less than
   two batches, a batch is bought only on a price read live in that step, also after a refused purchase with nothing paid
-  yet; with no read left the ship delivers what is aboard, else waits (`unavailable`, the slow budget) until the money
-  above the floor pays two batches. An unclear purchase is noted at the same price the floor counted. A price that jumps
+  yet; with no read left the ship delivers what is aboard, else gives the contract back (`contract_reserve_floor`, held off
+  that contract for an hour). An unclear purchase is noted at the same price the floor counted. A price that jumps
   between the read and the purchase can still go below the floor, as can one that rose unseen where the money above it
   paid two batches. Construction has its own check (`constructionActions.ts`).
 - **Stamp** = `confirm_stamp`, plus `r` while running. The evaluation reads it first.
