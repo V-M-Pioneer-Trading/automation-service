@@ -25,8 +25,10 @@ describe("the dispatch lock is lost mid-tick (meta#424)", () => {
   });
 
   const killLockHolder = async (): Promise<void> => {
+    // pg_locks lists the whole server: without the database, this kills the locks of a suite running beside this one (meta#468).
     const { rows } = await rig.pool.query(
-      `SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid()`
+      `SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid()
+         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`
     );
     expect(rows).toHaveLength(1);
     await new Promise((r) => setTimeout(r, 200));

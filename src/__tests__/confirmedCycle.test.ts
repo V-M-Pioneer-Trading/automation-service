@@ -5,7 +5,7 @@
  */
 
 import type { Express } from "express";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import request from "supertest";
 import { startConfirmedCycle, type ConfirmedCycles } from "../confirmedCycles";
 import { ContractRepo } from "../contractRepo";
@@ -509,7 +509,7 @@ describe("a confirmed cycle (meta#484)", () => {
     });
 
     /** The mark write hangs on the ship's row until `meanwhile` is done. */
-    const markHangs = async (app: Express, meanwhile: () => Promise<void>) => {
+    const markHangs = async (app: Express, meanwhile: (locker: PoolClient) => Promise<unknown>) => {
       const locker = await pool.connect();
       try {
         await locker.query("BEGIN");
@@ -517,7 +517,7 @@ describe("a confirmed cycle (meta#484)", () => {
         const ticking = tick(app);
         const waiting = "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
         while ((await pool.query(waiting)).rowCount === 0) await new Promise((r) => setImmediate(r));
-        await meanwhile();
+        await meanwhile(locker);
         await locker.query("COMMIT");
         await ticking;
       } finally {
@@ -526,8 +526,9 @@ describe("a confirmed cycle (meta#484)", () => {
     };
     const status = async (app: Express) => ((await request(app).get(`${BASE}/status`)).body as { status: string }).status;
     /** A confirmed cycle whose next step is the purchase, the ship already docked. */
-    const atPurchase = async () => {
-      const app = await startApp();
+    const atPurchase = async (db: Pool = pool) => {
+      const app = await newApp(db);
+      await arm(app, "shadow");
       world.ship.nav.status = "DOCKED";
       await seedContract(100, { phase: "CONTRACT_PURCHASE", cycleId: "c-1" });
       await confirm(app);
@@ -554,23 +555,31 @@ describe("a confirmed cycle (meta#484)", () => {
     });
 
     it("sends nothing when the ship is taken while the mark is being written", async () => {
-      const app = await atPurchase();
-      let taking: Promise<unknown> = Promise.resolve();
-
-      await markHangs(app, () => {
-        // The take's own write queues on the same row, behind the mark's.
-        taking = post(app, `ships/${SHIP}/manual`).then((r) => r);
-        return waitForLocks(2);
+      // The take is committed as the step's last write before the send goes out, the note beside the mark: a check made
+      // any earlier cannot see it. Held on the row's lock instead, the take raced the send or every early read saw it (meta#468).
+      let taken = false;
+      const taking = new Proxy(pool, {
+        get(target, prop, receiver) {
+          if (prop !== "query") return Reflect.get(target, prop, receiver) as unknown;
+          return async (sql: string, params?: unknown[]) => {
+            if (!taken && sql.includes("SET trade_note = $2")) {
+              taken = true;
+              await new ShipTaskRepo(target, clock).takeManualControl(SHIP);
+            }
+            return target.query(sql, params);
+          };
+        },
       });
-      await taking;
+      const app = await atPurchase(taking);
 
+      await tick(app);
+
+      expect(taken).toBe(true);
+      expect(sent("purchase")).toEqual([]);
+      await post(app, `ships/${SHIP}/manual`);
       expect(sent("purchase")).toEqual([]);
       expect(isIdle(await row())).toBe(true);
     });
-    const waitForLocks = async (n: number) => {
-      const waiting = "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
-      while (((await pool.query(waiting)).rowCount ?? 0) < n) await new Promise((r) => setImmediate(r));
-    };
 
     it("sends no purchase and counts nothing against the target when the mark cannot be written", async () => {
       const app = await newApp(makeFlakyPool(pool, (sql) => sql.includes("SET bought_cycle = $2")));

@@ -342,7 +342,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
         let waiting = false;
         for (let i = 0; i < 200 && !waiting; i++) {
           const { rows } = await pool.query(
-            `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%FROM ship_task%FOR UPDATE%'`
+            `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%FROM ship_task%FOR UPDATE%'`
           );
           waiting = rows.length > 0;
           if (!waiting) await new Promise((r) => setImmediate(r));
