@@ -1,4 +1,5 @@
 import type { Clock } from "./clock";
+import type { RestFigures } from "./contractFigures";
 import type { HandWork } from "./contractHandWork";
 import type { GameClients, MarketData, NavRoute, ShipSnapshot } from "./gameClients";
 import { UpstreamCallError } from "./gameClients";
@@ -51,11 +52,24 @@ export interface FlightRecord {
   hours: number | null;
 }
 
+/** The price a market asks on the spot (null: it shows none for the good) and what finishing there would lose. */
+export interface TooDear {
+  market: string;
+  price: number | null;
+  loss: number | null;
+  /** When the market says it was read; absent where it does not. */
+  readAt?: string;
+}
+
 export interface TickResult {
   /** Set by a purchase that another batch follows (meta#472): the game answered this one, so its sent mark is cleared. */
   moreToBuy?: boolean;
   /** Credits a purchase for the task's contract cost (meta#607), saved with the task. */
   spent?: number;
+  /** With `spent`: the figures of the rest of a half-bought contract, saved with the money (meta#607). */
+  rest?: RestFigures;
+  /** Set where buying the rest at the docked market would lose money (meta#607): nothing was bought. */
+  tooDear?: TooDear;
   /** Set with `giveBack` (meta#472): the reserve floor holds back even the first batch. */
   unaffordable?: boolean;
   task: ShipTask;
@@ -104,6 +118,10 @@ export interface PurchaseGuard {
   openBuys?: () => Promise<number>;
   /** `credit.reserveFloor`, read only before a purchase whose price is known (meta#472). */
   reserveFloor?: () => Promise<number>;
+  /** Persists the count of a stop's live market reads (meta#607), before the read is sent. */
+  noteStopRead?: (task: ShipTask) => Promise<void>;
+  /** The fuel price the purchase is judged with (meta#607); unset, fuel costs nothing. */
+  fuelPrice?: () => Promise<number>;
   /** Runs right before the purchase is handed to the client, which writes its note and sends; a throw sends nothing. */
   beforePurchase?: () => Promise<void>;
 }

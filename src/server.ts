@@ -341,7 +341,8 @@ export function createApp(options: AppOptions) {
   // The ship and replan routes exist only with a fleet scheduler, the digest
   // only with anomaly detection; without its collaborator the request falls
   // through to notFound().
-  const decisionDeps = gameClients !== null && mining !== undefined ? { pool, clock, clients: gameClients, knobs, state, tasks } : null;
+  const decisionDeps =
+    gameClients !== null && mining !== undefined && planner !== null ? { pool, clock, clients: gameClients, knobs, state, tasks, planner } : null;
   app.locals[AUTOPILOT_LOCAL] = {
     state,
     lifecycle,

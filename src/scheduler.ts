@@ -21,7 +21,7 @@ import { describeFailure, logFailure } from "./failureDetail";
 import { labelOf } from "./workLabel";
 import { isUnreconciled } from "./reconcileSettle";
 import { notedTrades, StoodDown, type TradeOutcome } from "./tradeGate";
-import {
+import { heldOf,
   answerTradeNote,
   clearTradeNote,
   isSurelyRefused,
@@ -50,11 +50,13 @@ import { priorsFromKnobs, type ObservationRepo } from "./observations";
 import type { Planner, PlannerWalk, TargetAssignment } from "./planner";
 import { taskKindOf } from "./planner";
 import { advanceScoutTask, scoutCargoAtStake, startScoutTask } from "./scoutTask";
+import { isHalfBought, type RestFigures, type SeenPrice } from "./contractFigures";
+import { judgingAt, restAfter } from "./contractActions";
 import type { SellModel } from "./scoring";
 import { cannotDo } from "./shipCapability";
 import type { ShipTask, TaskKind } from "./shipTaskRepo";
 import { hasPendingWait, idleTask, isIdle, mayTakeContract, ShipTaskRepo } from "./shipTaskRepo";
-import type { FlightRecord, TickObservations, TickResult } from "./taskFsm";
+import type { FlightRecord, TickObservations, TickResult, TooDear } from "./taskFsm";
 import { withTransaction } from "./transaction";
 
 /**
@@ -227,6 +229,24 @@ function shadowDecisionKey(assignment: TargetAssignment): string {
  * A ship with no target gets one as its own action, so a task whose cycle just completed is re-targeted on its very
  * next tick with no separate sweep. One ship's failure is that ship's: the walk goes on.
  */
+const NO_MARKET_DELIVERS = "no market pays in time; delivering what is aboard";
+const FAILING_DELIVERS = "buying keeps failing; delivering what is aboard";
+/** The phases in which a contract's goods may be aboard while the ship still works at buying them. */
+const LOADING_PHASES: ReadonlySet<ShipTask["phase"]> = new Set(["CONTRACT_TRAVEL_TO_MARKET", "CONTRACT_PURCHASE", ...SELL_PHASES]);
+
+/** A contract task sent on to deliver what is aboard (meta#607): the stop at the market is over. */
+const toDelivery = (task: ShipTask): ShipTask => ({
+  ...task,
+  phase: "CONTRACT_TRAVEL_TO_DESTINATION",
+  waitingUntil: null,
+  paidUnitPrice: null,
+  prevUnitPrice: null,
+  stopReadAt: null,
+  stopReads: null,
+  failureCount: 0,
+  unrelatedFailureCount: 0,
+});
+
 export class FleetScheduler {
   private readonly loop: IntervalLoop;
   // Fleet-wide replan (meta#13) state: lastReplanAt gates every trigger source
@@ -670,14 +690,15 @@ export class FleetScheduler {
       await this.limitTradeWait(task, note);
       return null;
     }
-    await this.closeTradeNote(task.shipSymbol, note, settled);
+    await this.closeTradeNote(task.shipSymbol, note, settled, ship);
     // A trade whose answer was lost: its booking is on the row now, the next tick reads it.
     return note.answered ? ship : null;
   }
 
   /** Closes a settled note; one whose answer was lost is booked on the task of the same cycle. */
-  private async closeTradeNote(shipSymbol: string, note: TradeNote, settled: Settlement): Promise<void> {
+  private async closeTradeNote(shipSymbol: string, note: TradeNote, settled: Settlement, ship?: ShipSnapshot): Promise<void> {
     const { pool, clock } = this.deps;
+    const rest = await this.restOfLostBuy(note, settled, ship);
     await withTransaction(pool, async (client) => {
       const repo = new ShipTaskRepo(client, clock);
       const row = await repo.getForUpdate(shipSymbol);
@@ -685,18 +706,18 @@ export class FleetScheduler {
       if (row === null || open?.sentAt !== note.sentAt) return;
       await clearTradeNote(client, shipSymbol);
       if (open.answered) return;
-      if (settled.happened && row.cycleId !== null && row.cycleId === open.cycleId && open.price !== null) {
-        await repo.save(
-          open.action === "buy"
-            ? { ...row, paidUnitPrice: open.price }
-            : { ...row, cycleRevenue: row.cycleRevenue + settled.units * open.price }
-        );
+      if (settled.happened && row.cycleId !== null && row.cycleId === open.cycleId) {
+        // meta#607: nobody knows what a lost purchase paid, so the next batch reads the price on the spot again.
+        if (open.action === "buy") {
+          const paid = open.price === null ? {} : { prevUnitPrice: row.paidUnitPrice ?? null, paidUnitPrice: open.price };
+          await repo.save({ ...row, ...paid, stopReadAt: null });
+        } else if (open.price !== null) await repo.save({ ...row, cycleRevenue: row.cycleRevenue + settled.units * open.price });
       }
       // Nothing bought, or another batch to come: the next purchase may be sent.
       if (open.action === "buy" && (!settled.happened || open.more)) await clearPurchaseMark(client, shipSymbol);
       // meta#607: the contract's money is spent whatever became of the cycle. The note's price, the answer being lost.
       if (open.action === "buy" && settled.happened && open.contractId !== null && open.price !== null) {
-        await new ContractRepo(client, clock).addGoodsSpent(open.contractId, settled.units * open.price);
+        await new ContractRepo(client, clock).addGoodsSpent(open.contractId, settled.units * open.price, rest);
       }
       await new EventLog(client, clock).append("trade_unclear_settled", {
         shipSymbol,
@@ -708,6 +729,26 @@ export class FleetScheduler {
         contractId: open.contractId,
       });
     });
+  }
+
+  /**
+   * The figures of the rest after a purchase whose answer was lost (meta#607), at the note's price; the ship's snapshot
+   * holds the units already. Stored reads only, and never in the way of settling the note.
+   */
+  private async restOfLostBuy(note: TradeNote, settled: Settlement, ship: ShipSnapshot | undefined): Promise<RestFigures | undefined> {
+    const { contracts, tasks, clients } = this.deps;
+    if (ship === undefined || note.answered || note.action !== "buy" || !settled.happened) return undefined;
+    if (note.contractId === null || note.price === null) return undefined;
+    try {
+      const [contract, task] = await Promise.all([contracts.get(note.contractId), tasks.get(ship.symbol)]);
+      if (contract === null || task?.contractId !== note.contractId || contract.procurementMarket === null) return undefined;
+      const ctx = { task, ship, contract, clients: clients.forWork(labelOf({ ...task, cycleId: task.cycleId ?? "" })), clock: this.deps.clock };
+      const fuelPrice = async (): Promise<number> => (await this.sellModel(ship)).fuelCreditsPerUnitDistance;
+      return restAfter(ctx, await judgingAt({ ...ctx, fuelPrice }), contract.procurementMarket, note.price, settled.units * note.price);
+    } catch (err) {
+      logFailure("trade_gate_error", err);
+      return undefined;
+    }
   }
 
   /** No ship waits without end (meta#606): after `TRADE_UNCLEAR_LIMIT_MS` of an armed, driven wait, it is reported. */
@@ -878,6 +919,8 @@ export class FleetScheduler {
           beforePurchase,
           reserveFloor: () => this.deps.knobs.get("credit.reserveFloor"),
           openBuys: () => openBuySpend(this.deps.pool),
+          fuelPrice: async () => (await this.sellModel(ship)).fuelCreditsPerUnitDistance,
+          noteStopRead: (at) => tasks.noteStopRead(at),
         },
         {
           outcome: trade,
@@ -902,7 +945,7 @@ export class FleetScheduler {
       if (trade.unwritten) throw err;
       // A refusal the stored copy explains (meta#304) is applied, not counted.
       if (await this.reconcileHandWork(task, ship, err)) return;
-      await this.handleTickFailure(task, err);
+      await this.handleTickFailure(task, err, ship);
       return;
     }
     if (result === null) return; // still waiting
@@ -941,6 +984,12 @@ export class FleetScheduler {
       return;
     }
 
+    if (result.tooDear !== undefined) {
+      this.dwell.drop(shipSymbol);
+      await this.leaveDearMarket(result.task, ship, result.tooDear);
+      return;
+    }
+
     if (result.giveBack === true) {
       this.dwell.drop(shipSymbol);
       await this.giveContractBack(task, ship, result);
@@ -967,7 +1016,7 @@ export class FleetScheduler {
         await answerTradeNote(client, shipSymbol);
         // With the answer (meta#607): a note left unanswered is booked by the gate instead, once.
         if (result.spent !== undefined && task.contractId !== null) {
-          await new ContractRepo(client, this.deps.clock).addGoodsSpent(task.contractId, result.spent);
+          await new ContractRepo(client, this.deps.clock).addGoodsSpent(task.contractId, result.spent, result.rest);
         }
       });
     }
@@ -1013,6 +1062,79 @@ export class FleetScheduler {
       }
       await repo.save(idleTask(task));
       await endConfirmedCycle(client, clock, task.shipSymbol, "completed");
+    });
+  }
+
+  /**
+   * The price on the spot makes the contract a loss (meta#607): nothing was bought. The price is kept on the contract,
+   * and the ship goes to the market that still makes the whole contract worth finishing, judged on stored rows with no
+   * game call. None: the contract is put off. It stays accepted, the ship is free, and the planner takes it up again
+   * once a newer price makes it worth it in time. Each visit leaves a price that rules its market out, so no circle.
+   */
+  private async leaveDearMarket(task: ShipTask, ship: ShipSnapshot, dear: TooDear): Promise<void> {
+    const { pool, clock, clients, planner, contracts } = this.deps;
+    const { shipSymbol, contractId } = task;
+    const row = contractId === null ? null : await contracts.get(contractId);
+    if (contractId === null || row === null) throw new Error(`contract ${String(contractId)} not found for ship ${shipSymbol}`);
+    // First, so that the stop's one live read is not made again while what follows cannot be read: the next tick judges
+    // by the stored row of that read, or waits for it.
+    await this.deps.tasks.save({ ...task, failureCount: 0 });
+    // Not before the reading it came from, or that very row would count as a newer one.
+    const readAt = Date.parse(dear.readAt ?? "");
+    const at = new Date(Math.max(clock.now().getTime(), Number.isNaN(readAt) ? 0 : readAt)).toISOString();
+    const seen: SeenPrice = dear.price === null ? { notSold: true, at } : { price: dear.price, at };
+    const [context, offered] = await Promise.all([planner.loadContext(ship.nav.systemSymbol, []), clients.getContracts()]);
+    const next = planner.takenUp(
+      {
+        ...row,
+        seenPrices: { ...row.seenPrices, [dear.market]: seen },
+        deadline: offered.find((c) => c.id === contractId)?.terms.deadline,
+      },
+      ship,
+      clock.now(),
+      context,
+      task.unitsDelivered
+    );
+    const units = ship.cargo.inventory.find((i) => i.symbol === row.tradeSymbol)?.units ?? 0;
+    const unitsLeft = row.unitsRequired - task.unitsDelivered - units;
+    const detail = { shipSymbol, contractId, tradeSymbol: row.tradeSymbol, market: dear.market, price: dear.price, loss: dear.loss === null ? null : Math.ceil(dear.loss) };
+    await withTransaction(pool, async (client) => {
+      const repo = new ContractRepo(client, clock);
+      const tasks = new ShipTaskRepo(client, clock);
+      await repo.recordSeenPrice(contractId, dear.market, seen);
+      if (next !== null) {
+        // The row keeps every unit it owes the task; only the figures change, over those units.
+        await repo.changeMarket(contractId, next);
+        await tasks.save({
+          ...task,
+          phase: "CONTRACT_TRAVEL_TO_MARKET",
+          waitingUntil: null,
+          paidUnitPrice: null,
+          prevUnitPrice: null,
+          stopReadAt: null,
+          stopReads: null,
+          failureCount: 0,
+          unrelatedFailureCount: 0,
+        });
+        await new EventLog(client, clock).append("contract_market_changed", { ...detail, nextMarket: next.procurementMarket });
+        return;
+      }
+      // Goods bought for it are delivered before it is put off (meta#607), so no unit is bought a second time: the ship
+      // could reach the delivery point in time, or the purchase step would have given the contract back.
+      if (units > 0) {
+        await tasks.save(toDelivery(task));
+        await new EventLog(client, clock).append("contract_purchase_skipped", { shipSymbol, contractId, reason: NO_MARKET_DELIVERS });
+        return;
+      }
+      // The row's figures are those of the loss that puts it off.
+      if (isHalfBought(row) && dear.loss !== null) {
+        await repo.setRest(contractId, { expectedProfit: -dear.loss, restUnits: Math.max(0, unitsLeft), travelDistance: row.travelDistance });
+      }
+      await repo.release(contractId, task.unitsDelivered);
+      const newly = await repo.putOff(contractId, dear.loss ?? 0);
+      await tasks.save(idleTask(task));
+      await endConfirmedCycle(client, clock, shipSymbol, "failed");
+      if (newly) await new EventLog(client, clock).append("contract_put_off", { ...detail, unitsAboard: units });
     });
   }
 
@@ -1437,7 +1559,10 @@ export class FleetScheduler {
           // `contract` is the planner's earlier read, and a refresh or another
           // ship may have changed it since (meta#279). Null: not ours any more,
           // the ship stays idle and is replanned next tick.
-          const claimed = await new ContractRepo(client, clock).claim(assignment.contract.contractId);
+          const claimed = await new ContractRepo(client, clock).claim(
+            assignment.contract.contractId,
+            assignment.contract.putOffAt === undefined && !isHalfBought(assignment.contract) ? undefined : assignment.contract
+          );
           if (claimed === null) return "claimLost" as const;
           await repo.save(startContractTask(task, claimed, ship));
           return "saved" as const;
@@ -1564,8 +1689,8 @@ export class FleetScheduler {
    * times more slowly, so nothing can be pinned forever on an upstream that is
    * never coming back.
    */
-  private async handleTickFailure(task: ShipTask, err: unknown): Promise<void> {
-    const denied = await this.failTask(task, err);
+  private async handleTickFailure(task: ShipTask, err: unknown, ship?: ShipSnapshot): Promise<void> {
+    const denied = await this.failTask(task, err, ship);
     // After the write above, never inside it: an abandon followed by a take would release a contract twice (meta#137).
     if (denied >= REPEATED_DENIED_THRESHOLD && this.keepsResult(task)) await this.takeShip(task, "repeated_denied");
   }
@@ -1609,7 +1734,7 @@ export class FleetScheduler {
   }
 
   /** Records the failure and applies the retry budget (abandon or keep); returns the ship's current denied count. */
-  private async failTask(task: ShipTask, err: unknown): Promise<number> {
+  private async failTask(task: ShipTask, err: unknown, ship?: ShipSnapshot): Promise<number> {
     const { events, knobs, tasks, pool, clock } = this.deps;
     const shipSymbol = task.shipSymbol;
     const kind = verdictOf(err);
@@ -1648,6 +1773,13 @@ export class FleetScheduler {
     const spent = blamesTarget ? counted.failureCount : counted.unrelatedFailureCount;
     if (spent < retryLimit || cargoAtStake) {
       await tasks.recordFailure(counted);
+      return deniedCount;
+    }
+    // Goods bought for a contract are delivered before it is given up (meta#607); a task that fails on the way there
+    // keeps it (`cargoAtStake`).
+    if (ship !== undefined && task.taskKind === "contract" && task.tradeSymbol !== null && heldOf(ship, task.tradeSymbol) > 0 && LOADING_PHASES.has(task.phase)) {
+      await tasks.save(toDelivery(task));
+      await events.append("contract_purchase_skipped", { shipSymbol, contractId: task.contractId, reason: FAILING_DELIVERS });
       return deniedCount;
     }
     // Release an abandoned contract back to the pool rather than leaving it

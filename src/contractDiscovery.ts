@@ -97,7 +97,8 @@ export async function discoverAndEvaluateContracts(deps: {
   // The reserve floor (meta#465) holds back what assigned contracts, and accepted ones nobody works yet, have still to
   // buy. An accepted row counts only while the game can still be delivered to it: the table keeps expired ones and
   // those of an earlier universe.
-  const unworked = deliverableRows(await contracts.listUnworked(), offered, now);
+  // Nothing is held back for a contract that is put off (meta#607).
+  const unworked = deliverableRows(await contracts.listUnworked(), offered, now).filter((row) => row.putOffAt === undefined);
   let committed =
     context.committedCredits +
     committedContractSpend(unworked.map((row) => ({ ...row, unitsToBuy: row.unitsRequired })));
@@ -108,7 +109,8 @@ export async function discoverAndEvaluateContracts(deps: {
     // Pause starts nothing new, and accepting spends: contracts not reached stay unseen, evaluated again after Resume.
     if (!isArmedLive()) return;
     const evaluation = evaluate(contract);
-    const profitable = evaluation.procurementMarket !== null && evaluation.expectedProfit > minProfitThreshold;
+    // Never one that would be put off at once (meta#607), however low the threshold.
+    const profitable = evaluation.procurementMarket !== null && evaluation.expectedProfit > minProfitThreshold && evaluation.expectedProfit >= 0;
     const { ownMode } = evaluation;
     const record = toRecord(contract, evaluation, "accepted");
     const { onAccepted } = contract.terms.payment;
@@ -128,6 +130,7 @@ export async function discoverAndEvaluateContracts(deps: {
       ownMode !== undefined &&
       (ownMode === null ||
         ownMode.expectedProfit <= minProfitThreshold ||
+        ownMode.expectedProfit < 0 ||
         contractBreachesReserveFloor({
           contract: { ...toRecord(contract, ownMode.evaluation, "accepted"), expectedProfit: ownMode.expectedProfit },
           currentCredits: credits + onAccepted - committed,
@@ -178,6 +181,7 @@ function toRecord(contract: Contract, evaluation: ContractEvaluation, status: Co
     destinationWaypoint: deliverable?.destinationSymbol ?? "",
     unitsRequired: deliverable !== undefined ? deliverable.unitsRequired - deliverable.unitsFulfilled : 0,
     totalPayment: contract.terms.payment.onAccepted + contract.terms.payment.onFulfilled,
+    onFulfilled: contract.terms.payment.onFulfilled,
     status,
     expectedProfit: evaluation.expectedProfit,
     cycleHours: evaluation.cycleHours,

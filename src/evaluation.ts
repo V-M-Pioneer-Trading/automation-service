@@ -99,11 +99,12 @@ export const heldOf = (ship: ShipSnapshot, good: string | null): number => ship.
  * can say more (a release after a failed save, a hand delivery no tick has seen), and the press judges by this. Never
  * 0 units, which would have no trip to score.
  */
-function asTheGameHasIt(record: ContractRecord, game: Contract | undefined, now: Date): ContractRecord[] {
+export function asTheGameHasIt(record: ContractRecord, game: Contract | undefined, now: Date): ContractRecord[] {
   if (goneContract(game, now) !== "live") return [];
   const delivery = game?.terms.deliver.at(0);
-  if (delivery === undefined) return [record];
-  return [{ ...record, unitsRequired: Math.min(record.unitsRequired, Math.max(delivery.unitsRequired - delivery.unitsFulfilled, 1)) }];
+  const dated = { ...record, deadline: game?.terms.deadline };
+  if (delivery === undefined) return [dated];
+  return [{ ...dated, unitsRequired: Math.min(record.unitsRequired, Math.max(delivery.unitsRequired - delivery.unitsFulfilled, 1)) }];
 }
 
 /**

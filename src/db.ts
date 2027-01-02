@@ -109,6 +109,8 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   // meta#607, not read or written yet: the price paid before the last one, and when this stop's market was read.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS prev_unit_price DOUBLE PRECISION`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS stop_read_at TIMESTAMPTZ`);
+  // meta#607: the live reads of this stop's market, counted before each is made; never above 2.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS stop_reads INTEGER`);
   // meta#484: a confirmed cycle (confirmedCycles.ts, the only writer). Nothing here says a cycle runs: that is memory.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirmed_cycle TEXT`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirm_stamp INTEGER NOT NULL DEFAULT 0`);
@@ -312,6 +314,10 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS seen_prices JSONB`);
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS put_off_at TIMESTAMPTZ`);
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS put_off_loss BIGINT`);
+  // The part of the payment still to come once accepted: what the rest of a half-bought contract is judged against.
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS on_fulfilled BIGINT`);
+  // Set once `expected_profit` is that of the rest of a half-bought contract: the units still to buy it was judged over.
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS rest_units INTEGER`);
 
   // Progress of one-off background maintenance (legacyScrub.ts): where a walk
   // over a large table got to, and when it finished. Lets a restart resume

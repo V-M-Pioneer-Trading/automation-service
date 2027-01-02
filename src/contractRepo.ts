@@ -1,8 +1,10 @@
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { Clock } from "./clock";
+import type { SeenPrice } from "./contractFigures";
 import type { Contract, ShipSnapshot } from "./gameClients";
 import { legFuel } from "./routeCost";
-import { committedContractSpend } from "./scoring";
+import { committedContractSpend, paymentAhead } from "./scoring";
+import type { RestFigures } from "./contractFigures";
 import { NO_OPEN_PURCHASE, openBuySpend } from "./tradeNote";
 
 export type ContractStatus = "declined" | "accepted" | "assigned" | "fulfilled";
@@ -25,7 +27,22 @@ export interface ContractRecord {
   operatorAccepted: boolean;
   /** Declined for the reserve floor alone (meta#472); absent otherwise, and on rows from before. */
   declineReason?: "reserve-floor";
+  /** Every good ever bought for it (meta#607); absent when nothing was. */
+  goodsSpent?: number;
+  /** The part of `totalPayment` paid on fulfilling (meta#607); missing on rows from before. */
+  onFulfilled?: number;
+  /** Set once the figures are those of the rest (meta#607): the units still to buy they were judged over. */
+  restUnits?: number;
+  /** Prices seen on the spot, by market (meta#607). */
+  seenPrices?: Record<string, SeenPrice>;
+  /** Set while the contract is put off: no market made it worth finishing. */
+  putOffAt?: Date;
+  /** The game's deadline, as the stored copy said it: filled in for a decision, never a column. */
+  deadline?: string;
 }
+
+/** What a put-off contract is taken up again with. */
+export type TakeUp = Pick<ContractRecord, "procurementMarket" | "expectedProfit" | "travelDistance" | "cycleHours" | "restUnits">;
 
 /**
  * One row per contract this agent has ever seen. Recording the evaluation
@@ -47,8 +64,8 @@ export class ContractRepo {
     await this.pool.query(
       `INSERT INTO contract
          (contract_id, trade_symbol, destination_waypoint, units_required, total_payment, status,
-          expected_profit, cycle_hours, travel_distance, procurement_market, evaluated_at, operator_accepted, decline_reason)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+          expected_profit, cycle_hours, travel_distance, procurement_market, evaluated_at, operator_accepted, decline_reason, on_fulfilled)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        ON CONFLICT (contract_id) DO NOTHING`,
       [
         record.contractId,
@@ -64,6 +81,7 @@ export class ContractRepo {
         this.clock.now(),
         record.operatorAccepted,
         record.declineReason ?? null,
+        record.onFulfilled ?? null,
       ]
     );
   }
@@ -90,10 +108,23 @@ export class ContractRepo {
   }
 
   /** Counts what a purchase cost against the contract (meta#607). Only ever adds. */
-  async addGoodsSpent(contractId: string, credits: number): Promise<void> {
+  async addGoodsSpent(contractId: string, credits: number, rest?: RestFigures): Promise<void> {
     // An answer without a figure must not fail the save of the purchase it came with.
     if (!Number.isFinite(credits)) return;
     await this.pool.query("UPDATE contract SET goods_spent = goods_spent + $2 WHERE contract_id = $1", [contractId, Math.max(0, Math.ceil(credits))]);
+    // With the money or not at all: from now on the row's figures are those of the rest.
+    if (rest !== undefined) await this.setRest(contractId, rest);
+  }
+
+  /** The figures of the rest of a contract with goods bought (meta#607), from `resultAt`. */
+  async setRest(contractId: string, rest: RestFigures): Promise<void> {
+    if (!Number.isFinite(rest.expectedProfit)) return;
+    await this.pool.query("UPDATE contract SET expected_profit = $2, rest_units = $3, travel_distance = $4 WHERE contract_id = $1", [
+      contractId,
+      rest.expectedProfit,
+      rest.restUnits,
+      rest.travelDistance,
+    ]);
   }
 
   /**
@@ -104,12 +135,41 @@ export class ContractRepo {
    * fulfilled by hand back to work. The task is built from the returned row, so
    * it opens with the units owed at claim time.
    */
-  async claim(contractId: string): Promise<ContractRecord | null> {
+  async claim(contractId: string, takeUp?: TakeUp): Promise<ContractRecord | null> {
     const { rows } = await this.pool.query<ContractRow>(
-      `UPDATE contract SET status = 'assigned' WHERE contract_id = $1 AND status = 'accepted' AND ${NO_OPEN_PURCHASE} RETURNING *`,
-      [contractId]
+      `UPDATE contract SET status = 'assigned', put_off_at = NULL, put_off_loss = NULL,
+              procurement_market = COALESCE($2, procurement_market), expected_profit = COALESCE($3, expected_profit),
+              travel_distance = COALESCE($4, travel_distance), cycle_hours = COALESCE($5, cycle_hours),
+              rest_units = CASE WHEN $2::text IS NULL THEN rest_units ELSE $6::int END
+        WHERE contract_id = $1 AND status = 'accepted' AND ${NO_OPEN_PURCHASE} RETURNING *`,
+      [contractId, takeUp?.procurementMarket ?? null, takeUp?.expectedProfit ?? null, takeUp?.travelDistance ?? null, takeUp?.cycleHours ?? null, takeUp?.restUnits ?? null]
     );
     return rows.length === 0 ? null : rowToRecord(rows[0]);
+  }
+
+  /** Keeps what a market asked on the spot (meta#607); the latest sight of a market replaces the one before. */
+  async recordSeenPrice(contractId: string, waypoint: string, seen: SeenPrice): Promise<void> {
+    await this.pool.query(
+      `UPDATE contract SET seen_prices = COALESCE(seen_prices, '{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb) WHERE contract_id = $1`,
+      [contractId, waypoint, JSON.stringify(seen)]
+    );
+  }
+
+  /** Where the rest of an assigned contract is bought from now on (meta#607). */
+  async changeMarket(contractId: string, to: TakeUp): Promise<void> {
+    await this.pool.query(
+      `UPDATE contract SET procurement_market = $2, expected_profit = $3, travel_distance = $4, cycle_hours = $5, rest_units = $6 WHERE contract_id = $1`,
+      [contractId, to.procurementMarket, to.expectedProfit, to.travelDistance, to.cycleHours, to.restUnits ?? null]
+    );
+  }
+
+  /** Marks a released contract put off (meta#607): it stays accepted. False when it already was. */
+  async putOff(contractId: string, loss: number): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      `UPDATE contract SET put_off_at = $2, put_off_loss = $3 WHERE contract_id = $1 AND status = 'accepted' AND put_off_at IS NULL`,
+      [contractId, this.clock.now(), Math.ceil(loss)]
+    );
+    return rowCount === 1;
   }
 
   /**
@@ -152,6 +212,11 @@ export class ContractRepo {
       if (contract.accepted && (await this.markOperatorAccepted(contract.id, contract.fulfilled ? "fulfilled" : "accepted"))) {
         promoted.push(contract.id);
       }
+      // A row from before meta#607 learns what is paid on fulfilling.
+      await this.pool.query(`UPDATE contract SET on_fulfilled = $2 WHERE contract_id = $1 AND on_fulfilled IS NULL`, [
+        contract.id,
+        contract.terms.payment.onFulfilled,
+      ]);
       // `.at(0)`, unlike `[0]`, is typed as possibly absent, which an empty `deliver` list is.
       const deliverable = contract.terms.deliver.at(0);
       if (deliverable === undefined) continue;
@@ -238,8 +303,10 @@ export class ContractRepo {
       units_required: number;
       units_delivered: number;
       travel_distance: string | number;
+      on_fulfilled: string | number | null;
+      rest_units: number | null;
     }>(
-      `SELECT t.ship_symbol, c.trade_symbol, c.total_payment, c.expected_profit, c.units_required, t.units_delivered, c.travel_distance
+      `SELECT t.ship_symbol, c.trade_symbol, c.total_payment, c.expected_profit, c.units_required, t.units_delivered, c.travel_distance, c.on_fulfilled, c.rest_units
          FROM contract c JOIN ship_task t ON t.contract_id = c.contract_id
         WHERE c.status = 'assigned' AND t.task_kind = 'contract' AND t.phase <> 'CONTRACT_FULFILL' AND t.ship_symbol = ANY($1)`,
       [[...ships.keys()]]
@@ -253,9 +320,14 @@ export class ContractRepo {
         const extraFuel = distance > 0 ? Math.max(0, legFuel(ship?.nav?.flightMode, distance) - distance) : 0;
         const held = ship?.cargo.inventory.find((i) => i.symbol === r.trade_symbol)?.units ?? 0;
         return {
-          totalPayment: Number(r.total_payment),
+          totalPayment: paymentAhead({
+            totalPayment: Number(r.total_payment),
+            ...(r.on_fulfilled === null ? {} : { onFulfilled: Number(r.on_fulfilled) }),
+            ...(r.rest_units === null ? {} : { restUnits: r.rest_units }),
+          }),
           expectedProfit: Number(r.expected_profit) - extraFuel * fuelPrice,
-          unitsRequired: r.units_required,
+          // A figure of the rest was judged over its own units, not over every unit the row owes.
+          unitsRequired: r.rest_units === null || r.rest_units === 0 ? r.units_required : r.rest_units,
           unitsToBuy: owed - Math.min(held, owed),
         };
       })
@@ -281,6 +353,11 @@ interface ContractRow extends QueryResultRow {
   procurement_market: string | null;
   operator_accepted: boolean;
   decline_reason: "reserve-floor" | null;
+  goods_spent: string | number;
+  on_fulfilled: string | number | null;
+  seen_prices: Record<string, SeenPrice> | null;
+  put_off_at: Date | null;
+  rest_units: number | null;
 }
 
 function rowToRecord(row: ContractRow): ContractRecord {
@@ -297,5 +374,10 @@ function rowToRecord(row: ContractRow): ContractRecord {
     procurementMarket: row.procurement_market,
     operatorAccepted: row.operator_accepted,
     ...(row.decline_reason === null ? {} : { declineReason: row.decline_reason }),
+    ...(Number(row.goods_spent) === 0 ? {} : { goodsSpent: Number(row.goods_spent) }),
+    ...(row.seen_prices === null ? {} : { seenPrices: row.seen_prices }),
+    ...(row.on_fulfilled === null ? {} : { onFulfilled: Number(row.on_fulfilled) }),
+    ...(row.rest_units === null ? {} : { restUnits: row.rest_units }),
+    ...(row.put_off_at === null ? {} : { putOffAt: row.put_off_at }),
   };
 }

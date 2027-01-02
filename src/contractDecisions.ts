@@ -1,4 +1,6 @@
 import { isUnreconciled, RECONCILE_SETTLE_MS } from "./reconcileSettle";
+import { isHalfBought } from "./contractFigures";
+import type { Planner } from "./planner";
 import type { Pool } from "pg";
 import type { Clock } from "./clock";
 import { ContractRepo, type ContractRecord, type ContractStatus } from "./contractRepo";
@@ -8,7 +10,7 @@ import { logFailure } from "./failureDetail";
 import { CopyNotFilledError, HAND_ACCEPT_TIMEOUT_MS, UpstreamCallError, type Contract, type UnlabelledClients } from "./gameClients";
 import { acceptLabel } from "./workLabel";
 import type { KnobRepo } from "./knobs";
-import { contractBreachesReserveFloor, floorCredits } from "./scoring";
+import { contractBreachesReserveFloor, floorCredits, paymentAhead } from "./scoring";
 import type { ShipTaskRepo } from "./shipTaskRepo";
 import { withTransaction } from "./transaction";
 
@@ -34,7 +36,7 @@ const MAX_PRESSES_IN_FLIGHT = 2;
 let pressesInFlight = 0;
 
 export type NotAcceptableReason = "not-workable" | "contracts-off" | "outcome-pending";
-export type WaitingReason = "not-workable" | "not-live" | "manual" | "pinned-away" | "reserve-floor";
+export type WaitingReason = "not-workable" | "not-live" | "manual" | "pinned-away" | "put-off" | "reserve-floor";
 
 /** One contract the autopilot declined, or an accepted one nobody works yet. */
 export interface ContractDecision {
@@ -71,6 +73,8 @@ export interface ContractDecisionDeps {
   knobs: KnobRepo;
   state: AutopilotState;
   tasks: ShipTaskRepo;
+  /** Judges a half-bought contract for the read, from stored data (meta#607). */
+  planner: Pick<Planner, "loadContext" | "takenUp">;
 }
 
 /**
@@ -139,7 +143,34 @@ export async function listContractDecisions(deps: ContractDecisionDeps): Promise
   const live = state.getStatus() === "armed" && state.getMode() === "live";
   const contractsOn = knobValues["contract.taskWeight"] > 0;
 
-  return shown.map((row): ContractDecision => {
+  // A half-bought contract (meta#607) is shown as the planner judges it now, for the best ship that may take it: the
+  // figures of the rest as that ship has to buy it. Where no market pays it in time the row's own figures stand, and a
+  // put-off one says so. Stored reads only.
+  const takers = driven.filter((s) => {
+    const pin = rowOf.get(s.symbol)?.pinnedKind ?? null;
+    return pin === null || pin === "contract";
+  });
+  const contexts = new Map<string, ReturnType<Planner["loadContext"]>>();
+  const contextOfSystem = (system: string): ReturnType<Planner["loadContext"]> => {
+    const known = contexts.get(system) ?? storeRead(() => deps.planner.loadContext(system, ships));
+    contexts.set(system, known);
+    return known;
+  };
+  const anew = new Map<string, ContractRecord | null>();
+  for (const row of shown) {
+    if (row.status !== "accepted" || !isHalfBought(row) || takers.length === 0) continue;
+    const record = { ...row, deadline: offers.get(row.contractId)?.terms.deadline };
+    let best: ContractRecord | null = null;
+    for (const ship of takers) {
+      const taken = deps.planner.takenUp(record, ship, clock.now(), await contextOfSystem(ship.nav.systemSymbol));
+      if (taken !== null && (best === null || taken.expectedProfit > best.expectedProfit)) best = taken;
+    }
+    anew.set(row.contractId, best);
+  }
+
+  return shown.map((stored): ContractDecision => {
+    const judgedAnew = anew.get(stored.contractId);
+    const row = judgedAnew ?? stored;
     const workable = row.procurementMarket !== null;
     const base = {
       contractId: row.contractId,
@@ -147,7 +178,7 @@ export async function listContractDecisions(deps: ContractDecisionDeps): Promise
       destinationWaypoint: row.destinationWaypoint,
       units: row.unitsRequired,
       payment: row.totalPayment,
-      expectedCost: workable && Number.isFinite(row.expectedProfit) ? row.totalPayment - row.expectedProfit : null,
+      expectedCost: workable && Number.isFinite(row.expectedProfit) ? paymentAhead(row) - row.expectedProfit : null,
       expectedProfit: Number.isFinite(row.expectedProfit) ? row.expectedProfit : null,
       operatorAccepted: row.operatorAccepted,
     };
@@ -157,6 +188,8 @@ export async function listContractDecisions(deps: ContractDecisionDeps): Promise
       else if (!live) waiting = "not-live";
       else if (allManual) waiting = "manual";
       else if (allPinnedAway) waiting = "pinned-away";
+      // A market that pays it in time ends the wait of a half-bought one before the planner's next look.
+      else if (row.putOffAt !== undefined && !judgedAnew) waiting = "put-off";
       else if (contractBreachesReserveFloor({ contract: row, currentCredits: credits, reserveFloor: knobValues["credit.reserveFloor"] })) {
         waiting = "reserve-floor";
       }

@@ -104,7 +104,8 @@ export async function openBuySpend(db: Db, reserved: readonly string[] = []): Pr
   const { rows } = await db.query<{ spend: string | number }>(
     `SELECT COALESCE(SUM((t.trade_note->>'units')::float8 * COALESCE(
               (t.trade_note->>'price')::float8,
-              (c.total_payment - c.expected_profit) / NULLIF(c.units_required, 0),
+              ((CASE WHEN c.rest_units IS NULL THEN c.total_payment ELSE COALESCE(c.on_fulfilled, c.total_payment) END) - c.expected_profit)
+                / NULLIF(COALESCE(NULLIF(c.rest_units, 0), c.units_required), 0),
               0)), 0) AS spend
        FROM ship_task t LEFT JOIN contract c ON c.contract_id = t.trade_note->>'contractId'
       WHERE t.trade_note->>'action' = 'buy'

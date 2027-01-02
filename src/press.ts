@@ -20,9 +20,10 @@ import {
   type PressIdentity,
 } from "./confirmedCycles";
 import { goneContract } from "./goneContract";
-import { ContractRepo } from "./contractRepo";
+import { isHalfBought } from "./contractFigures";
+import { ContractRepo, type TakeUp } from "./contractRepo";
 import { SELL_PHASES, startContractTask } from "./contractTask";
-import { evaluateShips, heldOf, UNBOUGHT_PHASES, type CopyReads, type EvaluationDeps } from "./evaluation";
+import { asTheGameHasIt, evaluateShips, heldOf, UNBOUGHT_PHASES, type CopyReads, type EvaluationDeps } from "./evaluation";
 import type { Contract, ShipSnapshot } from "./gameClients";
 import { startMiningTask } from "./miningTask";
 import type { FleetScheduler } from "./scheduler";
@@ -89,6 +90,8 @@ interface Decision {
   settled: boolean;
   ship: ShipSnapshot;
   contracts: Map<string, Contract>;
+  /** What a put-off contract is taken up again with (meta#607). */
+  takeUp?: TakeUp;
 }
 
 export function createPress(deps: PressDeps): Press {
@@ -144,6 +147,20 @@ export function createPress(deps: PressDeps): Press {
       : names(evaluation.proposal) || [...evaluation.options, ...(evaluation.offOptions ?? [])].some(names);
     if (!offered) throw new PressRefusal("not-offered");
 
+    if (request.kind === "contract" && !continued) {
+      const row = await deps.evaluation.contracts.get(request.target);
+      if (row !== null && (row.putOffAt !== undefined || isHalfBought(row))) {
+        const { planner } = deps.evaluation;
+        const context = await planner.loadContext(ship.nav.systemSymbol, ships);
+        // The units and deadline as the evaluation judged them.
+        const takeUp = asTheGameHasIt(row, stored.get(request.target), clock.now())
+          .map((r) => planner.takenUp(r, ship, clock.now(), context))
+          .at(0);
+        if (takeUp !== undefined && takeUp !== null) return { ...decision, takeUp };
+        // A half-bought contract never put off goes as its row stands (`scoreContracts`).
+        if (row.putOffAt !== undefined) throw new PressRefusal("not-offered");
+      }
+    }
     return decision;
   }
 
@@ -185,7 +202,7 @@ export function createPress(deps: PressDeps): Press {
     if (request.kind === "mining") return startMiningTask(idle, request.target);
     if (request.kind === "scout") return startScoutTask(idle, request.target);
     const contracts = new ContractRepo(client, deps.clock);
-    const claimed = await contracts.claim(request.target);
+    const claimed = await contracts.claim(request.target, decision.takeUp);
     if (claimed === null) throw new PressRefusal("not-offered");
     const owed = Math.max(owedIn(decision.contracts, request.target) ?? claimed.unitsRequired, 0);
     await contracts.lowerOwedWhileAssigned(request.target, owed);

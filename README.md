@@ -509,9 +509,48 @@ CONTRACT_DELIVER                deliver
 CONTRACT_FULFILL                fulfil, end
 ```
 
-Every purchase for a contract adds its cost to `contract.goods_spent`: the price the game answered, or, after a lost
-answer, the price on the note once the copy shows the goods (no price on the note: nothing is added). It only grows,
-also when the contract goes back and is taken again, and for one accepted by hand. Nothing acts on it yet (meta#607).
+### Never at a loss (meta#607)
+
+A contract ship buys nothing where finishing the contract would lose money. Before the first batch and between batches
+it judges the contract by the units still to buy at the price on the spot and the fuel of the trips left:
+
+- **Nothing bought yet:** the whole contract, over all its loads, against the whole payment. Below 0 nothing is bought.
+- **Goods bought** (`contract.goods_spent` above 0): that money is gone either way, so the rest alone, against what the
+  contract still pays (the payment on fulfilling; the one on accepting is received). Buying goes on only where the rest
+  costs **less** than that, also where the contract as a whole ends in a loss. Goods sold as ordinary cargo meanwhile
+  count as still to buy.
+
+It holds for contracts accepted by hand too. A row without `on_fulfilled` (recorded before this rule, and not listed by
+the game since) is judged on the whole contract.
+
+- **The price.** The first batch of a stop reads the market live (one game call). Later batches take the stored row of
+  that read and judge at the highest of its price, the last price paid and the last one with its rise once more. That is
+  a guess: where it says no, the market is read live once more and that price decides. A stop reads live **at most
+  twice**, counted before each call, so a failed read, a restart or a repeated tick buys no further one. The second read
+  also replaces a first that did not arrive (it failed, or the answer of the purchase after it was lost). With both used,
+  what was paid at this stop stands in for a row that did not keep the read; after a lost answer goods aboard are
+  delivered first, and with nothing paid and no row the ship waits. A market that shows no price
+  for the good is not bought at. So one batch can cost more than judged, where the price jumped since the read: a later
+  batch, or a retry of a failed purchase.
+- **Another market.** The price seen is kept on the contract and stands in for the stored row until that market is read
+  anew. The ship goes to the market with the best result among those it can fly and deliver from before the deadline,
+  judged on stored rows: `contract_market_changed`. Each visit rules its market out, so there is no circle.
+- **Put off.** No such market. Goods already aboard for the contract are **delivered first** (the ship could reach the
+  delivery point in time, or it would not have come to buy), so no unit is bought a second time; the same where buying
+  keeps failing until the task would be given up. Then the contract stays accepted and the ship is free
+  (`contract_put_off`, once, with the price it was judged at and the amount). Any ship takes it up again once stored and
+  seen prices pass the same judgement in time; nothing is reserved for it meanwhile. It waits as `put-off` in the
+  contract list. **It still holds the one free contract place, so no new contract comes until its deadline** if it never
+  pays. Goods stay ordinary cargo only where the contract is over or cannot be delivered in time, or the ship was taken
+  by hand (nothing records whose the goods are once its task is dropped, so another ship buys those units again).
+- **The figures.** Once goods are bought, the row's expected profit and cost are those of the rest
+  (`contract.rest_units`: the units they were judged over), written with every purchase and market change. The contract
+  list and the planner judge such a contract anew for each ship from stored rows; where none pays, the planner still
+  sends a ship, whose look at the price on the spot decides.
+- An offer whose estimate is a loss is not accepted by the autopilot, whatever `contract.minProfitThreshold` says.
+
+`contract.goods_spent` counts every purchase: the price the game answered, or, after a lost answer, the price on the note
+once the copy shows the goods (no price on the note: nothing is added).
 
 ### A contract that can no longer be delivered (meta#601)
 

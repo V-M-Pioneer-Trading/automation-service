@@ -49,6 +49,17 @@ export interface Fault {
   body?: unknown;
 }
 
+/** A market selling IRON_ORE (meta#607): what the game asks there, and the row the store still has of it. */
+export interface WorldMarket {
+  symbol: string;
+  x: number;
+  /** What a unit costs on the spot, and what each purchase adds to it. */
+  price: number;
+  rise: number;
+  stored: number;
+  readAt: string;
+}
+
 export interface Answer {
   status: number;
   body: unknown;
@@ -76,6 +87,12 @@ export class World {
   lastReconciledAt: string = T0.toISOString();
   /** The stored contracts cannot be read (meta#601). */
   contractsUnread = false;
+  /** `MARKET` first; a test adds more, or changes its prices. */
+  readonly markets: WorldMarket[] = [{ symbol: MARKET, x: 0, price: 10, rise: 0, stored: 10, readAt: T0.toISOString() }];
+  /** The markets show no price for the good, on the spot or stored. */
+  unpriced = false;
+  /** Live market reads, in order: each is one game call. */
+  readonly freshReads: string[] = [];
   /** The market's trade volume for IRON_ORE; unset, the stored row shows none. */
   volume: number | undefined;
   credits = 1_000_000;
@@ -180,15 +197,29 @@ export class World {
     if (url === "/systems/X1-TEST/waypoints") {
       return ok({
         data: [
-          { symbol: MARKET, type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
+          ...this.markets.map((m) => ({ symbol: m.symbol, type: "PLANET", x: m.x, y: 0, traits: [{ symbol: "MARKETPLACE" }] })),
           { symbol: BELT, type: this.fieldType, x: 10, y: 0, traits: [] },
           { symbol: DEST, type: "PLANET", x: 20, y: 0, traits: [] },
         ],
       });
     }
-    const market = { symbol: MARKET, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 50, purchasePrice: 10, ...(this.volume === undefined ? {} : { tradeVolume: this.volume }) }] };
-    if (url.startsWith("/waypoints/")) return ok(market);
-    if (url === "/systems/X1-TEST/markets") return ok({ systemSymbol: "X1-TEST", markets: [market] });
+    const row = (m: WorldMarket) => ({
+      symbol: m.symbol,
+      readAt: m.readAt,
+      exchange: [{ symbol: "FUEL" }],
+      tradeGoods: this.unpriced ? [] : [{ symbol: "IRON_ORE", sellPrice: 50, purchasePrice: m.stored, ...(this.volume === undefined ? {} : { tradeVolume: this.volume }) }],
+    });
+    if (url.startsWith("/waypoints/")) {
+      const symbol = url.split("/")[2];
+      const market = this.markets.find((m) => m.symbol === symbol) ?? this.markets[0];
+      if (req.url.includes("forceRefresh=true")) {
+        this.freshReads.push(symbol);
+        market.stored = market.price;
+        market.readAt = this.clock.now().toISOString();
+      }
+      return ok(row(market));
+    }
+    if (url === "/systems/X1-TEST/markets") return ok({ systemSymbol: "X1-TEST", markets: this.markets.map(row) });
     if (url === "/copy/reconcile") return ok({ lastReconciledAt: T0.toISOString() });
     const contract = /^\/contracts\/([^/]+)\/(\w+)$/.exec(url);
     if (contract !== null) return this.playContract(contract[1], contract[2], sent);
@@ -260,11 +291,15 @@ export class World {
         this.load(ship, ship.cargo.units - (sent.units ?? 0));
         this.unitsSold += sent.units ?? 0;
         return ok({ data: { transaction: { totalPrice: (sent.units ?? 0) * 50 } } });
-      case "purchase":
+      case "purchase": {
         this.load(ship, ship.cargo.units + (sent.units ?? 0));
         this.unitsBought += sent.units ?? 0;
-        if (this.chargesPurchases) this.credits -= (sent.units ?? 0) * 10;
-        return ok({ data: { transaction: { totalPrice: (sent.units ?? 0) * 10 } } });
+        const market = this.markets.find((m) => m.symbol === ship.nav.waypointSymbol) ?? this.markets[0];
+        const totalPrice = (sent.units ?? 0) * market.price;
+        market.price += market.rise;
+        if (this.chargesPurchases) this.credits -= totalPrice;
+        return ok({ data: { transaction: { totalPrice } } });
+      }
       default:
         return { status: 404, body: { error: "not found" } };
     }
