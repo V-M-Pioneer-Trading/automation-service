@@ -442,6 +442,50 @@ describe("the ship proposal (meta#518)", () => {
     expect(await read()).toEqual(none("reserve-floor", drone()));
   });
 
+  // The drone at 8 000 over a floor of 5 000. "worthless": nothing to buy, and no more than its advance. "too dear":
+  // goods for more than the balance, and again no more than its advance.
+  const CONTRACTS = {
+    none: null,
+    worthless: { totalPayment: 1000, onFulfilled: 0, expectedProfit: 1000 },
+    "too dear": { totalPayment: 3_000_000, onFulfilled: 1_000_000, expectedProfit: 1_000_000 },
+  } as const;
+  it.each([
+    // credits, field, contract, answer
+    [12_999, "free", "none", "reserve-floor"],
+    [12_999, "free", "worthless", "reserve-floor"],
+    [12_999, "free", "too dear", "reserve-floor"],
+    [12_999, "held", "none", "no-free-work"],
+    [12_999, "held", "worthless", "no-free-work"],
+    [12_999, "held", "too dear", "no-free-work"],
+    [13_000, "free", "none", "proposed"],
+    [13_000, "free", "worthless", "no-free-work"],
+    [13_000, "free", "too dear", "proposed"],
+    [13_000, "held", "none", "no-free-work"],
+    [13_000, "held", "worthless", "no-free-work"],
+    [13_000, "held", "too dear", "no-free-work"],
+    [1_000_000, "free", "none", "proposed"],
+    [1_000_000, "free", "worthless", "no-free-work"],
+    [1_000_000, "free", "too dear", "proposed"],
+    [1_000_000, "held", "none", "no-free-work"],
+    [1_000_000, "held", "worthless", "no-free-work"],
+    [1_000_000, "held", "too dear", "no-free-work"],
+  ] as const)("credits %i, field %s, contract %s: %s", async (balance, field, offered, expected) => {
+    credits = balance;
+    const terms = CONTRACTS[offered];
+    if (terms !== null) {
+      await new ContractRepo(pool, clock).record(contract(terms));
+      offeredByGame();
+    }
+    if (field === "held") {
+      ships = [ship("MINER-1", { mounts: MINER, hold: 15 })];
+      const repo = new ShipTaskRepo(pool, clock);
+      const task = await repo.getOrCreate("MINER-1");
+      await repo.save({ ...task, taskKind: "mining", asteroidWaypoint: "X1-BELT" });
+    }
+    const answer = await read();
+    expect(answer.proposal === null ? answer.reason : "proposed").toBe(expected);
+  });
+
   it("a payback of exactly the knob is refused", async () => {
     await setKnob("cycle.overheadHoursPrior", 0.8); // 1 h a cycle: 1000 an hour, 8 h
     await setKnob("ship.maxPaybackHours", 8);
