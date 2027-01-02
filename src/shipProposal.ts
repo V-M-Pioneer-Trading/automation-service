@@ -1,7 +1,7 @@
 import type { Clock } from "./clock";
 import type { ContractRepo } from "./contractRepo";
-import type { GameReads, ShipSnapshot, ShipyardShip } from "./gameClients";
-import type { MarketIntelRepo } from "./marketIntelRepo";
+import { logFailure } from "./failureDetail";
+import { UpstreamCallError, type GameReads, type ShipSnapshot, type ShipyardShip } from "./gameClients";
 import { contextOf, type HeldTargets, type Planner, type ProposedWork, type SystemMap } from "./planner";
 import { claimedMarkets } from "./scoutTask";
 import { floorCredits } from "./scoring";
@@ -16,13 +16,19 @@ import { isIdle } from "./shipTaskRepo";
  * waypoints and stored markets, one stored shipyard read per yard there, and one contracts read while one is accepted.
  */
 
-/** Why there is no proposal. The last four are in the order the checks are made; the one a type got furthest to is told. */
-export type ProposalReason = "reset-unknown" | "no-prices" | "reserve-floor" | "nothing-earns" | "payback-too-long" | "payback-after-reset";
-
-const CHECKS = ["reserve-floor", "nothing-earns", "payback-too-long", "payback-after-reset"] as const;
+/** Why there is no proposal. Of a type that would earn, the rules are the floor, the payback and the reset, in this order. */
+export type ProposalReason =
+  | "reset-unknown"
+  | "stores-unreadable"
+  | "no-yard"
+  | "no-prices"
+  | "no-free-work"
+  | "reserve-floor"
+  | "payback-too-long"
+  | "reset-too-near";
 
 export interface ShipProposal {
-  type: string;
+  shipType: string;
   name: string;
   yard: string;
   price: number;
@@ -32,16 +38,27 @@ export interface ShipProposal {
   creditsPerHour: number;
   paybackHours: number;
   maxPaybackHours: number;
+  credits: number;
   creditsAfter: number;
   reserveFloor: number;
   /** The game's predicted next reset, before which the price is earned back. */
-  nextReset: string;
+  resetAt: string;
+}
+
+/** The type that would pay back soonest and the rule it fails (`reason`). */
+export interface NearestShip {
+  shipType: string;
+  yard: string;
+  price: number;
+  paybackHours: number;
 }
 
 export interface ShipProposalAnswer {
   proposal: ShipProposal | null;
   /** Set exactly when `proposal` is null. */
   reason: ProposalReason | null;
+  /** Set with `reserve-floor`, `payback-too-long` and `reset-too-near`. */
+  nearest: NearestShip | null;
 }
 
 export interface ShipProposalDeps {
@@ -49,7 +66,6 @@ export interface ShipProposalDeps {
   planner: Planner;
   tasks: ShipTaskRepo;
   contracts: ContractRepo;
-  marketIntel: MarketIntelRepo;
   clock: Clock;
   /** The game's predicted next reset; null while unknown. */
   nextReset: () => Date | null;
@@ -64,7 +80,7 @@ interface Offer {
 
 const HOUR_MS = 3_600_000;
 const round = (value: number): number => Math.round(value * 100) / 100;
-const none = (reason: ProposalReason): ShipProposalAnswer => ({ proposal: null, reason });
+const none = (reason: ProposalReason, nearest: NearestShip | null = null): ShipProposalAnswer => ({ proposal: null, reason, nearest });
 
 /** The ship the yard would deliver: at the yard, full tank, empty hold. No mounts listed is no mounts. */
 function shipOnOffer({ systemSymbol, yard, entry }: Offer): ShipSnapshot {
@@ -87,10 +103,12 @@ function shipOnOffer({ systemSymbol, yard, entry }: Offer): ShipSnapshot {
   };
 }
 
-async function storedOffers(clients: GameReads, systems: ReadonlyMap<string, SystemMap>): Promise<Offer[]> {
+/** The offers of every yard in `systems`; null where there is no yard to ask. */
+async function storedOffers(clients: GameReads, systems: ReadonlyMap<string, SystemMap>): Promise<Offer[] | null> {
   const yards = [...systems].flatMap(([systemSymbol, { waypoints }]) =>
     waypoints.filter((w) => w.traits.some((t) => t.symbol === "SHIPYARD")).map((w) => ({ systemSymbol, yard: w.symbol }))
   );
+  if (yards.length === 0) return null;
   const read = await Promise.all(
     yards.map(async ({ systemSymbol, yard }) => {
       const stored = await clients.getStoredShipyard(yard);
@@ -100,8 +118,19 @@ async function storedOffers(clients: GameReads, systems: ReadonlyMap<string, Sys
   return read.flat().filter((o) => typeof o.entry.type === "string" && o.entry.purchasePrice > 0);
 }
 
+/** A store that does not answer is an answer of its own, never "nothing to buy". */
 export async function readShipProposal(deps: ShipProposalDeps): Promise<ShipProposalAnswer> {
-  const { clients, planner, tasks, contracts, marketIntel, clock } = deps;
+  try {
+    return await proposalFrom(deps);
+  } catch (err) {
+    if (!(err instanceof UpstreamCallError)) throw err;
+    logFailure("ship_proposal_read_error", err);
+    return none("stores-unreadable");
+  }
+}
+
+async function proposalFrom(deps: ShipProposalDeps): Promise<ShipProposalAnswer> {
+  const { clients, planner, tasks, contracts, clock } = deps;
   const nextReset = deps.nextReset();
   if (nextReset === null) return none("reset-unknown");
 
@@ -112,19 +141,15 @@ export async function readShipProposal(deps: ShipProposalDeps): Promise<ShipProp
   const maps = await Promise.all(needed.map((s) => planner.loadSystem(s)));
   const systems = new Map(needed.map((s, i) => [s, maps[i]]));
   const offers = await storedOffers(clients, systems);
+  if (offers === null) return none("no-yard");
   if (offers.length === 0) return none("no-prices");
 
-  const [shared, rows, accepted, intel] = await Promise.all([
-    planner.loadShared(fleet),
-    tasks.listAll(),
-    contracts.listAccepted(),
-    marketIntel.getAll(),
-  ]);
+  const [shared, rows, accepted] = await Promise.all([planner.loadShared(fleet), tasks.listAll(), contracts.listAccepted()]);
   const now = clock.now();
-  const deliverable = await planner.stillDeliverable(accepted, now);
+  const deliverable = await planner.deliverable(accepted, now);
   const contexts = new Map([...systems].map(([symbol, map]) => [symbol, contextOf(symbol, map, shared)]));
 
-  // What the fleet holds: the target of every task, then the place each idle ship would take now.
+  // What the fleet holds: the target of every task, then the place each idle ship would earn at now.
   const held: HeldTargets = { fields: new Set(), contracts: new Set() };
   const taskOf = new Map(rows.map((t) => [t.shipSymbol, t]));
   const flown = fleet.filter((s) => taskOf.get(s.symbol)?.manual !== true);
@@ -138,59 +163,51 @@ export async function readShipProposal(deps: ShipProposalDeps): Promise<ShipProp
     const task = taskOf.get(ship.symbol);
     const context = contexts.get(ship.nav.systemSymbol);
     if (context === undefined || (task !== undefined && !isIdle(task))) continue;
-    planner.holdNextTarget({
-      ship,
-      pin: task?.pinnedKind ?? null,
-      context,
-      accepted: deliverable,
-      marketIntel: intel,
-      claimedMarkets: claimedMarkets(rows, ship.symbol, fleet),
-      held,
-      now,
-    });
+    planner.holdNextTarget({ ship, pin: task?.pinnedKind ?? null, context, accepted: deliverable, held, now });
   }
 
   const reserveFloor = shared.knobs["credit.reserveFloor"];
   const maxPaybackHours = shared.knobs["ship.maxPaybackHours"];
-  let furthest = 0;
-  const failed = (check: (typeof CHECKS)[number]): [] => {
-    furthest = Math.max(furthest, CHECKS.indexOf(check));
-    return [];
-  };
-  const found = offers.flatMap((offer) => {
+  /** Every type that would earn, with the rule it fails. One that earns nothing is none of them. */
+  const earning = offers.flatMap((offer) => {
     const context = contexts.get(offer.systemSymbol);
     if (context === undefined) return [];
     const price = offer.entry.purchasePrice;
-    if (floorCredits(context) - price < reserveFloor) return failed("reserve-floor");
-    const work = planner.newShipWork({
-      ship: shipOnOffer(offer),
-      fleet,
-      context: { ...context, credits: context.credits - price },
-      accepted: deliverable,
-      held,
-      now,
-    });
-    if (work === null) return failed("nothing-earns");
+    const ship = shipOnOffer(offer);
+    const workWith = (credits: number) => planner.newShipWork({ ship, fleet, context: { ...context, credits }, accepted: deliverable, held, now });
+    // With money no object, so that a type the floor refuses still has its payback.
+    const unbounded = workWith(Number.POSITIVE_INFINITY);
+    if (unbounded === null) return [];
+    const affordable = floorCredits(context) - price >= reserveFloor ? workWith(context.credits - price) : null;
+    const work = affordable ?? unbounded;
     const paybackHours = price / work.creditsPerHour;
-    if (paybackHours >= maxPaybackHours) return failed("payback-too-long");
-    if (now.getTime() + paybackHours * HOUR_MS >= nextReset.getTime()) return failed("payback-after-reset");
-    return [{ offer, work, paybackHours }];
+    let failed: ProposalReason | null = null;
+    if (affordable === null) failed = "reserve-floor";
+    else if (paybackHours >= maxPaybackHours) failed = "payback-too-long";
+    else if (now.getTime() + paybackHours * HOUR_MS >= nextReset.getTime()) failed = "reset-too-near";
+    return [{ offer, work, paybackHours, failed }];
   });
-  found.sort(
+  earning.sort(
     (a, b) =>
       a.paybackHours - b.paybackHours ||
       a.offer.entry.purchasePrice - b.offer.entry.purchasePrice ||
       `${a.offer.yard} ${a.offer.entry.type}`.localeCompare(`${b.offer.yard} ${b.offer.entry.type}`)
   );
-  const best = found.at(0);
-  if (best === undefined) return none(CHECKS[furthest]);
+  const best = earning.find((e) => e.failed === null);
+  if (best === undefined) {
+    const nearest = earning.at(0);
+    if (nearest?.failed == null) return none("no-free-work");
+    const { offer, paybackHours } = nearest;
+    return none(nearest.failed, { shipType: offer.entry.type, yard: offer.yard, price: offer.entry.purchasePrice, paybackHours: round(paybackHours) });
+  }
 
   const { offer, work, paybackHours } = best;
   const { creditsPerHour, ...shown } = work;
   return {
     reason: null,
+    nearest: null,
     proposal: {
-      type: offer.entry.type,
+      shipType: offer.entry.type,
       name: offer.entry.name ?? offer.entry.type,
       yard: offer.yard,
       price: offer.entry.purchasePrice,
@@ -199,9 +216,10 @@ export async function readShipProposal(deps: ShipProposalDeps): Promise<ShipProp
       creditsPerHour: round(creditsPerHour),
       paybackHours: round(paybackHours),
       maxPaybackHours,
+      credits: shared.credits,
       creditsAfter: shared.credits - offer.entry.purchasePrice,
       reserveFloor,
-      nextReset: nextReset.toISOString(),
+      resetAt: nextReset.toISOString(),
     },
   };
 }

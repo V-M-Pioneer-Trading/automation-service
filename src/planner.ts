@@ -179,7 +179,7 @@ type Choice = NonNullable<ReturnType<typeof chooseTarget>>;
  * that starts a kind gives it its function here**, and scores it in `scoreKinds` and `chooseTarget`.
  */
 export const EARNS: Record<TaskKind, ((choice: Choice, context: DecisionContext) => NewShipWork | null) | "earns-nothing" | "not-started"> = {
-  mining: (choice, { knobs }) => {
+  mining: (choice, { knobs, model }) => {
     if (choice.kind !== "mine") return null;
     const { waypoint, score, creditsPerCycleSource } = choice.mine;
     return {
@@ -190,7 +190,7 @@ export const EARNS: Record<TaskKind, ((choice: Choice, context: DecisionContext)
       to: null,
       good: null,
       creditsPerHour: score / knobs["mine.taskWeight"],
-      basis: creditsPerCycleSource === "prior" ? "assumed" : "measured",
+      basis: basisOf(creditsPerCycleSource === "prior" ? "prior" : "measured", model.provenance.speed, model.provenance.overhead),
       paysAtMost: null,
     };
   },
@@ -204,8 +204,9 @@ export const EARNS: Record<TaskKind, ((choice: Choice, context: DecisionContext)
       to: record.destinationWaypoint,
       good: record.tradeSymbol,
       creditsPerHour: score / knobs["contract.taskWeight"],
-      basis: model.provenance.speed === "measured" ? "measured" : "assumed",
-      paysAtMost: round(expectedProfit, 0),
+      basis: basisOf(model.provenance.speed, model.provenance.transactOverhead, model.provenance.fuel),
+      // What is still to come: the advance is already in the balance.
+      paysAtMost: record.restUnits === undefined ? (record.onFulfilled ?? record.totalPayment) : expectedProfit,
     };
   },
   scout: "earns-nothing",
@@ -217,17 +218,18 @@ export const EARNS: Record<TaskKind, ((choice: Choice, context: DecisionContext)
   trade: "not-started",
 };
 
-const mean = (values: number[]): number | null => (values.length === 0 ? null : values.reduce((a, b) => a + b, 0) / values.length);
+/** "assumed" as soon as one figure of a score is still a knob's prior. */
+const basisOf = (...figures: (string | undefined)[]): "measured" | "assumed" => (figures.includes("prior") ? "assumed" : "measured");
 
 /**
- * The model as a ship with less hold or a slower engine than the fleet's miners would get it (meta#518). The calibration
- * knows neither, so a better ship is not credited: the factors only lower.
+ * The model as a ship with less hold than the fleet's biggest miner, or a slower engine than its fastest ship, would get
+ * it (meta#518). The mining score knows neither, so a better ship is not credited: the factors only lower.
  */
 function modelFor(model: ScoringModel, ship: ShipSnapshot, fleet: readonly ShipSnapshot[]): ScoringModel {
   const miners = fleet.filter((s) => s.cargo.capacity > 0 && cannotDo(s, "mining") === null);
-  const below = (own: number | undefined, typical: number | null): number => (typical === null || own === undefined ? 1 : Math.min(1, own / typical));
-  const hold = below(ship.cargo.capacity, mean(miners.map((s) => s.cargo.capacity)));
-  const speed = below(ship.engine?.speed, mean(miners.flatMap((s) => (s.engine?.speed === undefined ? [] : [s.engine.speed]))));
+  const below = (own: number | undefined, best: number[]): number => (best.length === 0 || own === undefined ? 1 : Math.min(1, own / Math.max(...best)));
+  const hold = below(ship.cargo.capacity, miners.map((s) => s.cargo.capacity));
+  const speed = below(ship.engine?.speed, fleet.flatMap((s) => (s.engine?.speed === undefined ? [] : [s.engine.speed])));
   return {
     ...model,
     speedUnitsPerHour: model.speedUnitsPerHour * speed,
@@ -295,6 +297,8 @@ export interface DecisionContext {
   committedCredits: number;
   knobs: KnobValues;
   model: ScoringModel;
+  /** Set for a ship not yet bought (meta#518): mining fuel is not held against the floor. */
+  fuelAboard?: boolean;
 }
 
 /**
@@ -458,7 +462,9 @@ function miningCandidate(ship: ShipSnapshot, context: DecisionContext, asteroid:
     estimatedFuelCost,
     ...cycleWorth(model, asteroid),
     score,
-    breachesReserveFloor: breachesReserveFloor({ currentCredits: floorCredits(context), estimatedCost: estimatedFuelCost, reserveFloor: knobs["credit.reserveFloor"] }),
+    breachesReserveFloor:
+      context.fuelAboard !== true &&
+      breachesReserveFloor({ currentCredits: floorCredits(context), estimatedCost: estimatedFuelCost, reserveFloor: knobs["credit.reserveFloor"] }),
   };
 }
 
@@ -758,21 +764,38 @@ export class Planner {
    * one lost tick is cheaper than a purchase for an expired one. Nothing is written, so the next tick asks again.
    */
   async stillDeliverable(accepted: ContractRecord[], now: Date): Promise<ContractRecord[]> {
-    if (accepted.length === 0) return accepted;
-    let offered: Contract[];
     try {
-      offered = await this.clients.getContracts();
+      return await this.deliverable(accepted, now);
     } catch (err) {
       logFailure("planner_assignment_contracts_error", err);
       return [];
     }
+  }
+
+  /** `stillDeliverable` for a caller that must not take a failed read for "no contract" (meta#518). */
+  async deliverable(accepted: ContractRecord[], now: Date): Promise<ContractRecord[]> {
+    if (accepted.length === 0) return accepted;
+    const offered: Contract[] = await this.clients.getContracts();
     const deadlines = new Map(offered.map((c) => [c.id, c.terms.deadline]));
     return deliverableRows(accepted, offered, now).map((r) => ({ ...r, deadline: deadlines.get(r.contractId) }));
   }
 
   /**
-   * The best work a ship that does not exist yet would find free (meta#518), by the planner's own `scoreKinds` and
-   * `chooseTarget`; null where that earns nothing. `context.credits` is what would be left after buying it. Pure.
+   * What `ship` would take of the work nobody holds, by the planner's own `scoreKinds` and `chooseTarget`, scouting
+   * aside: it earns nothing, so it never stands in the way of work that does (meta#518).
+   */
+  private freeChoice(ship: ShipSnapshot, pin: TaskKind | null, context: DecisionContext, accepted: ContractRecord[], held: HeldTargets, now: Date) {
+    const free = { ...context, sites: new Map([...context.sites].filter(([waypoint]) => !held.fields.has(waypoint))) };
+    const open = accepted.filter((c) => !held.contracts.has(c.contractId));
+    const scored = this.scoreKinds(ship, now, free, open, [], new Set());
+    // Every kind by name: one added to `ScoredKinds` does not compile until it has its line here.
+    const earning: Required<ScoredKinds> = { mining: scored.mining, contract: scored.contract, scout: null };
+    return chooseTarget(earning, ship, pin);
+  }
+
+  /**
+   * The best work a ship that does not exist yet would find free (meta#518); null where that earns nothing. A
+   * hand-accepted contract gives it no priority. `context.credits` is what would be left after buying it. Pure.
    */
   newShipWork(params: {
     ship: ShipSnapshot;
@@ -783,36 +806,28 @@ export class Planner {
     now: Date;
   }): NewShipWork | null {
     const { ship, fleet, accepted, held, now } = params;
-    const context = {
-      ...params.context,
-      model: modelFor(params.context.model, ship, fleet),
-      sites: new Map([...params.context.sites].filter(([waypoint]) => !held.fields.has(waypoint))),
-    };
-    const free = accepted.filter((c) => !held.contracts.has(c.contractId));
-    // No scouting: it earns nothing, so it never stands in the way of work that does.
-    const choice = chooseTarget({ mining: this.scoreMining(ship, now, context), contract: this.scoreContracts(free, ship, now, context), scout: null }, ship, null);
+    // The yard hands it over with a full tank, so its first trip costs nothing the floor has to cover.
+    const context: DecisionContext = { ...params.context, model: modelFor(params.context.model, ship, fleet), fuelAboard: true };
+    const unpressed = accepted.map((c) => ({ ...c, operatorAccepted: false }));
+    const choice = this.freeChoice(ship, null, context, unpressed, held, now);
     if (choice === null) return null;
     const entry = EARNS[taskKindOf(choice.kind)];
     const work = typeof entry === "function" ? entry(choice, context) : null;
-    // A hand-accepted contract is chosen whatever its score (meta#193), and a kind weighted 0 scores 0.
+    // A kind weighted 0 scores 0.
     return work !== null && Number.isFinite(work.creditsPerHour) && work.creditsPerHour > 0 ? work : null;
   }
 
-  /** Holds for `held` what an idle ship would take now (meta#518): the next ship is counted on for something else. */
+  /** Holds for `held` what an idle ship would earn at (meta#518): the next ship is counted on for something else. */
   holdNextTarget(params: {
     ship: ShipSnapshot;
     pin: TaskKind | null;
     context: DecisionContext;
     accepted: ContractRecord[];
-    marketIntel: MarketIntel[];
-    claimedMarkets: ReadonlySet<string>;
     held: HeldTargets;
     now: Date;
   }): void {
-    const { ship, pin, accepted, held, now } = params;
-    const context = { ...params.context, sites: new Map([...params.context.sites].filter(([waypoint]) => !held.fields.has(waypoint))) };
-    const free = accepted.filter((c) => !held.contracts.has(c.contractId));
-    const choice = chooseTarget(this.scoreKinds(ship, now, context, free, params.marketIntel, params.claimedMarkets), ship, pin);
+    const { ship, pin, context, accepted, held, now } = params;
+    const choice = this.freeChoice(ship, pin, context, accepted, held, now);
     if (choice?.kind === "mine") held.fields.add(choice.target);
     if (choice?.kind === "contract") held.contracts.add(choice.target);
   }

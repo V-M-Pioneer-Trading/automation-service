@@ -366,7 +366,6 @@ export function createApp(options: AppOptions) {
               planner,
               tasks,
               contracts,
-              marketIntel,
               clock,
               nextReset: () => universeResetWatcher?.nextReset() ?? null,
             })
@@ -513,6 +512,9 @@ export function createApp(options: AppOptions) {
   };
   app.use(onError);
 
+  /** Test hook: resolves once the reset check's first poll, and with it the predicted next reset, is in. */
+  app.locals.firstResetPoll = () => universeResetWatcher?.firstPoll() ?? Promise.resolve();
+
   // Anomaly detection runs independent of autopilot arm/abort by
   // design, so /autopilot/abort can't stop them — tests that spin up many
   // short-lived apps in one process need an explicit way to stop these
@@ -520,8 +522,6 @@ export function createApp(options: AppOptions) {
   // ticking against (and polluting) a later test's freshly-truncated tables.
   // Deliberately does NOT stop the fleet scheduler — that IS tied to
   // arm/abort, so a test that configures mining should POST /autopilot/abort.
-  /** Test hook: resolves once the reset check's first poll, and with it the predicted next reset, is in. */
-  app.locals.firstResetPoll = () => universeResetWatcher?.firstPoll() ?? Promise.resolve();
   app.locals.stopBackgroundSchedulers = async () => {
     await Promise.all([anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop(), universeResetWatcher?.stop(), keeper?.stop()]);
   };

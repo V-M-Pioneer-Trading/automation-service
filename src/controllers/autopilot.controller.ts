@@ -407,32 +407,21 @@ export class AutopilotController extends Controller {
   /**
    * The ship the autopilot would have the operator buy (meta#518): of every type with a stored price at a yard in a system
    * the fleet is in, the one that pays its price back soonest by the work it would find free; or `reason` why there is
-   * none. Worked out on each read from stores only, with no game call, and nothing is bought or written.
-   * Public, like every read: it uses this service's own machine token for the services' stores, never the caller's header,
-   * and reads wait their turn and share an answer. Served only when the service has a fleet scheduler.
+   * none, with `nearest`, the type that came closest. Worked out on each read from stores only, with no game call, and
+   * nothing is bought or written. A store that does not answer is the reason `stores-unreadable`.
+   * Public, like every read: the caller's header goes nowhere, and reads wait their turn and share an answer. Served only
+   * when the service has a fleet scheduler.
    */
   @Extension("x-auth", "public")
   @Get("ship-proposal")
   @Response<ErrorBody>(404, "the service has no fleet scheduler")
-  @Response<ErrorBody>(502, "a store the read needs did not answer")
-  @Response<ErrorBody>(503, "the stored copy does not exist yet, or too many reads are waiting: then Retry-After says when to ask again")
+  @Response<ErrorBody>(503, "too many reads are waiting: Retry-After says when to ask again")
   public async shipProposal(@Request() req: ExpressRequest): Promise<ShipProposalAnswer> {
     this.setHeader("Cache-Control", "no-store");
     // Never null here: the route is not registered without a scheduler (server.ts).
     const proposal = autopilotOf(req).shipProposal;
     if (proposal === null) throw new HttpError(404, "not found");
-    return await readQueuesOf(req).shipProposal.shared(goneOf(req), async () => {
-      try {
-        return await proposal();
-      } catch (err) {
-        if (err instanceof CopyNotFilledError) throw new HttpError(503, "the stored copy does not exist yet");
-        if (err instanceof UpstreamCallError) {
-          logFailure("ship_proposal_read_error", err);
-          throw new HttpError(502, "a store the read needs did not answer");
-        }
-        throw err;
-      }
-    });
+    return await readQueuesOf(req).shipProposal.shared(goneOf(req), proposal);
   }
 
   /**

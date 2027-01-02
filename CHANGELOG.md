@@ -9,7 +9,7 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 
 ## The ship worth buying (meta#518, the read)
 
-- `GET /autopilot/ship-proposal` (public): the ship type that pays its stored yard price back soonest, by the work it would find free, or why there is none. Nothing is bought: confirming comes later.
+- `GET /autopilot/ship-proposal` (public): the ship type that pays its stored yard price back soonest, by the work it would find free, or why there is none and which type came closest. Nothing is bought: confirming comes later.
 - New knob `ship.maxPaybackHours` (24).
 - Mining and contracts propose. Scouting and construction earn nothing; siphoning and trading are not started yet, so they propose nothing until they are.
 

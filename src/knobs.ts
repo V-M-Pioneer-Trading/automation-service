@@ -184,11 +184,11 @@ export const KNOB_DEFINITIONS = [
     name: "ship.maxPaybackHours",
     class: "policy",
     default: 24,
-    min: 0,
-    max: 720,
+    min: 1,
+    max: 336,
     description:
       "A ship is proposed for purchase only when what it would earn pays its price back in fewer hours than this " +
-      "(meta#518). 0 proposes nothing. Nothing is ever bought without the operator.",
+      "(meta#518). Nothing is ever bought without the operator.",
   },
   {
     name: "mine.failureRetryLimit",

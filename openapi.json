@@ -2121,7 +2121,7 @@
       },
       "ShipProposal": {
         "properties": {
-          "type": {
+          "shipType": {
             "type": "string"
           },
           "name": {
@@ -2154,6 +2154,10 @@
             "type": "number",
             "format": "double"
           },
+          "credits": {
+            "type": "number",
+            "format": "double"
+          },
           "creditsAfter": {
             "type": "number",
             "format": "double"
@@ -2162,13 +2166,13 @@
             "type": "number",
             "format": "double"
           },
-          "nextReset": {
+          "resetAt": {
             "type": "string",
             "description": "The game's predicted next reset, before which the price is earned back."
           }
         },
         "required": [
-          "type",
+          "shipType",
           "name",
           "yard",
           "price",
@@ -2177,9 +2181,10 @@
           "creditsPerHour",
           "paybackHours",
           "maxPaybackHours",
+          "credits",
           "creditsAfter",
           "reserveFloor",
-          "nextReset"
+          "resetAt"
         ],
         "type": "object",
         "additionalProperties": true
@@ -2188,13 +2193,42 @@
         "type": "string",
         "enum": [
           "reset-unknown",
+          "stores-unreadable",
+          "no-yard",
           "no-prices",
+          "no-free-work",
           "reserve-floor",
-          "nothing-earns",
           "payback-too-long",
-          "payback-after-reset"
+          "reset-too-near"
         ],
-        "description": "Why there is no proposal. The last four are in the order the checks are made; the one a type got furthest to is told."
+        "description": "Why there is no proposal. Of a type that would earn, the rules are the floor, the payback and the reset, in this order."
+      },
+      "NearestShip": {
+        "description": "The type that would pay back soonest and the rule it fails (`reason`).",
+        "properties": {
+          "shipType": {
+            "type": "string"
+          },
+          "yard": {
+            "type": "string"
+          },
+          "price": {
+            "type": "number",
+            "format": "double"
+          },
+          "paybackHours": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "shipType",
+          "yard",
+          "price",
+          "paybackHours"
+        ],
+        "type": "object",
+        "additionalProperties": true
       },
       "ShipProposalAnswer": {
         "properties": {
@@ -2214,11 +2248,21 @@
             ],
             "nullable": true,
             "description": "Set exactly when `proposal` is null."
+          },
+          "nearest": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/NearestShip"
+              }
+            ],
+            "nullable": true,
+            "description": "Set with `reserve-floor`, `payback-too-long` and `reset-too-near`."
           }
         },
         "required": [
           "proposal",
-          "reason"
+          "reason",
+          "nearest"
         ],
         "type": "object",
         "additionalProperties": true
@@ -3300,18 +3344,8 @@
               }
             }
           },
-          "502": {
-            "description": "a store the read needs did not answer",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "503": {
-            "description": "the stored copy does not exist yet, or too many reads are waiting: then Retry-After says when to ask again",
+            "description": "too many reads are waiting: Retry-After says when to ask again",
             "content": {
               "application/json": {
                 "schema": {
@@ -3321,7 +3355,7 @@
             }
           }
         },
-        "description": "The ship the autopilot would have the operator buy (meta#518): of every type with a stored price at a yard in a system\nthe fleet is in, the one that pays its price back soonest by the work it would find free; or `reason` why there is\nnone. Worked out on each read from stores only, with no game call, and nothing is bought or written.\nPublic, like every read: it uses this service's own machine token for the services' stores, never the caller's header,\nand reads wait their turn and share an answer. Served only when the service has a fleet scheduler.",
+        "description": "The ship the autopilot would have the operator buy (meta#518): of every type with a stored price at a yard in a system\nthe fleet is in, the one that pays its price back soonest by the work it would find free; or `reason` why there is\nnone, with `nearest`, the type that came closest. Worked out on each read from stores only, with no game call, and\nnothing is bought or written. A store that does not answer is the reason `stores-unreadable`.\nPublic, like every read: the caller's header goes nowhere, and reads wait their turn and share an answer. Served only\nwhen the service has a fleet scheduler.",
         "tags": [
           "autopilot"
         ],

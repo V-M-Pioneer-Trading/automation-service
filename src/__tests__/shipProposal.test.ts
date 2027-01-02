@@ -4,7 +4,7 @@ import type { Pool } from "pg";
 import { ContractRepo, type ContractRecord } from "../contractRepo";
 import { createPool, migrate } from "../db";
 import { ShipTaskRepo } from "../shipTaskRepo";
-import { EARNS, Planner } from "../planner";
+import { EARNS } from "../planner";
 import { createApp } from "../server";
 import { createExpressAuth } from "@v-m-pioneer-trading/clerk-client";
 import { inProcessIntrospector, MACHINE_TOKEN } from "../testSupport/authTokens";
@@ -51,7 +51,7 @@ const offer = (type: string, price: number, overrides: { mounts?: string[]; hold
 });
 
 interface Proposal {
-  type: string;
+  shipType: string;
   name: string;
   yard: string;
   price: number;
@@ -60,13 +60,15 @@ interface Proposal {
   creditsPerHour: number;
   paybackHours: number;
   maxPaybackHours: number;
+  credits: number;
   creditsAfter: number;
   reserveFloor: number;
-  nextReset: string;
+  resetAt: string;
 }
 interface Answer {
   proposal: Proposal | null;
   reason: string | null;
+  nearest: { shipType: string; yard: string; price: number; paybackHours: number } | null;
 }
 
 describe("the ship proposal (meta#518)", () => {
@@ -82,6 +84,7 @@ describe("the ship proposal (meta#518)", () => {
   let readAtHeader: boolean;
   let waypoints: ReturnType<typeof waypoint>[];
   let shipyardStatus: number;
+  let contractsStatus: number;
 
   beforeAll(async () => {
     pool = createPool(databaseUrl());
@@ -106,6 +109,7 @@ describe("the ship proposal (meta#518)", () => {
     gameContracts = [];
     readAtHeader = true;
     shipyardStatus = 200;
+    contractsStatus = 200;
     // The yard and the only market at x=0, the field at x=10: a mining cycle is 20 units and 1.2 h.
     waypoints = [
       waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE", "SHIPYARD"]),
@@ -117,7 +121,7 @@ describe("the ship proposal (meta#518)", () => {
       if (req.url === "/status") return { status: 200, body: { state: "HEALTHY", resetDate: "2025-12-28", nextPredictedReset: nextReset } };
       if (req.url === "/copy/ships") return { status: 200, body: ships };
       if (req.url === "/copy/agent") return { status: 200, body: { credits } };
-      if (req.url === "/copy/contracts") return { status: 200, body: gameContracts };
+      if (req.url === "/copy/contracts") return { status: contractsStatus, body: gameContracts };
       if (req.url === "/systems") return { status: 200, body: { data: [{ symbol: "X1", charted: true }, { symbol: "X9", charted: true }] } };
       if (req.url === "/systems/X1/waypoints") return { status: 200, body: { data: waypoints } };
       if (req.url === "/systems/X1/markets" && req.headers.authorization === undefined) {
@@ -175,8 +179,9 @@ describe("the ship proposal (meta#518)", () => {
     // 1000 a cycle of 20 units at 100 an hour plus 1 h: 833.33 an hour, 8000 in 9.6 h.
     expect(await read()).toEqual({
       reason: null,
+      nearest: null,
       proposal: {
-        type: "SHIP_MINING_DRONE",
+        shipType: "SHIP_MINING_DRONE",
         name: "ship_mining_drone",
         yard: "X1-HOME",
         price: 8000,
@@ -185,9 +190,10 @@ describe("the ship proposal (meta#518)", () => {
         creditsPerHour: 833.33,
         paybackHours: 9.6,
         maxPaybackHours: 24,
+        credits: 100_000,
         creditsAfter: 92_000,
         reserveFloor: 5000,
-        nextReset: "2026-01-08T00:00:00.000Z",
+        resetAt: "2026-01-08T00:00:00.000Z",
       },
     });
   });
@@ -211,45 +217,72 @@ describe("the ship proposal (meta#518)", () => {
     expect((await read()).proposal?.priceReadAt).toBeNull();
   });
 
+  const none = (reason: string, nearest: Answer["nearest"] = null) => ({ proposal: null, reason, nearest });
+  const drone = (paybackHours = 9.6, price = 8000, shipType = "SHIP_MINING_DRONE") => ({ shipType, yard: "X1-HOME", price, paybackHours });
+  const probe = offer("SHIP_PROBE", 100, { mounts: [], hold: 0 });
+
+  it("no yard in the fleet's systems: no-yard", async () => {
+    waypoints[0] = waypoint("X1-HOME", "PLANET", 0, ["MARKETPLACE"]);
+    expect(await read()).toEqual(none("no-yard"));
+  });
+
   it("no stored price at any yard: no-prices", async () => {
     offers = {};
-    expect(await read()).toEqual({ proposal: null, reason: "no-prices" });
+    expect(await read()).toEqual(none("no-prices"));
   });
 
   it("no predicted reset: reset-unknown", async () => {
     nextReset = undefined;
-    expect(await read()).toEqual({ proposal: null, reason: "reset-unknown" });
+    expect(await read()).toEqual(none("reset-unknown"));
   });
 
-  it("the payback ends after the next reset: payback-after-reset", async () => {
+  it("the payback ends after the next reset: reset-too-near", async () => {
     nextReset = "2026-01-01T09:00:00Z"; // 9 h away, payback 9.6 h
-    expect(await read()).toEqual({ proposal: null, reason: "payback-after-reset" });
+    expect(await read()).toEqual(none("reset-too-near", drone()));
   });
 
   it("a payback at the knob or over it: payback-too-long", async () => {
-    await setKnob("ship.maxPaybackHours", 9.6);
-    expect(await read()).toEqual({ proposal: null, reason: "payback-too-long" });
+    await setKnob("ship.maxPaybackHours", 9);
+    expect(await read()).toEqual(none("payback-too-long", drone()));
   });
 
-  it("the credits left would be under the floor: reserve-floor; at the floor it is proposed", async () => {
-    credits = 12_999;
-    expect(await read()).toEqual({ proposal: null, reason: "reserve-floor" });
-    // At the floor the new ship could not pay for its first trip, so it would stand idle.
+  it("a purchase that ends exactly on the floor is proposed; one credit less is reserve-floor", async () => {
     credits = 13_000;
-    expect(await read()).toEqual({ proposal: null, reason: "nothing-earns" });
-    credits = 13_100;
-    expect((await read()).proposal?.creditsAfter).toBe(5100);
+    expect((await read()).proposal?.creditsAfter).toBe(5000);
+    credits = 12_999;
+    expect(await read()).toEqual(none("reserve-floor", drone()));
   });
 
-  it("no type can do earning work: nothing-earns, and scouting never proposes", async () => {
+  it("a type that earns nothing or pays back later never hides the floor", async () => {
+    credits = 13_000;
+    offers = { "X1-HOME": [probe, offer("SHIP_MINING_DRONE", 20_000)] };
+    expect(await read()).toEqual(none("reserve-floor", drone(24, 20_000)));
+  });
+
+  it("the reason is the rule the shortest payback fails", async () => {
+    await setKnob("ship.maxPaybackHours", 8);
+    credits = 13_000;
+    offers = { "X1-HOME": [offer("SHIP_DEAR", 9000), offer("SHIP_MINING_DRONE", 8000)] };
+    expect(await read()).toEqual(none("payback-too-long", drone()));
+  });
+
+  it("a contract whose goods the credits left cannot buy: reserve-floor", async () => {
+    await new ContractRepo(pool, clock).record(contract({ totalPayment: 100_000, expectedProfit: 50_000 }));
+    offeredByGame();
+    offers = hauler;
+    credits = 90_000; // 40 000 left, the goods cost 50 000
+    expect(await read()).toMatchObject({ proposal: null, reason: "reserve-floor", nearest: { shipType: "SHIP_LIGHT_HAULER" } });
+  });
+
+  it("no type can do earning work: no-free-work, and scouting never proposes", async () => {
     await setKnob("scout.creditsPerRefresh", 1_000_000);
-    offers = { "X1-HOME": [offer("SHIP_PROBE", 100, { mounts: [], hold: 0 })] };
-    expect(await read()).toEqual({ proposal: null, reason: "nothing-earns" });
+    offers = { "X1-HOME": [probe] };
+    expect(await read()).toEqual(none("no-free-work"));
   });
 
   it("a weight of 0 switches a kind off", async () => {
     await setKnob("mine.taskWeight", 0);
-    expect(await read()).toEqual({ proposal: null, reason: "nothing-earns" });
+    expect(await read()).toEqual(none("no-free-work"));
   });
 
   it("the task weight steers the choice between kinds, never the credits per hour", async () => {
@@ -257,9 +290,65 @@ describe("the ship proposal (meta#518)", () => {
     expect((await read()).proposal?.creditsPerHour).toBe(833.33);
   });
 
-  it("the shortest payback wins over the lower price and the higher earnings", async () => {
-    offers = { "X1-HOME": [offer("SHIP_SLOW_DEAR", 9000), offer("SHIP_MINING_DRONE", 8000)] };
-    expect((await read()).proposal?.type).toBe("SHIP_MINING_DRONE");
+  it("the shortest payback wins, over a higher price and over higher earnings", async () => {
+    ships = [ship("MINER-1", { mounts: MINER, hold: 30 })];
+    await new ShipTaskRepo(pool, clock).takeManualControl("MINER-1");
+    // Hold 30 earns 833.33 an hour, hold 15 half of it.
+    offers = { "X1-HOME": [offer("SHIP_SMALL", 8000, { hold: 15 }), offer("SHIP_BIG", 10_000, { hold: 30 })] };
+    expect((await read()).proposal?.shipType).toBe("SHIP_BIG");
+    offers = { "X1-HOME": [offer("SHIP_SMALL", 3000, { hold: 15 }), offer("SHIP_BIG", 10_000, { hold: 30 })] };
+    expect((await read()).proposal?.shipType).toBe("SHIP_SMALL");
+  });
+
+  it("speed and hold are measured against the fastest engine and the largest miner's hold", async () => {
+    ships = [ship("MINER-1", { mounts: MINER, hold: 30, speed: 9 }), ship("MINER-2", { mounts: MINER, hold: 10, speed: 9 }), ship("FAST-1", { speed: 18 })];
+    for (const miner of ["MINER-1", "MINER-2"]) await new ShipTaskRepo(pool, clock).takeManualControl(miner);
+    expect((await read()).proposal?.creditsPerHour).toBe(357.14);
+  });
+
+  it("a hand-accepted contract gives the new ship no priority over better work", async () => {
+    await new ContractRepo(pool, clock).record(contract({ totalPayment: 1000, expectedProfit: -100, operatorAccepted: true }));
+    offeredByGame();
+    expect((await read()).proposal?.work.kind).toBe("mining");
+    await pool.query("UPDATE contract SET expected_profit = 10");
+    expect((await read()).proposal?.work.kind).toBe("mining");
+  });
+
+  it("a contract at a loss the floor would let through earns nothing", async () => {
+    await new ContractRepo(pool, clock).record(contract({ totalPayment: 1000, expectedProfit: -100 }));
+    offeredByGame();
+    offers = hauler;
+    expect(await read()).toEqual(none("no-free-work"));
+  });
+
+  it("a half-bought contract that goes on at a loss earns nothing", async () => {
+    await new ContractRepo(pool, clock).record(contract({ totalPayment: 100, onFulfilled: 100, expectedProfit: -100 }));
+    await pool.query("UPDATE contract SET goods_spent = 500");
+    offeredByGame();
+    offers = hauler;
+    expect(await read()).toEqual(none("no-free-work"));
+  });
+
+  it("a contract a ship's task holds is not free", async () => {
+    await new ContractRepo(pool, clock).record(contract());
+    offeredByGame();
+    offers = hauler;
+    ships = [ship("HAULER-1", { hold: 40 })];
+    const repo = new ShipTaskRepo(pool, clock);
+    const task = await repo.getOrCreate("HAULER-1");
+    await repo.save({ ...task, taskKind: "contract", contractId: "C-1" });
+    // The idle ship would take nothing, so only the task holds it.
+    expect(await read()).toEqual(none("no-free-work"));
+  });
+
+  it("an idle ship holds the place it would earn at, though it would scout first", async () => {
+    await setKnob("scout.creditsPerRefresh", 500);
+    ships = [ship("MINER-1", { mounts: MINER, hold: 15 })];
+    expect(await read()).toEqual(none("no-free-work"));
+    const repo = new ShipTaskRepo(pool, clock);
+    await repo.getOrCreate("MINER-1");
+    await repo.setPin("MINER-1", "scout");
+    expect((await read()).proposal?.work.target).toBe("X1-BELT");
   });
 
   it("a smaller hold and a slower engine than the fleet's miners lower the result; bigger ones do not raise it", async () => {
@@ -276,12 +365,12 @@ describe("the ship proposal (meta#518)", () => {
     const repo = new ShipTaskRepo(pool, clock);
     const task = await repo.getOrCreate("MINER-1");
     await repo.save({ ...task, taskKind: "mining", asteroidWaypoint: "X1-BELT" });
-    expect(await read()).toEqual({ proposal: null, reason: "nothing-earns" });
+    expect(await read()).toEqual(none("no-free-work"));
   });
 
   it("nor does the field an idle ship would take now: the next proposal counts a ship just bought", async () => {
     ships = [ship("MINER-1", { mounts: MINER, hold: 15 })];
-    expect(await read()).toEqual({ proposal: null, reason: "nothing-earns" });
+    expect(await read()).toEqual(none("no-free-work"));
     waypoints.push(waypoint("X1-BELT2", "ASTEROID_FIELD", 20));
     expect((await read()).proposal?.work.target).toBe("X1-BELT2");
   });
@@ -310,18 +399,25 @@ describe("the ship proposal (meta#518)", () => {
     offeredByGame();
     offers = hauler;
     expect((await read()).proposal).toMatchObject({
-      type: "SHIP_LIGHT_HAULER",
-      work: { kind: "contract", target: "C-1", from: "X1-HOME", to: "X1-HOME", good: "IRON_ORE", basis: "assumed", paysAtMost: 59_000 },
+      shipType: "SHIP_LIGHT_HAULER",
+      work: { kind: "contract", target: "C-1", from: "X1-HOME", to: "X1-HOME", good: "IRON_ORE", basis: "assumed", paysAtMost: 60_000 },
       creditsPerHour: 59_000,
       paybackHours: 0.85,
     });
+  });
+
+  it("a contract says the payment still to come, without the advance", async () => {
+    await new ContractRepo(pool, clock).record(contract({ onFulfilled: 45_000 }));
+    offeredByGame();
+    offers = hauler;
+    expect((await read()).proposal?.work.paysAtMost).toBe(45_000);
   });
 
   it("a contract at a loss earns nothing, hand-accepted or not", async () => {
     await new ContractRepo(pool, clock).record(contract({ expectedProfit: -100, operatorAccepted: true }));
     offeredByGame();
     offers = hauler;
-    expect(await read()).toEqual({ proposal: null, reason: "nothing-earns" });
+    expect(await read()).toEqual(none("no-free-work"));
   });
 
   it("a contract an idle ship would take is not free", async () => {
@@ -329,7 +425,7 @@ describe("the ship proposal (meta#518)", () => {
     offeredByGame();
     offers = hauler;
     ships = [ship("HAULER-1", { hold: 40 })];
-    expect(await read()).toEqual({ proposal: null, reason: "nothing-earns" });
+    expect(await read()).toEqual(none("no-free-work"));
   });
 
   it("every kind of task has its word on what a new ship could earn with it", () => {
@@ -342,13 +438,15 @@ describe("the ship proposal (meta#518)", () => {
       siphon: "not-started",
       trade: "not-started",
     });
-    expect(Planner.prototype).toHaveProperty("newShipWork");
   });
 
-  it("an unreadable yard store fails the read, and proposes nothing", async () => {
+  it("an unreadable store proposes nothing and says so", async () => {
     shipyardStatus = 500;
-    const res = await request(await app()).get(URL_READ);
-    expect(res.status).toBe(502);
+    expect(await read()).toEqual(none("stores-unreadable"));
+    shipyardStatus = 200;
+    await new ContractRepo(pool, clock).record(contract());
+    contractsStatus = 500;
+    expect(await read()).toEqual(none("stores-unreadable"));
   });
 
   it("reads at the same time wait their turn and share an answer", async () => {
