@@ -32,6 +32,8 @@ export interface ShipTask {
   constructionUnits?: number | null;
   /** The last price a unit was judged at, for the money those units still cost. */
   constructionPrice?: number | null;
+  /** Times the site refused this load's supply: a 429 or an outage is not one. */
+  constructionRefusals?: number;
   shipSymbol: string;
   taskKind: TaskKind;
   phase: TaskPhase;
@@ -138,6 +140,7 @@ export const idleTask = ({
   constructionSite: _site,
   constructionUnits: _units,
   constructionPrice: _price,
+  constructionRefusals: _refusals,
   ...task
 }: ShipTask): ShipTask => ({
   ...task,
@@ -164,7 +167,7 @@ export const idleTask = ({
 const TASK_COLUMNS = `ship_symbol, task_kind, phase, waiting_until, survey, trade_symbol, market_waypoint,
        asteroid_waypoint, failure_count, unrelated_failure_count, contract_id, destination_waypoint, units_delivered,
        cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind, cycle_id, cycle_began_at, paid_unit_price, prev_unit_price, stop_read_at, stop_reads, stop_seen_at,
-       construction_site, construction_units, construction_price`;
+       construction_site, construction_units, construction_price, construction_refusals`;
 
 interface TaskRow extends QueryResultRow {
   ship_symbol: string;
@@ -197,6 +200,7 @@ interface TaskRow extends QueryResultRow {
   construction_site: string | null;
   construction_units: number | null;
   construction_price: number | null;
+  construction_refusals: number;
 }
 
 function rowToTask(row: TaskRow): ShipTask {
@@ -223,6 +227,7 @@ function rowToTask(row: TaskRow): ShipTask {
     ...(row.construction_site === null ? {} : { constructionSite: row.construction_site }),
     ...(row.construction_units === null ? {} : { constructionUnits: row.construction_units }),
     ...(row.construction_price === null ? {} : { constructionPrice: row.construction_price }),
+    ...(row.construction_refusals === 0 ? {} : { constructionRefusals: row.construction_refusals }),
     cycleStartedAt: row.cycle_started_at,
     cycleRevenue: Number(row.cycle_revenue),
     cycleTravelDistance: Number(row.cycle_travel_distance),
@@ -329,7 +334,7 @@ export class ShipTaskRepo {
            prev_unit_price = $22, stop_read_at = $23, stop_reads = $24, stop_seen_at = $25, construction_site = CASE
              WHEN $8::text IS NULL AND $10::text IS NULL THEN CASE WHEN manual OR pinned_kind IS NOT NULL THEN NULL ELSE $26::text END
              WHEN $2 = 'construction' THEN $26::text
-           END, construction_units = $27, construction_price = $28
+           END, construction_units = $27, construction_price = $28, construction_refusals = $29
        WHERE ship_symbol = $1`,
       [
         task.shipSymbol,
@@ -360,6 +365,7 @@ export class ShipTaskRepo {
         task.constructionSite ?? null,
         task.constructionUnits ?? null,
         task.constructionPrice ?? null,
+        task.constructionRefusals ?? 0,
       ]
     );
   }

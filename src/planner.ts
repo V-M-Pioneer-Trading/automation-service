@@ -95,6 +95,18 @@ export interface EvaluationOffOption {
 export interface EvaluationProposal {
   kind: TaskKind;
   target: string;
+  /** Set for construction (meta#589): what the cycle brings. */
+  construction?: ConstructionOrderView;
+}
+
+export interface ConstructionOrderView {
+  tradeSymbol: string;
+  /** Where it is bought; null with nothing to buy and no seller known. */
+  market: string | null;
+  /** Units the cycle means to bring, those aboard included. */
+  units: number;
+  /** At the seller's stored price; 0 where the units are aboard. */
+  estimatedCost: number;
 }
 
 /** What the ship is doing now, scored the way the planner scores that target from where the ship is. */

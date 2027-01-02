@@ -8,6 +8,8 @@ import type { Pool } from "pg";
 import request from "supertest";
 import { ConstructionRepo, recordSite, resetConstruction } from "../construction";
 import { startConstructionTask } from "../constructionTask";
+import { constructionGuard } from "../constructionWork";
+import type { GameClients, ShipSnapshot } from "../gameClients";
 import { ContractRepo, type ContractRecord } from "../contractRepo";
 import { startContractTask } from "../contractTask";
 import { createPool, migrate } from "../db";
@@ -465,10 +467,11 @@ describe("work on a construction site (meta#589)", () => {
     await setUp(100);
     world.refused.set("construction", 400);
     const app = await startApp();
-    await drive(app, async () => (await released()).length > 0);
+    await drive(app, async () => (await count("construction_leftover")) > 0);
+    await request(app).post(`${BASE}/ships/${SHIP}/autopilot`).set("Authorization", bearer()).expect(200);
     hold();
     await start();
-    await drive(app, async () => (await released()).length > 1);
+    await drive(app, async () => (await released()).length > 0);
     expect(world.unitsBought).toBe(40);
   });
 
@@ -476,22 +479,84 @@ describe("work on a construction site (meta#589)", () => {
     await setUp(100);
     world.refused.set("construction", 404);
     const app = await startApp();
-    await drive(app, async () => (await released()).length > 0);
+    await drive(app, async () => (await count("construction_leftover")) > 0);
     await settle(app);
-    expect(await released()).toEqual(["refused"]);
+    expect(await events("construction_leftover")).toEqual([expect.objectContaining({ reason: "refused" })]);
     expect(await count("construction_supply_refused")).toBe(1);
     expect(supplies()).toHaveLength(5);
   });
 
-  it("does not go on with a refused supply once the number is 0", async () => {
+  it("gives a supply answered 404 its five tries also once the number is 0: deliver first, then release", async () => {
     await setUp(100);
     world.refused.set("construction", 404);
     const app = await startApp();
     await drive(app, () => supplies().length === 1);
     await setNumber(0);
     await settle(app, 30);
-    expect(supplies()).toHaveLength(2);
-    expect(await released()).toEqual(["refused"]);
+    expect(supplies()).toHaveLength(5);
+    expect(await events("construction_leftover")).toEqual([expect.objectContaining({ reason: "refused" })]);
+  });
+
+  it("counts only refusals of the supply itself: a 404 after four 429s is the first", async () => {
+    await setUp();
+    for (const nth of [1, 2, 3, 4]) world.faults.push({ action: "construction", nth, status: 429 });
+    world.faults.push({ action: "construction", nth: 5, status: 404 });
+    const app = await startApp();
+    await drive(app, async () => world.unitsSupplied === 40 || (await count("construction_supply_refused")) > 0);
+    expect(world.unitsSupplied).toBe(40);
+    expect(await count("construction_supply_refused")).toBe(0);
+  });
+
+  it("keeps no member when its own supply finishes the site", async () => {
+    await setUp(40);
+    const app = await startApp();
+    await drive(app, () => world.unitsSupplied === 40);
+    await settle(app, 3);
+    expect((await row()).constructionSite).toBeUndefined();
+    expect(await new ConstructionRepo(pool, clock).workers(DEST, 1)).toEqual([]);
+  });
+
+  it("blocks the material when a ship with a supply without answer is gone", async () => {
+    world.setSite(80);
+    world.handOverLost = true;
+    hold();
+    // A fleet read with no ship at all releases nothing.
+    hold(OTHER);
+    await setNumber(1);
+    await start();
+    world.faults.push({ action: "construction", carried: true, late: true });
+    const app = await startApp();
+    await drive(app, () => supplies().length === 1);
+    world.ships.delete(SHIP);
+    await tick(app);
+    world.reconcile();
+    clock.advance(200_000);
+    world.reconcile();
+    await settle(app, 30);
+    expect((await pool.query("SELECT trade_symbol FROM construction_block WHERE waypoint = $1", [DEST])).rows).toEqual([{ trade_symbol: "IRON_ORE" }]);
+  });
+
+  it("takes units under the site's lock, one ship at a time", async () => {
+    await setUp();
+    const task = await row();
+    const site = { isComplete: false, materials: [{ tradeSymbol: "IRON_ORE", required: 100, fulfilled: 0 }], readAt: T0.toISOString() };
+    const clients = { getStoredConstruction: () => Promise.resolve({ symbol: DEST, site }) } as unknown as GameClients;
+    const ship = world.ship as unknown as ShipSnapshot;
+    const guard = constructionGuard({ pool, clock, clients, contracts: new ContractRepo(pool, clock), task, ship, fleet: [ship] });
+    let taken: number | undefined;
+    const other = await pool.connect();
+    try {
+      await other.query("BEGIN");
+      await other.query("SELECT 1 FROM construction_setting WHERE system_symbol = $1 FOR UPDATE", [SYSTEM]);
+      const reserving = guard.reserve(40, 10).then((units) => (taken = units));
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(taken).toBeUndefined();
+      await other.query("COMMIT");
+      await reserving;
+      expect(taken).toBe(40);
+    } finally {
+      other.release();
+    }
   });
 
   it.each(["taken by hand", "gone"])("keeps the units of a lost supply counted when the ship is then %s", async (how) => {
@@ -571,6 +636,38 @@ describe("work on a construction site (meta#589)", () => {
     expect(bought()).toEqual([]);
   });
 
+  it("does not blame the site for a way that a fuel row it could not read may open", async () => {
+    await setUp();
+    world.ship.nav.flightMode = "BURN";
+    world.ship.fuel = { current: 30, capacity: 30 };
+    const answer = world.answer;
+    world.answer = (req) => (req.url.startsWith("/systems/X1-TEST/markets") && !req.url.startsWith("/systems/X1-TEST/markets/") ? { status: 503, body: {} } : answer(req));
+    const app = await startApp();
+    await settle(app, 10);
+    expect(await released()).toEqual([]);
+    expect(bought()).toEqual([]);
+    expect((await row()).constructionSite).toBe(DEST);
+  });
+
+  it("takes the units of a settled lost supply off the ship's own, also while paused", async () => {
+    // The site needs 20 of the 40 aboard, so the ship goes on with its cycle after the supply.
+    world.setSite(20);
+    world.handOverLost = true;
+    hold(SHIP, 40, 40);
+    await setNumber(1);
+    await start();
+    await tasks().save({ ...(await row()), phase: "CONSTRUCTION_TRAVEL_TO_SITE" });
+    world.faults.push({ action: "construction", carried: true, late: true });
+    const app = await startApp();
+    await drive(app, () => supplies().length === 1);
+    await request(app).post(`${BASE}/pause`).set("Authorization", bearer()).expect(200);
+    clock.advance(200_000);
+    world.reconcile();
+    await settle(app, 3);
+    expect(await count("trade_unclear_settled")).toBe(1);
+    expect((await row()).constructionUnits).toBe(20);
+  });
+
   describe("an unclear purchase", () => {
     it.each([
       ["carried out", true, false],
@@ -631,16 +728,16 @@ describe("work on a construction site (meta#589)", () => {
     });
   });
 
-  it("releases the ship when somebody else finishes the site on the way, the goods named and kept", async () => {
+  it("releases the ship when somebody else finishes the site on the way, the goods named and kept: the ship goes to the operator", async () => {
     await setUp(40);
     const app = await startApp();
     await drive(app, () => sent("navigate").length > 0);
     world.site = { isComplete: true, materials: [{ tradeSymbol: "IRON_ORE", required: 40, fulfilled: 40 }] };
     world.readSite();
-    await drive(app, async () => (await released()).length > 0);
+    await drive(app, async () => (await count("construction_leftover")) > 0);
     await settle(app);
-    expect(await events("construction_released")).toEqual([
-      { shipSymbol: SHIP, waypoint: DEST, reason: "site-complete", goods: [{ tradeSymbol: "IRON_ORE", units: 40 }] },
+    expect(await events("construction_leftover")).toEqual([
+      { shipSymbol: SHIP, waypoint: DEST, reason: "site-complete", tradeSymbol: "IRON_ORE", units: 40 },
     ]);
     expect(supplies()).toEqual([]);
     expect(world.ship.cargo.units).toBe(40);
@@ -650,15 +747,12 @@ describe("work on a construction site (meta#589)", () => {
     await setUp(100);
     world.refused.set("construction", 400);
     const app = await startApp();
-    await drive(app, async () => (await released()).length > 0);
+    await drive(app, async () => (await count("construction_leftover")) > 0);
     await settle(app);
-    expect(await released()).toEqual(["refused"]);
+    expect(await events("construction_leftover")).toEqual([expect.objectContaining({ reason: "refused", units: 40 })]);
     expect(await count("construction_supply_refused")).toBe(1);
     expect(supplies()).toHaveLength(2);
     expect(world.ship.cargo.units).toBe(40);
-    await start();
-    await drive(app, async () => (await released()).length > 1);
-    expect(world.unitsBought).toBe(40);
   });
 
   describe("the number lowered", () => {

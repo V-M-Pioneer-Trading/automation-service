@@ -19,7 +19,11 @@ import {
   type JudgedRow,
   type PressIdentity,
 } from "./confirmedCycles";
+import { lockNumber } from "./construction";
+import { startConstructionTask } from "./constructionTask";
+import { EventLog } from "./eventLog";
 import { goneContract } from "./goneContract";
+import type { ConstructionOrderView } from "./planner";
 import { isHalfBought } from "./contractFigures";
 import { ContractRepo, type TakeUp } from "./contractRepo";
 import { SELL_PHASES, startContractTask } from "./contractTask";
@@ -92,6 +96,8 @@ interface Decision {
   contracts: Map<string, Contract>;
   /** What a put-off contract is taken up again with (meta#607). */
   takeUp?: TakeUp;
+  /** What a construction cycle brings (meta#589), as the evaluation proposed it. */
+  order?: ConstructionOrderView;
 }
 
 export function createPress(deps: PressDeps): Press {
@@ -134,7 +140,7 @@ export function createPress(deps: PressDeps): Press {
     const stored = new Map(contracts.map((c) => [c.id, c]));
     const continued =
       task !== null && !isIdle(task) && task.taskKind === request.kind && request.target === (task.contractId ?? task.asteroidWaypoint);
-    const decision: Decision = { judged, continued, settled: false, ship, contracts: stored };
+    const decision: Decision = { judged, continued, settled: false, ship, contracts: stored, order: evaluation.proposal?.construction };
     if (continued && request.kind === "contract" && goneContract(stored.get(request.target), clock.now()) === "fulfilled") {
       return { ...decision, settled: true };
     }
@@ -199,8 +205,7 @@ export function createPress(deps: PressDeps): Press {
 
   async function begin(client: PoolClient, task: ShipTask, request: PressRequest, decision: Decision): Promise<ShipTask> {
     const idle = idleTask(task);
-    // Not offered yet (meta#589): no evaluation proposes it, so no press gets here with it.
-    if (request.kind === "construction") throw new PressRefusal("not-offered");
+    if (request.kind === "construction") return beginConstruction(client, idle, request.target, decision);
     if (request.kind === "mining") return startMiningTask(idle, request.target);
     if (request.kind === "scout") return startScoutTask(idle, request.target);
     const contracts = new ContractRepo(client, deps.clock);
@@ -211,11 +216,34 @@ export function createPress(deps: PressDeps): Press {
     return startContractTask(idle, { ...claimed, unitsRequired: Math.min(claimed.unitsRequired, owed) }, decision.ship);
   }
 
+  /**
+   * meta#589: under the lock of the system's number, so that it cannot change between the check and the write. The
+   * units are checked again before every purchase.
+   */
+  async function beginConstruction(client: PoolClient, task: ShipTask, site: string, decision: Decision): Promise<ShipTask> {
+    const { order, ship } = decision;
+    if (order === undefined) throw new PressRefusal("not-offered");
+    const { rows } = await client.query<{ ships: number }>("SELECT ships FROM construction_setting WHERE system_symbol = $1 FOR UPDATE", [
+      ship.nav.systemSymbol,
+    ]);
+    const working = await client.query(
+      "SELECT 1 FROM ship_task WHERE construction_site = $1 AND task_kind = 'construction' AND NOT manual AND ship_symbol <> $2",
+      [site, task.shipSymbol]
+    );
+    if (working.rows.length >= (rows.at(0)?.ships ?? 0)) throw new PressRefusal("not-offered");
+    const { tradeSymbol, market, units, estimatedCost } = order;
+    await new EventLog(client, deps.clock).append("construction_assigned", { shipSymbol: task.shipSymbol, waypoint: site, tradeSymbol, market, units });
+    const price = units > 0 ? estimatedCost / units : 0;
+    return startConstructionTask(task, { site, tradeSymbol, market, units, price }, ship);
+  }
+
   /** The write, under the row lock. Returns the confirmed identity, or null when it only ended a settled cycle. */
   async function write(client: PoolClient, shipSymbol: string, request: PressRequest, actor: string | null, decision: Decision) {
     await client.query(`SET LOCAL lock_timeout = '${WRITE_TIMEOUT}'`);
     await client.query(`SET LOCAL statement_timeout = '${WRITE_TIMEOUT}'`);
     requireShadow();
+    // meta#589: the number's lock before the ship's row, the order every transaction that takes both keeps.
+    if (request.kind === "construction") await lockNumber(client, decision.ship.nav.systemSymbol);
     const repo = new ShipTaskRepo(client, deps.clock);
     await repo.getOrCreate(shipSymbol); // rolled back with a refusal
     const task = await repo.getForUpdate(shipSymbol);

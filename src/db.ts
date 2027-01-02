@@ -123,6 +123,7 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS construction_site TEXT`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS construction_units INTEGER`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS construction_price DOUBLE PRECISION`);
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS construction_refusals INTEGER NOT NULL DEFAULT 0`);
   // A material not bought again until the site is read after this time (meta#589).
   await pool.query(`
     CREATE TABLE IF NOT EXISTS construction_block (

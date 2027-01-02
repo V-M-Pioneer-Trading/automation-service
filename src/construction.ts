@@ -5,9 +5,11 @@
 
 import type { Pool, PoolClient } from "pg";
 import type { Clock } from "./clock";
+import { leavingMembers, type SiteWaitingReason } from "./constructionPlan";
 import { EventLog } from "./eventLog";
 import type { ConstructionSite, GameReads, MarketData, WaypointSummary } from "./gameClients";
 import type { MarketIntelRepo } from "./marketIntelRepo";
+import type { ConstructionPhase } from "./shipTaskRepo";
 import { storedRefuelPoints } from "./refuelPoints";
 import { withTransaction } from "./transaction";
 
@@ -15,6 +17,14 @@ import { withTransaction } from "./transaction";
 export const MAX_CONSTRUCTION_SHIPS = 5;
 /** "What was supplied in the last hours": how many hours. */
 export const SUPPLY_WINDOW_HOURS = 6;
+
+/**
+ * Holds the system's number for the transaction. Who also locks a ship's row takes this first (`setShips` locks the
+ * number, then members' rows).
+ */
+export async function lockNumber(db: PoolClient, systemSymbol: string): Promise<void> {
+  await db.query("SELECT 1 FROM construction_setting WHERE system_symbol = $1 FOR UPDATE", [systemSymbol]);
+}
 
 /** The waypoint a system's project is about: the first by symbol, though a system has one (its jump gate). */
 export const siteOf = (waypoints: WaypointSummary[]): WaypointSummary | undefined =>
@@ -83,6 +93,41 @@ export class ConstructionRepo {
     return rows[0].fulfilled ?? 0;
   }
 
+  /** When each blocked material of a site was blocked (meta#589). */
+  async blocked(waypoint: string): Promise<Map<string, Date>> {
+    const { rows } = await this.pool.query<{ trade_symbol: string; refused_at: Date }>(
+      "SELECT trade_symbol, refused_at FROM construction_block WHERE waypoint = $1",
+      [waypoint]
+    );
+    return new Map(rows.map((r) => [r.trade_symbol, r.refused_at]));
+  }
+
+  /**
+   * The site's members (meta#589), by symbol: every ship at work, and those between two cycles as far as the number
+   * still has a place for them.
+   */
+  async workers(waypoint: string, number: number): Promise<ConstructionWorker[]> {
+    const { rows } = await this.pool.query<{ ship_symbol: string; working: boolean; phase: string; trade_symbol: string; construction_units: number | null }>(
+      `SELECT ship_symbol, task_kind = 'construction' AS working, phase, trade_symbol, construction_units FROM ship_task
+        WHERE construction_site = $1 AND NOT manual ORDER BY ship_symbol`,
+      [waypoint]
+    );
+    const leaving = new Set(leavingMembers(rows.map((r) => ({ shipSymbol: r.ship_symbol, working: r.working, loaded: false })), number));
+    return rows
+      .filter((r) => r.working || !leaving.has(r.ship_symbol))
+      .map((r) => ({
+        shipSymbol: r.ship_symbol,
+        phase: r.working ? (r.phase as ConstructionPhase) : null,
+        tradeSymbol: r.working ? r.trade_symbol : null,
+        units: r.working ? r.construction_units : null,
+      }));
+  }
+
+  /** `takenByOthers`, for a ship that has none of them. */
+  async taken(waypoint: string, tradeSymbol: string): Promise<number> {
+    return takenByOthers(this.pool, waypoint, tradeSymbol, null);
+  }
+
   /** Every site a count was ever kept of. */
   async sites(): Promise<string[]> {
     const { rows } = await this.pool.query<{ waypoint: string }>("SELECT DISTINCT waypoint FROM construction_sample ORDER BY waypoint");
@@ -131,6 +176,22 @@ export async function recordSite(client: PoolClient, waypoint: string, site: Sit
   }
 }
 
+/**
+ * The units of a material other ships still mean to bring, or have sent without an answer. The second stay counted after
+ * their ship left the site, until the trade gate settles its note (meta#606): then the count or a block shows them.
+ */
+export async function takenByOthers(db: Pool | PoolClient, waypoint: string, tradeSymbol: string, shipSymbol: string | null): Promise<number> {
+  const { rows } = await db.query<{ taken: string }>(
+    `SELECT COALESCE(SUM(GREATEST(
+       CASE WHEN construction_site = $1 AND trade_symbol = $2 AND task_kind = 'construction' THEN construction_units END,
+       CASE WHEN trade_note->>'action' = 'supply' AND trade_note->>'waypoint' = $1 AND trade_note->>'good' = $2
+         AND NOT (trade_note->>'answered')::boolean THEN (trade_note->>'units')::int END
+     )), 0) AS taken FROM ship_task WHERE ship_symbol IS DISTINCT FROM $3`,
+    [waypoint, tradeSymbol, shipSymbol]
+  );
+  return Number(rows[0].taken);
+}
+
 /** The material is not bought for this site until the site is read after `at` (meta#589). */
 export async function blockMaterial(db: Pool | PoolClient, waypoint: string, tradeSymbol: string, at: Date): Promise<void> {
   await db.query(
@@ -165,7 +226,19 @@ export interface ConstructionSeller {
   leastCost: number;
 }
 
+/** A ship of a site (meta#589). Between two cycles, waiting for the next one, the last three are null. */
+export interface ConstructionWorker {
+  shipSymbol: string;
+  phase: ConstructionPhase | null;
+  /** The material it brings. */
+  tradeSymbol: string | null;
+  /** Units of it this cycle still means to bring, those aboard included. */
+  units: number | null;
+}
+
 export interface ConstructionMaterial {
+  /** Not bought since then, until the site is read again: the site refused it, or a supply may be missing from its count. */
+  blockedSince: string | null;
   tradeSymbol: string;
   required: number;
   fulfilled: number;
@@ -181,6 +254,14 @@ export interface ConstructionMaterial {
 }
 
 export interface ConstructionProject {
+  /** The ships set to it (meta#589). */
+  workers: ConstructionWorker[];
+  /**
+   * Why a place stays empty: the site was not read (or must be read again), no material left has a seller, the money
+   * above the reserve floor does not cover a load and one batch, or no ship can take it. Null with every place taken, with all that is left
+   * on its way, with the number at 0, or where it cannot be told.
+   */
+  waitingFor: SiteWaitingReason | null;
   waypoint: string;
   /** What it builds: the waypoint's type. */
   type: string;
@@ -207,10 +288,12 @@ export interface ConstructionDeps {
   repo: ConstructionRepo;
   marketIntel: MarketIntelRepo;
   clock: Clock;
+  /** Why places of a system's site stay empty (meta#589); unset, the read says nothing of it. */
+  waitingFor?: (systemSymbol: string) => Promise<SiteWaitingReason | null>;
 }
 
 /** The cheapest priced offer of a good; a tie goes to the first market symbol. */
-function cheapestOf(priced: MarketData[], tradeSymbol: string): { waypoint: string; price: number } | undefined {
+export function cheapestOf(priced: MarketData[], tradeSymbol: string): { waypoint: string; price: number } | undefined {
   return priced
     .flatMap((market) => {
       const good = market.tradeGoods?.find((g) => g.symbol === tradeSymbol);
@@ -220,7 +303,7 @@ function cheapestOf(priced: MarketData[], tradeSymbol: string): { waypoint: stri
 }
 
 /** Stored reads only; an `UpstreamCallError` is the caller's to answer. Keeps the counts it sees (`record`). */
-export async function readConstruction({ clients, repo, marketIntel, clock }: ConstructionDeps, systemSymbol: string): Promise<ConstructionAnswer> {
+export async function readConstruction({ clients, repo, marketIntel, clock, waitingFor }: ConstructionDeps, systemSymbol: string): Promise<ConstructionAnswer> {
   const waypoints = await clients.getStoredWaypoints(systemSymbol);
   const gate = siteOf(waypoints ?? []);
   const answer = async (project: ConstructionProject | null): Promise<ConstructionAnswer> => ({
@@ -233,7 +316,13 @@ export async function readConstruction({ clients, repo, marketIntel, clock }: Co
 
   // The other services are asked first, Postgres after them (the read queue holds one of each at a time).
   const { site } = await clients.getStoredConstruction(gate.symbol);
-  const head = { waypoint: gate.symbol, type: gate.type };
+  const number = await repo.ships(systemSymbol);
+  const head = {
+    waypoint: gate.symbol,
+    type: gate.type,
+    workers: await repo.workers(gate.symbol, number),
+    waitingFor: number > 0 ? ((await waitingFor?.(systemSymbol)) ?? null) : null,
+  };
   if (site === null) return answer({ ...head, readAt: null, materials: [], leastCost: null, notInCost: [] });
 
   // The market reader of this service (meta#480 moves where it reads from). A row without prices was seen from afar.
@@ -242,6 +331,7 @@ export async function readConstruction({ clients, repo, marketIntel, clock }: Co
   const unreadMarkets = unread.size + rows.size - priced.length;
   const readAt = new Map((await marketIntel.getAll()).map((m) => [m.waypoint, m.lastRefreshedAt.toISOString()]));
   await repo.record(gate.symbol, site);
+  const blocked = await repo.blocked(gate.symbol);
   const windowStart = new Date(clock.now().getTime() - SUPPLY_WINDOW_HOURS * 3_600_000);
 
   const materials: ConstructionMaterial[] = [];
@@ -249,7 +339,9 @@ export async function readConstruction({ clients, repo, marketIntel, clock }: Co
     const remaining = Math.max(0, required - fulfilled);
     const offer = cheapestOf(priced, tradeSymbol);
     const state = offer !== undefined ? "sold" : unreadMarkets > 0 ? "unknown" : "no-seller";
+    const since = blocked.get(tradeSymbol);
     materials.push({
+      blockedSince: since !== undefined && since.getTime() >= Date.parse(site.readAt) ? since.toISOString() : null,
       tradeSymbol,
       required,
       fulfilled,

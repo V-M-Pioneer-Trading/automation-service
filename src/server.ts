@@ -36,7 +36,9 @@ import { createPool, migrate } from "./db";
 import { EventLog } from "./eventLog";
 import { acceptByHand, listContractDecisions } from "./contractDecisions";
 import { NextContractKeeper } from "./nextContract";
-import { evaluateShips } from "./evaluation";
+import { evaluateShips, waitingAtSite } from "./evaluation";
+import { UpstreamCallError } from "./gameClients";
+import { logFailure } from "./failureDetail";
 import { createGameClients } from "./gameClients";
 import { LegacyErrorTextScrubber } from "./legacyScrub";
 import { KnobRepo } from "./knobs";
@@ -371,6 +373,7 @@ export function createApp(options: AppOptions) {
           contracts,
           marketIntel,
           clock,
+          construction,
           stamps: () => readStamps(pool, confirmed),
           cycleState: (task: ShipTask) => confirmedCycleOf(task, state.getMode(), confirmed.runs(task.shipSymbol, task.cycleId)),
           purchaseSent: (shipSymbol: string, cycle: string | null) => purchaseWasSent(pool, shipSymbol, cycle),
@@ -389,6 +392,18 @@ export function createApp(options: AppOptions) {
   };
   if (gameClients !== null) {
     const deps: ConstructionDeps = { clients: gameClients, repo: construction, marketIntel, clock };
+    if (evaluationDeps !== null && planner !== null) {
+      // meta#589: one source with the evaluation, so that the read gives no other reason than its proposals.
+      deps.waitingFor = async (systemSymbol) => {
+        try {
+          return await waitingAtSite(evaluationDeps, systemSymbol);
+        } catch (err) {
+          if (!(err instanceof UpstreamCallError)) throw err;
+          logFailure("construction_read_error", err);
+          return null;
+        }
+      };
+    }
     app.locals[CONSTRUCTION_LOCAL] = deps;
   }
   app.locals[OBSERVABILITY_LOCAL] = { anomalies: anomalyRepo, acknowledgements, events, clock };

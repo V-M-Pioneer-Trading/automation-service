@@ -1,6 +1,6 @@
 /**
- * @file A ship's work on a construction site (meta#589): buy one material at one seller, fly there, supply it. Nothing
- * starts it yet. The steps are `constructionRoutine`, the words are in `constructionActions.ts`.
+ * @file A ship's work on a construction site (meta#589): buy one material at one seller, fly there, supply it. A press
+ * starts it in Shadow. The steps are `constructionRoutine`, the words are in `constructionActions.ts`.
  */
 
 import { releaseReason, release } from "./constructionActions";
@@ -28,7 +28,8 @@ export async function advanceConstructionTask(ctx: RoutineContext<"construction"
 export interface ConstructionOrder {
   site: string;
   tradeSymbol: string;
-  market: string;
+  /** Null where nothing is to be bought and no seller is known. */
+  market: string | null;
   /** Units this cycle means to bring. */
   units: number;
   price: number;

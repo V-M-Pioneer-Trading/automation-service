@@ -36,6 +36,8 @@ export interface ConstructionGuard {
   reserve(want: number, price: number): Promise<number>;
   /** The money the other ships of the fleet have yet to spend. */
   committed(): Promise<number>;
+  /** The site refused a supply of this ship: counted on its task, before the step fails. */
+  countRefusal(): Promise<void>;
   /** The site refused the material. */
   block(): Promise<void>;
 }
@@ -59,23 +61,22 @@ const good = (task: ShipTask): string => requireTarget(task.tradeSymbol, "tradeS
 const site = (task: ShipTask): string => requireTarget(task.destinationWaypoint, "destinationWaypoint");
 const held = ({ ship, task }: Ctx): number => heldOf(ship, good(task));
 
-/** The material aboard, named in a release: kept in the hold, the operator sells or jettisons it (O2). */
-function releasedDetail(ctx: Ctx, reason: ReleaseReason, aboard = held(ctx)): Record<string, unknown> {
+/**
+ * The ship leaves the site. With an empty hold it goes back to the planner. With material aboard it goes to the operator
+ * (O2), who sells, jettisons or keeps it: nothing else sells it meanwhile, and after he gives the ship back it is
+ * ordinary cargo.
+ */
+export const release = (ctx: Ctx, reason: ReleaseReason, aboard = held(ctx)): TickResult => {
   const { task } = ctx;
+  const of = { shipSymbol: task.shipSymbol, waypoint: site(task) };
+  if (aboard === 0) return { task: idleTask(task), event: "construction_released", detail: { ...of, reason } };
   return {
-    shipSymbol: task.shipSymbol,
-    waypoint: site(task),
-    reason,
-    goods: aboard > 0 ? [{ tradeSymbol: good(task), units: aboard }] : [],
+    task: idleTask(task),
+    event: "construction_leftover",
+    detail: { ...of, tradeSymbol: good(task), units: aboard, reason },
+    handOver: "construction_leftover",
   };
-}
-
-/** The ship leaves the site and goes back to the planner. */
-export const release = (ctx: Ctx, reason: ReleaseReason): TickResult => ({
-  task: idleTask(ctx.task),
-  event: "construction_released",
-  detail: releasedDetail(ctx, reason),
-});
+};
 
 /**
  * Why the ship has no reason to go on, or null. A finished site or material releases it with whatever it holds (O2). A
@@ -202,8 +203,9 @@ export async function buyMaterial(ctx: Ctx): Promise<Outcome> {
   return more ? stay(result) : done(result);
 }
 
-/** How often a supply answered 404 is sent before it counts as refused. */
+/** How often a supply is sent before it counts as refused: answered 404, and refused otherwise. */
 const SUPPLY_404_TRIES = 5;
+const SUPPLY_REFUSED_TRIES = 2;
 
 export async function supplySite(ctx: Ctx): Promise<Outcome> {
   const { task, clients, construction } = ctx;
@@ -230,13 +232,16 @@ export async function supplySite(ctx: Ctx): Promise<Outcome> {
   try {
     answer = await clients.supplyConstruction(task.shipSymbol, waypoint, tradeSymbol, units);
   } catch (err) {
-    // Refused twice in a row: the site does not take it, whatever its stored numbers say. A 404 is also what a deploy
-    // under way answers, so it takes five. A ship with no place left does not try again.
+    // Refused twice: the site does not take it, whatever its stored numbers say. A 404 is also what a deploy under way
+    // answers, so it takes five. A lowered number changes nothing here: deliver first, then release.
     if (!(err instanceof UpstreamCallError)) throw err;
     const missing = err.status === 404;
     if (err.kind !== "rejected" && !missing) throw err;
-    const again = missing ? task.failureCount + task.unrelatedFailureCount < SUPPLY_404_TRIES - 1 : task.failureCount === 0;
-    if (again && !facts.excess) throw err;
+    // Only refusals of this supply count, whatever else failed in between.
+    if ((task.constructionRefusals ?? 0) + 1 < (missing ? SUPPLY_404_TRIES : SUPPLY_REFUSED_TRIES)) {
+      await construction.countRefusal();
+      throw err;
+    }
     await construction.block();
     return stay({ ...release(ctx, "refused"), also: { event: "construction_supply_refused", detail: { shipSymbol: task.shipSymbol, waypoint, tradeSymbol } } });
   }
@@ -244,7 +249,7 @@ export async function supplySite(ctx: Ctx): Promise<Outcome> {
   const material = materials.find((m) => m.tradeSymbol === tradeSymbol);
   const left = aboard - units;
   const result: TickResult = {
-    task: { ...withPhase(task, "CONSTRUCTION_SUPPLY"), constructionUnits: left },
+    task: { ...withPhase(task, "CONSTRUCTION_SUPPLY"), constructionUnits: left, constructionRefusals: 0 },
     event: "construction_supplied",
     detail: { shipSymbol: task.shipSymbol, waypoint, tradeSymbol, units, fulfilled: material?.fulfilled, required: material?.required },
     supplied: { waypoint, materials },
@@ -256,6 +261,6 @@ export async function supplySite(ctx: Ctx): Promise<Outcome> {
     ...result,
     task: idleTask(task),
     finished: true,
-    also: { event: "construction_released", detail: releasedDetail(ctx, leaves, 0) },
+    also: { event: "construction_released", detail: { shipSymbol: task.shipSymbol, waypoint, reason: leaves } },
   });
 }

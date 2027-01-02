@@ -159,6 +159,18 @@ const SUMMARIES: Record<string, (d: Record<string, unknown>) => string> = {
       "check the ship and hand it back"
     );
   },
+  construction_leftover: (d) => {
+    const ship = token(d.shipSymbol);
+    const good = token(d.tradeSymbol);
+    const units = num(d.units);
+    const site = token(d.waypoint);
+    return parts(
+      when(`ship ${String(ship)}`, ship),
+      when(`${String(units)} ${String(good)} aboard`, units, good),
+      when(`site ${String(site)}`, site),
+      "sell, jettison or keep it, then hand the ship back"
+    );
+  },
   autopilot_resumed_in_shadow: (d) => {
     // Not `message` (free text) and not `lastWrittenBy` (a caller identity).
     const was = record(d.was);
