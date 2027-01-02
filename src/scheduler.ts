@@ -55,6 +55,7 @@ import { priorsFromKnobs, type ObservationRepo } from "./observations";
 import type { Planner, PlannerWalk, TargetAssignment } from "./planner";
 import { taskKindOf } from "./planner";
 import { advanceSiphonTask, siphonCargoAtStake } from "./siphonTask";
+import { unreadSales } from "./tradeActions";
 import { advanceTradeTask, bookUnclearTrade, tradeCargoAtStake } from "./tradeTask";
 import { advanceScoutTask, scoutCargoAtStake, startScoutTask } from "./scoutTask";
 import { isHalfBought, type RestFigures, type SeenPrice } from "./contractFigures";
@@ -1010,6 +1011,8 @@ export class FleetScheduler {
         await this.handleTickFailure(task, flight, ship);
         return;
       }
+      // meta#483: counted like any failure, and the next read of the market waits.
+      if (unreadSales.has(err as object)) this.stalls.set(shipSymbol, { key: stallKey(task, ship), triedAt: this.deps.clock.now().getTime() });
       // A refusal the stored copy explains (meta#304) is applied, not counted.
       if (await this.reconcileHandWork(task, ship, err)) return;
       await this.handleTickFailure(task, err, ship);

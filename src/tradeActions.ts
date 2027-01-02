@@ -246,14 +246,21 @@ function finishTrade(ctx: Ctx): Outcome {
 }
 
 /**
+ * Failures of a sale whose market could not be read. The scheduler has the ship wait before it asks again, as after a
+ * step that stalled (meta#393): a read is a game call.
+ */
+export const unreadSales = new WeakSet();
+
+/**
  * The market the goods are about to be sold at, and the price the batch is decided on. The stored row serves where it is
  * fresh and was read after our last sale here, else the market is read live. A live read counts towards the
  * `MAX_STOP_READS` of a stop only where it brought prices no older than `MAX_STOP_PRICE_AGE_MS`. Past the limit the
  * price is worked out from what our own sales got: the last one with its fall once more. No price older than that age
- * decides a sale: the market is read again, also past the limit, and without an answer the step fails and the ship
- * waits. Past the limit a market is read too where nothing shows the good there: the goods have to go.
+ * decides a sale: the market is read again, also past the limit. Past the limit a market is read too where nothing
+ * shows the good there: the goods have to go. Null where the read's answer brought no prices: nothing is sold on the old
+ * row then. A read that fails throws, marked in `unreadSales`, unless a recent price stands in for it (`unread`).
  */
-async function saleQuote(ctx: Ctx): Promise<{ task: ShipTask; market: MarketData; price: number | null }> {
+async function saleQuote(ctx: Ctx): Promise<{ task: ShipTask; market: MarketData; price: number | null; unread?: UpstreamCallError } | null> {
   const { task, clients, clock } = ctx;
   const good = goodOf(task);
   const waypoint = sellMarketOf(task);
@@ -279,23 +286,26 @@ async function saleQuote(ctx: Ctx): Promise<{ task: ShipTask; market: MarketData
     try {
       const market = await clients.getFreshMarket(waypoint);
       // An answer without prices leaves the old ones and their `readAt` (meta#480): it brought none.
-      if (hasPrices(market) && recent(Date.parse(market.readAt ?? ""))) {
-        const at: ShipTask = { ...task, stopReads: reads + 1 };
-        await ctx.noteStopRead?.(at);
-        return { task: at, market, price: listed(market) };
-      }
+      if (!hasPrices(market) || !recent(Date.parse(market.readAt ?? ""))) return null;
+      const at: ShipTask = { ...task, stopReads: reads + 1 };
+      await ctx.noteStopRead?.(at);
+      return { task: at, market, price: listed(market) };
     } catch (err) {
       if (!(err instanceof UpstreamCallError)) throw err;
       failed = err;
     }
   }
   if (stored === null || !usable) {
-    throw failed ?? new UpstreamCallError(`the market at ${waypoint} shows no recent price to sell on`, "unavailable");
+    // A price that is not usable had its read tried above, so the failure is there.
+    const err = failed ?? new UpstreamCallError(`no recent price of the market at ${waypoint}`, "unavailable");
+    unreadSales.add(err);
+    throw err;
   }
   const row = listed(stored) ?? 0;
-  if (last === null || sinceOurSale) return { task, market: stored, price: row };
+  const from = { task, market: stored, unread: failed };
+  if (last === null || sinceOurSale) return { ...from, price: row };
   const fall = last - (task.prevUnitPrice ?? last);
-  return { task, market: stored, price: Math.max(1, Math.min(row, last, last + fall)) };
+  return { ...from, price: Math.max(1, Math.min(row, last, last + fall)) };
 }
 
 /** One sale a tick. It never waits for a better price: only for a market that shows one, or that buys the good. */
@@ -321,6 +331,7 @@ export async function sellTradeBatch(ctx: Ctx): Promise<Outcome> {
       stalled: true,
     });
   const quote = await saleQuote(ctx);
+  if (quote === null) return stalled();
   const { market, price } = quote;
   const observations = { marketsRefreshed: [waypoint] };
   const fuelPrice = (await ctx.fuelPrice?.()) ?? 0;
@@ -346,7 +357,14 @@ export async function sellTradeBatch(ctx: Ctx): Promise<Outcome> {
     trip = { ...trip, rerouted: true };
   }
   const units = batchUnits(held, tradeVolumeOf(market, good));
-  const res = await clients.sell(task.shipSymbol, good, units, { price, more: false });
+  let res: Awaited<ReturnType<typeof clients.sell>>;
+  try {
+    res = await clients.sell(task.shipSymbol, good, units, { price, more: false });
+  } catch (err) {
+    // With the market unread too, the next attempt would read it again at once.
+    if (quote.unread !== undefined) unreadSales.add(err as object);
+    throw err;
+  }
   const { totalPrice } = res.data.transaction;
   return stay({
     task: {

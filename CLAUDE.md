@@ -160,7 +160,7 @@ for callers who look there first.
   reroutes once for a better price (`trade.rerouted`); a market that no longer buys the good does not use that up.
   A sale is not decided on a price from before the ship's own last sale at the stop (`saleQuote`: `stopSeenAt`,
   `paidUnitPrice`, at most `MAX_STOP_READS` live reads that brought a price; none older than `MAX_STOP_PRICE_AGE_MS`
-  decides a sale). A refused refuel follows meta#634: the buy step gives
+  decides a sale). A priceless answer stalls; a failed read (`unreadSales`) waits the same ten minutes, counted. A refused refuel follows meta#634: the buy step gives
   `refuelIfNeeded` the selling market as its goal, and `bestBuyer` counts no fuel here while the tank is short.
 - **The tick walks every ship of the stored copy** (meta#198). One `getShips()` (agent-service's copy, no game call)
   per tick is the fleet: ships walked in turn, ordered by symbol, each step on that list's snapshot (no per-ship

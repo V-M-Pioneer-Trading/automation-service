@@ -733,64 +733,86 @@ describe("trading (meta#483)", () => {
     });
 
     describe("a selling market that cannot be read", () => {
-      /** Live reads of the selling market fail; the stored row stays as it is. */
-      const unreadable = () => {
+      let liveReads = 0;
+      /** Live reads of the selling market answer as told, and are counted; the stored row stays as it is. */
+      const liveReadsAnswer = (reply: () => { status: number; body: unknown }) => {
         const answering = world.answer;
-        world.answer = (req) =>
-          req.url.startsWith(`/waypoints/${SELL}`) && req.url.includes("forceRefresh=true") ? { status: 503, body: {} } : answering(req);
+        liveReads = 0;
+        world.answer = (req) => {
+          if (!req.url.startsWith(`/waypoints/${SELL}`) || !req.url.includes("forceRefresh=true")) return answering(req);
+          liveReads++;
+          return reply();
+        };
         return () => (world.answer = answering);
       };
+      const failing = () => liveReadsAnswer(() => ({ status: 503, body: {} }));
       const stale = () => {
         Object.assign(sellMarket(), { sell: 60, sellStored: 150 });
         sellMarket().readAt = new Date(0).toISOString();
       };
-
-      /** Steps of the selling stop that failed, past the two reads of a stop. */
-      const failedThrice = async () => {
-        const { failureCount, unrelatedFailureCount } = await row();
-        return failureCount + unrelatedFailureCount > 2;
+      const anHour = async (app: Express) => {
+        for (let i = 0; i < 720; i++) {
+          await tick(app);
+          // Not `reconcile`, which moves the clock on: 720 ticks are to be one hour.
+          if (i % 20 === 19) world.reconcile();
+        }
       };
+      const row150 = [{ symbol: "IRON_ORE", sellPrice: 150, purchasePrice: 150 }];
 
-      it("is not sold to on an old stored price, however often the read failed", async () => {
+      it.each([
+        ["no prices at all", () => ({ readAt: clock.now().toISOString(), tradeGoods: [] })],
+        ["the old prices and their read time", () => ({ readAt: new Date(0).toISOString(), tradeGoods: row150 })],
+      ])(
+        "asks once in ten minutes and sells nothing where a live answer has %s",
+        async (_name, answered) => {
+          const app = await holding();
+          stale();
+          liveReadsAnswer(() => ({ status: 200, body: { symbol: SELL, exchange: [], ...answered() } }));
+          await anHour(app);
+
+          expect(liveReads).toBeGreaterThan(0);
+          expect(liveReads).toBeLessThanOrEqual(7);
+          expect(posts("sell")).toHaveLength(0);
+          expect(await events("mining_tick_error")).toEqual([]);
+          expect(await events("trade_no_market_found")).toHaveLength(1);
+        },
+        120_000
+      );
+
+      it("asks once in ten minutes where the read fails, and the operator hears of it", async () => {
         addThird({ sell: 140, sellStored: 140 });
         const app = await holding();
         stale();
         readNow(2);
-        const readable = unreadable();
-        await until(app, failedThrice);
+        const readable = failing();
+        await anHour(app);
+        await forceAnomalyTick(app);
 
+        expect(liveReads).toBeGreaterThanOrEqual(3);
+        expect(liveReads).toBeLessThanOrEqual(7);
+        expect((await events("mining_tick_error")).length).toBeLessThanOrEqual(7);
+        expect((await pool.query("SELECT type FROM anomaly WHERE type = 'consecutive_failures'")).rows).toHaveLength(1);
         expect(posts("sell")).toHaveLength(0);
         expect(await events("trade_rerouted")).toEqual([]);
         expect(await row()).toMatchObject({ phase: "TRADE_SELL" });
 
         // Read at last: 60 is below what was paid, so the third market is looked at.
         readable();
-        readNow(2);
-        await until(app, async () => (await events("trade_rerouted")).length === 1);
+        for (let i = 0; i < 130 && (await events("trade_rerouted")).length === 0; i++) {
+          await tick(app);
+          readNow(2);
+        }
+        expect(await events("trade_rerouted")).toHaveLength(1);
         expect(posts("sell")).toHaveLength(0);
-      });
+      }, 120_000);
 
       it("is sold to on a stored price no older than five minutes", async () => {
         const app = await holding();
         sellMarket().readAt = new Date(clock.now().getTime() - 2 * 60_000).toISOString();
-        unreadable();
+        failing();
         await until(app, over);
 
         expect(world.unitsSold).toBe(40);
-      });
-
-      it("is not sold to on a live answer that brought no prices", async () => {
-        const app = await holding();
-        stale();
-        const answering = world.answer;
-        world.answer = (req) =>
-          req.url.startsWith(`/waypoints/${SELL}`) && req.url.includes("forceRefresh=true")
-            ? { status: 200, body: { symbol: SELL, readAt: new Date(0).toISOString(), exchange: [], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 150, purchasePrice: 150 }] } }
-            : answering(req);
-        await until(app, failedThrice);
-
-        expect(posts("sell")).toHaveLength(0);
-        world.answer = answering;
       });
     });
 
