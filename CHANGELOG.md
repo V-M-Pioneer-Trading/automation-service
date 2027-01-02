@@ -7,6 +7,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## The routines can be read (meta#628)
+
+- `GET /autopilot/routines`, public: the routines the service has loaded, step by step, for the interface to show a ship's place in one.
+
 ## A refused refuel and an unclear purchase end (meta#634)
 
 - A refused refuel no longer repeats a step for ever: the ship flies on where its fuel covers the way its work needs, way out included, else it asks again once a minute and after ten minutes of refusals goes to the operator with the anomaly `refuel_refused`. A refused flight after it ends the same way at the failure limit.
