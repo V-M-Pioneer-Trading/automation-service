@@ -230,6 +230,8 @@ for callers who look there first.
   delivery point lies outside the taker's system is declined from that system, and one whose load is costly in the taker's hold or that breaches the reserve floor at that moment is declined (meta#465) until newer prices are read (below); which ship takes a contract when
   several could is greedy walk order (symbol order): the first idle ship whose best target is that contract claims it,
   and each later decision reads the spend the earlier claims committed.
+- **`contract.taskWeight` 0 takes no new offer** (meta#639): dropped where `offers` is built, before any market read,
+  so it stays unseen. Rows the game shows accepted are refreshed and recorded as before.
 - **A declined offer that is still open is judged again** (meta#463), by the same pass and the same
   `evaluateContract` and rules. Due when the newest `readAt` of the system's stored rows is later than the row's
   `prices_read_at` (NULL, a row from before: once), and only from the system it is delivered in. It never reads a

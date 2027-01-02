@@ -200,3 +200,6 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2027-01-02 README.md:1411: was "Declined contracts are not evaluated again" → now judged again on newer prices, see src/contractDiscovery.ts:1; why: meta#463
 - 2027-01-02 README.md:636: now also no accept at `contract.taskWeight` 0, see src/contractDecisions.ts:1; why: fix round 1 of automation-service#178
 - 2027-01-02 CLAUDE.md:499: was a `reserve-floor` decline "with no retry" → judged again on newer prices; the meta#463 entry gains the pass and refusal rules, see src/contractDiscovery.ts:1; why: fix round 1 of automation-service#178
+- 2027-01-02 README.md:642: new line on new offers at `contract.taskWeight` 0, see src/contractDiscovery.ts:1; why: meta#639
+- 2027-01-02 CLAUDE.md:232: new entry on the same, see src/contractDiscovery.ts:1; why: meta#639
+- 2027-01-02 CHANGELOG.md:9: new entry on the same, see src/contractDiscovery.ts:1; why: meta#639

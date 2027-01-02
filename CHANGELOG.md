@@ -7,6 +7,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Contracts switched off take no new offer (meta#639)
+
+- At `contract.taskWeight` 0 a new offer is no longer accepted; it waits until the weight is back.
+
 ## Declined offers are judged again (meta#463)
 
 - A declined offer that is still open is evaluated again after newer stored market prices, and accepted if it now passes. Rows declined before this are judged once more.
