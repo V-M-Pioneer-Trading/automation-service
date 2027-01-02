@@ -68,10 +68,13 @@ export async function discoverAndEvaluateContracts(deps: {
   const unseen = offers.filter((c) => !planner.hasLeft(ship, c.id, now));
   if (unseen.length < offers.length) onPassedOn?.();
   const byId = new Map(offered.map((c) => [c.id, c]));
-  const open = (await contracts.listDecisions()).flatMap((row) => {
+  const declinedOpen = (await contracts.listDecisions()).flatMap((row) => {
     const contract = byId.get(row.contractId);
-    return row.status === "declined" && offerIsOpen(contract, now.getTime()) && !planner.hasLeft(ship, row.contractId, now) ? [{ contract, row }] : [];
+    return row.status === "declined" && offerIsOpen(contract, now.getTime()) ? [{ contract, row }] : [];
   });
+  const open = declinedOpen.filter(({ row }) => !planner.hasLeft(ship, row.contractId, now));
+  // As for a new offer: one this ship cannot judge is the next idle ship's (meta#545).
+  if (open.length < declinedOpen.length) onPassedOn?.();
   if (orphanedAccepted.length === 0 && unseen.length === 0 && open.length === 0) return;
 
   // One context and one read of every market serve every evaluation below.
@@ -82,27 +85,29 @@ export async function discoverAndEvaluateContracts(deps: {
   // Stored rows first, at any age (meta#480), in one read of the system: only a market nobody has stored is read live.
   // A failed read ends the pass with no live read and no decision.
   const newestRead = (rows: { readAt?: string }[]): Date => new Date(Math.max(0, ...rows.flatMap((m) => (m.readAt === undefined ? [] : [Date.parse(m.readAt)]))));
-  // Judged from the system it is delivered in only: from elsewhere no market would sell it.
-  const newest = newestRead(storedRows);
-  const due = open.filter(
-    ({ contract, row }) =>
-      waypoints.some((w) => w.symbol === contract.terms.deliver.at(0)?.destinationSymbol) && (row.pricesReadAt === undefined || newest > row.pricesReadAt)
-  );
-  if (orphanedAccepted.length === 0 && unseen.length === 0 && due.length === 0) return;
-
-  const shared = await clients.getShips().then((fleet) => planner.loadShared(fleet));
   const marketplaces = waypoints.filter(isMarketplace);
   const bySymbol = new Map(storedRows.map((market) => [market.symbol, market]));
   const stored = marketplaces.map((w) => bySymbol.get(w.symbol) ?? null);
+  // Judged from the system it is delivered in only: from elsewhere no market would sell it.
+  const here = open.filter(({ contract }) => waypoints.some((w) => w.symbol === contract.terms.deliver.at(0)?.destinationSymbol));
+  if (here.length < open.length) onPassedOn?.();
+  // The marketplaces' rows, the same ones `pricesReadAt` is taken from.
+  const newest = newestRead(stored.flatMap((market) => (market === null ? [] : [market])));
+  const due = here.filter(({ row }) => row.pricesReadAt === undefined || newest > row.pricesReadAt);
+  if (orphanedAccepted.length === 0 && unseen.length === 0 && due.length === 0) return;
+
+  const shared = await clients.getShips().then((fleet) => planner.loadShared(fleet));
   // A declined offer alone is judged on what is stored: no market is read for it.
   const live = orphanedAccepted.length > 0 || unseen.length > 0;
   const markets = await Promise.all(marketplaces.map(async (w, i) => stored[i] ?? (live ? await clients.getFreshMarket(w.symbol) : null))).finally(() => {
     if (live && stored.includes(null)) onMarketsRead?.();
   });
   // The refuel points come from the markets in hand, the live reads included: on a cold store this pass is what fills
-  // it, and a decline is permanent (meta#394). None is counted as unread (meta#456).
+  // it, and a decline outlasts the pass (meta#394). A market left unread, by a pass for declined offers alone, is counted as
+  // unread (meta#456).
   const refuelPoints = new Set(marketplaces.filter((_, i) => sellsFuel(markets[i])).map((w) => w.symbol));
-  const context = contextOf(system, { waypoints, refuelPoints, unreadMarkets: new Set(), rows: new Map(), sites: new Map() }, shared);
+  const unreadMarkets = new Set(marketplaces.filter((_, i) => markets[i] === null).map((w) => w.symbol));
+  const context = contextOf(system, { waypoints, refuelPoints, unreadMarkets, rows: new Map(), sites: new Map() }, shared);
   const read = markets.flatMap((market) => (market === null ? [] : [market]));
   const pricesReadAt = newestRead(read);
   const evaluate = (contract: Contract) => planner.evaluateContract({ contract, ship, context, markets: read });
@@ -116,7 +121,8 @@ export async function discoverAndEvaluateContracts(deps: {
   // A ship the live markets show cannot get away accepts nothing (meta#500): the offers stay unseen, for another ship or
   // a later pass.
   // A CRUISE ship ends the fleet's pass here, as before; outside it the next ship is asked (meta#545).
-  if (planner.holdIfStuck(ship, context.routeWaypoints, now)) {
+  // Recorded on live reads only: a pass for declined offers alone made none, and its caller asked `canGetAway`.
+  if (live && planner.holdIfStuck(ship, context.routeWaypoints, now)) {
     if (!fliesStops(ship) && ship.fuel.capacity !== 0) onPassedOn?.();
     return;
   }
@@ -150,7 +156,7 @@ export async function discoverAndEvaluateContracts(deps: {
         reserveFloor: context.knobs["credit.reserveFloor"],
       });
     // meta#545: what this ship cannot fly, or not at a profit in its mode, is not declined: a flight mode is the ship's
-    // state and a decline is permanent. The offer stays unseen, for another ship or a later pass.
+    // state and a decline is not the ship's. The offer stays unseen, for another ship or a later pass.
     const notInThisMode =
       profitable &&
       !breaches &&
@@ -199,7 +205,7 @@ export async function discoverAndEvaluateContracts(deps: {
     } else {
       // Written as still declined first: a call that fails is made again only after newer prices.
       if (!(await contracts.reevaluate({ ...chosen, status: "declined" }))) continue;
-      if (!(await acceptDeclined({ pool, clock, clients, isArmedLive }, chosen))) continue;
+      if (!(await acceptDeclined({ pool, clock, clients, isArmedLive }, chosen, contract))) continue;
       await evaluated();
     }
     committed += committedContractSpend([{ ...chosen, unitsToBuy: chosen.unitsRequired }]);

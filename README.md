@@ -657,7 +657,7 @@ the way must pass the fuel and reserve-floor checks of scouting. `scout.creditsP
   (meta#463) when Live has an idle ship that may take contracts and a market of the offer's system was read since the
   last time, from the stored prices only, and accepted if it now passes `contract.minProfitThreshold` and
   `credit.reserveFloor`. The contracts read shows the latest figures; `contract_evaluated` is written again only when
-  they differ. Past its accept deadline it stays as it is.
+  they differ. Past its accept deadline it stays as it is, and at `contract.taskWeight` 0 it is not accepted.
 - While the stored contracts cannot be read, or may lag behind an accept, nothing is asked.
 - After a request the game refused, the next one waits 5 minutes. After one whose outcome nobody saw, or whose offer is
   missing from the stored list, it waits 5 minutes and until the stored copy has been reconciled more than 135 s after
@@ -1429,8 +1429,7 @@ Everything the implementation deliberately doesn't do yet, in one place.
 
 - **Contracts evaluated before meta#459 keep the old fuel cost.** The measured
   price read about 100 times too high, and a contract's expected profit is
-  frozen when it is discovered. Declined contracts are not evaluated again;
-  see `GET /autopilot/contracts`, where an offer can still be accepted by hand.
+  frozen when it is discovered. A declined offer still open is judged again on newer prices; see `GET /autopilot/contracts`, where an offer can still be accepted by hand.
 - **Fuel cost is measured only from refuels that report their transaction**
   (units and price). A response without one still refuels the ship and teaches
   nothing; `fuel.creditsPerUnitDistancePrior` stands until one does. Until then

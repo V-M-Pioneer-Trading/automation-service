@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { acceptByHand } from "../contractDecisions";
 import { discoverAndEvaluateContracts } from "../contractDiscovery";
 import { ContractRepo, type ContractRecord } from "../contractRepo";
 import { createPool, migrate } from "../db";
@@ -64,26 +65,40 @@ describe("declined offers judged again (meta#463)", () => {
   let accepted: string[];
   let refuses: boolean;
   let armed: boolean;
+  let ship: ShipSnapshot;
+  let extraRows: MarketData[];
+  let fuelAtMarket: boolean;
+  let reconciledAt: string | null;
+  let shipsRead: () => void;
+  let passedOn: number;
+  let liveAnswers: boolean[];
+  /** The timeout of each accept call, and whether the marker stood when it was made. */
+  let calls: { timeoutMs: number | undefined; marked: boolean }[];
 
   const market = (): MarketData => ({
     symbol: "X1-MARKET",
     readAt,
-    exchange: [{ symbol: "FUEL" }],
+    exchange: fuelAtMarket ? [{ symbol: "FUEL" }] : [],
     tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 1, purchasePrice: price }],
   });
 
   // getFreshMarket is not stubbed, so a live read fails the test; X1-OTHER is never stored.
   const clients = fakeGameClients({
     getSystemWaypoints: () => Promise.resolve(WAYPOINTS),
-    getStoredMarkets: () => Promise.resolve([market()]),
+    getStoredMarkets: () => Promise.resolve([market(), ...extraRows]),
     getAgent: () => Promise.resolve({ credits }),
     getContracts: () => Promise.resolve(offered),
-    getShips: () => Promise.resolve([SHIP]),
-    getCopyStatus: () => Promise.resolve({ lastReconciledAt: null, reconciling: false, startedAt: NOW.toISOString(), latestDifferenceId: 0 }),
-    acceptContract: (id: string) => {
+    getShips: () => {
+      shipsRead();
+      return Promise.resolve([ship]);
+    },
+    getCopyStatus: () => Promise.resolve({ lastReconciledAt: reconciledAt, reconciling: false, startedAt: NOW.toISOString(), latestDifferenceId: 0 }),
+    acceptContract: async (id: string, timeoutMs?: number) => {
       accepted.push(id);
-      if (refuses) return Promise.reject(new UpstreamCallError("refused", "rejected"));
-      return Promise.resolve({} as never);
+      const marks = await pool.query("SELECT 1 FROM event_log WHERE type = 'contract_accept_attempted'");
+      calls.push({ timeoutMs, marked: marks.rows.length > 0 });
+      if (refuses) throw new UpstreamCallError("refused", "rejected");
+      return {} as never;
     },
   });
 
@@ -106,6 +121,14 @@ describe("declined offers judged again (meta#463)", () => {
     accepted = [];
     refuses = false;
     armed = true;
+    ship = SHIP;
+    extraRows = [];
+    fuelAtMarket = true;
+    reconciledAt = null;
+    shipsRead = () => undefined;
+    passedOn = 0;
+    liveAnswers = [];
+    calls = [];
   });
 
   const discover = () =>
@@ -116,9 +139,12 @@ describe("declined offers judged again (meta#463)", () => {
       events: new EventLog(pool, clock),
       clients,
       planner,
-      ship: SHIP,
+      ship,
       now: clock.now(),
-      isArmedLive: () => armed,
+      isArmedLive: () => liveAnswers.shift() ?? armed,
+      onPassedOn: () => {
+        passedOn += 1;
+      },
     });
   /** A row as an image before this one left it: declined, no read time. */
   const declinedBefore = (overrides: Partial<ContractRecord> = {}) =>
@@ -266,6 +292,129 @@ describe("declined offers judged again (meta#463)", () => {
     expect((await row()).status).toBe("declined");
   });
 
+  it("marks the attempt before the call, and gives the game as long as the press does", async () => {
+    await declinedBefore();
+    price = 10;
+
+    await discover();
+
+    expect(calls).toEqual([{ timeoutMs: 35_000, marked: true }]);
+  });
+
+  it("sends nothing when a Pause lands after the row was written", async () => {
+    await declinedBefore();
+    price = 10;
+    liveAnswers = [true, false];
+
+    await discover();
+
+    expect(accepted).toEqual([]);
+  });
+
+  it("asks a refusing game again only on newer prices, also once the attempt is reconciled", async () => {
+    await declinedBefore();
+    price = 10;
+    refuses = true;
+    await expect(discover()).rejects.toThrow("refused");
+    reconciledAt = "2026-01-01T01:00:00Z";
+
+    await discover();
+    expect(accepted).toEqual(["C-1"]);
+
+    readAt = READ_2;
+    await expect(discover()).rejects.toThrow("refused");
+    expect(accepted).toEqual(["C-1", "C-1"]);
+  });
+
+  it("keeps the profit threshold", async () => {
+    await declinedBefore();
+    price = 10;
+    await pool.query("UPDATE knob SET value = 4000 WHERE name = 'contract.minProfitThreshold'");
+
+    await discover();
+
+    expect(accepted).toEqual([]);
+    expect(await row()).toMatchObject({ status: "declined" });
+  });
+
+  it("accepts nothing once the accept deadline passed during the pass's reads", async () => {
+    await declinedBefore();
+    offered = [offer({ deadlineToAccept: "2026-01-01T00:01:00Z" })];
+    price = 10;
+    shipsRead = () => {
+      clock.advance(120_000);
+    };
+
+    await discover();
+
+    expect(accepted).toEqual([]);
+    expect(await types()).not.toContain("contract_accept_attempted");
+  });
+
+  it("accepts nothing at contract.taskWeight 0", async () => {
+    await declinedBefore();
+    price = 10;
+    await pool.query("UPDATE knob SET value = 0 WHERE name = 'contract.taskWeight'");
+
+    await discover();
+
+    expect(accepted).toEqual([]);
+    expect(await types()).not.toContain("contract_accept_attempted");
+  });
+
+  it("the press and the autopilot at once accept once", async () => {
+    await declinedBefore();
+    price = 10;
+
+    await Promise.all([discover(), acceptByHand({ pool, clock, clients, knobs: new KnobRepo(pool), planner }, "C-1", "user_operator")]);
+
+    expect(accepted).toEqual(["C-1"]);
+  });
+
+  it("judges an offer only from the system it is delivered in, and passes the pass on", async () => {
+    await declinedBefore();
+    const terms = offer().terms;
+    offered = [offer({ terms: { ...terms, deliver: [{ ...terms.deliver[0], destinationSymbol: "X2-DEST" }] } })];
+    price = 10;
+
+    await discover();
+
+    expect(await row()).toMatchObject({ status: "declined", expectedProfit: -99_000 });
+    expect(passedOn).toBe(1);
+  });
+
+  it("passes the pass on where this ship left the declined offer for its flight mode", async () => {
+    await declinedBefore();
+    planner.leave(SHIP, "C-1", clock.now());
+
+    await discover();
+
+    expect(passedOn).toBe(1);
+  });
+
+  it("a pass for a declined offer alone does not bar the ship over a market nobody stored", async () => {
+    await declinedBefore();
+    // No FUEL in the stored rows, and X1-OTHER, never stored, in reach: it may sell some.
+    fuelAtMarket = false;
+    ship = { ...SHIP, fuel: { current: 30, capacity: 100 } };
+
+    await discover();
+
+    await expect(planner.canGetAway(ship, new Map(), clock.now())).resolves.toBe(true);
+  });
+
+  it("does not judge again for a newer row of a waypoint that is no marketplace", async () => {
+    await declineNow();
+    extraRows = [{ symbol: "X1-DEST", readAt: READ_2 }];
+    await discover();
+    const judged = await pool.query("SELECT evaluated_at FROM contract");
+    clock.advance(60_000);
+
+    await discover();
+
+    expect((await pool.query("SELECT evaluated_at FROM contract")).rows).toEqual(judged.rows);
+  });
+
   describe("fuel price prior", () => {
     const NAME = "fuel.creditsPerUnitDistancePrior";
     const oldDefault = (value: number) => pool.query("UPDATE knob SET value = $1, default_value = 5 WHERE name = $2", [value, NAME]);
@@ -279,6 +428,14 @@ describe("declined offers judged again (meta#463)", () => {
       await oldDefault(5);
       expect(await syncKnobDefinitions(pool)).toEqual([expect.objectContaining({ name: NAME, previousValue: 5, newValue: 0.8 })]);
       expect(await value()).toBe(0.8);
+    });
+
+    it("moves it once only", async () => {
+      await oldDefault(5);
+      await syncKnobDefinitions(pool);
+      await pool.query("UPDATE knob SET value = 5 WHERE name = $1", [NAME]);
+      await syncKnobDefinitions(pool);
+      expect(await value()).toBe(5);
     });
 
     it("keeps a value set by hand, the old default included", async () => {

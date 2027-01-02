@@ -311,8 +311,8 @@ export class NextContractKeeper {
 
   /**
    * A ship that is at a faction waypoint already, whatever its task: the call does not interrupt it. First a waypoint
-   * that has not just refused, then the system of the ship discovery would judge the offer from (a decline there is for
-   * good), then docked ships, then by symbol. `ships` come sorted by symbol.
+   * that has not just refused, then the system of the ship discovery would judge the offer from (a decline there holds
+   * until newer prices are read), then docked ships, then by symbol. `ships` come sorted by symbol.
    */
   private shipFor(ships: ShipSnapshot[], rowOf: ReadonlyMap<string, ShipTask>, waypoints: Waypoints): Target | null {
     const { clock } = this.deps;
