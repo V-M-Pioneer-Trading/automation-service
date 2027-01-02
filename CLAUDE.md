@@ -440,7 +440,9 @@ for callers who look there first.
   leads to a call step or the end, and a sale stays on its step (`miningRoutineLoad.test.ts`). A routine
   that ends reports a finished cycle, except after `fulfil` (`uncounted`, meta#492). A word of one kind in
   another kind's routine is refused. A bad built-in refuses startup (`loadRoutine` runs when a `<kind>Task.ts` is
-  imported, before the database or a port).
+  imported, before the database or a port). What is loaded is also what `GET /autopilot/routines` answers (meta#628,
+  `loadedRoutines()`): a new kind appears there by being loaded and listed in `PHASES`, with no other edit. It reads
+  memory, so it has no read queue.
 - **A contract ship sells what else it carries first** (meta#452), by mining's pick and sale (`selectMarket`,
   `sellGoods`), never the contract's good. A task starts at `CONTRACT_TRAVEL_TO_SELL` with other goods aboard, and
   `buyOwed` turns there when they fill the hold, so purchase and delivery never skip in turn. On those legs

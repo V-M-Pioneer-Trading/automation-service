@@ -278,6 +278,50 @@ type Step = CallStep | SwitchStep;
 
 const RESERVED_NAMES = ["continue", "end", "exit"];
 
+/** What `loadRoutine` has loaded, by kind. The public read answers from it (meta#628), so nothing describes a routine twice. */
+const loaded = new Map<TaskKind, Step[]>();
+
+/** One step of a loaded routine, as it is read from outside. `then` is the name of a step, or `end`: the cycle is over. */
+export interface RoutineActionStep {
+  /** The phase name: what a ship's task shows as its `phase`. */
+  name: string;
+  action: string;
+  place: string | null;
+  then: string;
+}
+
+/** A decision, taken right after the action before it. The first case that holds wins; `condition: null` always holds. */
+export interface RoutineDecisionStep {
+  name: string;
+  cases: { condition: string | null; then: string }[];
+}
+
+export interface LoadedRoutine {
+  /** The kind of work, as a ship's task names it. */
+  kind: string;
+  /** In the order they are run. */
+  steps: (RoutineActionStep | RoutineDecisionStep)[];
+}
+
+/** Every routine the service has loaded, as it runs it, in the order of `PHASES`. */
+export function loadedRoutines(): LoadedRoutine[] {
+  return (Object.keys(PHASES) as TaskKind[]).flatMap((kind) => {
+    const steps = loaded.get(kind);
+    if (steps === undefined) return [];
+    const target = (position: number) => steps.at(position)?.name ?? "end";
+    return [
+      {
+        kind,
+        steps: steps.map((step) =>
+          "action" in step
+            ? { name: step.name, action: step.action, place: step.place, then: target(step.then) }
+            : { name: step.name, cases: step.cases.map(({ when, then }) => ({ condition: when ?? null, then: target(then) })) }
+        ),
+      },
+    ];
+  });
+}
+
 /**
  * The one kind whose `goTo` load does not hold to `PHASE_AFTER_WAIT` (meta#447): the spin guard's test reaches its
  * loop through a scout's flight. Every other kind, and any later one, is held to it.
@@ -293,6 +337,7 @@ export function loadRoutine<K extends TaskKind>(
   document: unknown
 ): (ctx: RoutineContext<K>) => Promise<TickResult | null> {
   const steps = parse(kind, document);
+  loaded.set(kind, steps);
   const positions = new Map(steps.map((step, index) => [step.name, index]));
 
   /** Where a finished action leads: the next `call` task, walking any `switch` on the way, or the end. */
@@ -403,6 +448,8 @@ function parse(kind: TaskKind, document: unknown): Step[] {
         const then = directive(name, index, rule.then);
         return rule.when === undefined ? { then } : { when: word(name, "condition", CONDITIONS, rule.when), then };
       });
+      // With no case that holds, the next step runs: said as a case, so that a reader need not know it.
+      if (cases.every((rule) => "when" in rule)) cases.push({ then: index + 1 });
       return { name, cases };
     }
     return fail(name, `unknown task type ${Object.keys(body).join(", ")}`);

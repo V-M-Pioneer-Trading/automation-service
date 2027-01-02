@@ -11,6 +11,10 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 
 - A new kind of task, `trade`: buy one good at one market, sell it at another. Nothing starts it yet; pin and press refuse it. A batch is bought only where it gains more than the minimum against the selling market's stored price, asked again before each batch; below the price paid the ship flies once to a market that brings more, and a loss raises the anomaly `trade_loss`. Fuel is costed for the flight mode flown; a sale is not decided on a price from before the ship's own last sale there (at most two live reads a stop); a refused refuel holds no sale up, and nothing is bought that the fuel aboard cannot then fly to the selling market. Buying and selling use the trade note and gate of meta#606. The floor and the other spenders count a trade's open budget. New column `ship_task.trade`, unique index `ship_task_one_trade_per_market`.
 
+## The routines can be read (meta#628)
+
+- `GET /autopilot/routines`, public: the routines the service has loaded, step by step, for the interface to show a ship's place in one.
+
 ## A refused refuel and an unclear purchase end (meta#634)
 
 - A refused refuel no longer repeats a step for ever: the ship flies on where its fuel covers the way its work needs, way out included, else it asks again once a minute and after ten minutes of refusals goes to the operator with the anomaly `refuel_refused`. A refused flight after it ends the same way at the failure limit.

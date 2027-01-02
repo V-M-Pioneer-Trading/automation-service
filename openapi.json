@@ -1063,6 +1063,109 @@
         "type": "object",
         "additionalProperties": true
       },
+      "RoutineActionStep": {
+        "description": "One step of a loaded routine, as it is read from outside. `then` is the name of a step, or `end`: the cycle is over.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The phase name: what a ship's task shows as its `phase`."
+          },
+          "action": {
+            "type": "string"
+          },
+          "place": {
+            "type": "string",
+            "nullable": true
+          },
+          "then": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "action",
+          "place",
+          "then"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "RoutineDecisionStep": {
+        "description": "A decision, taken right after the action before it. The first case that holds wins; `condition: null` always holds.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "cases": {
+            "items": {
+              "properties": {
+                "then": {
+                  "type": "string"
+                },
+                "condition": {
+                  "type": "string",
+                  "nullable": true
+                }
+              },
+              "required": [
+                "then",
+                "condition"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "cases"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "LoadedRoutine": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "The kind of work, as a ship's task names it."
+          },
+          "steps": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RoutineActionStep"
+                },
+                {
+                  "$ref": "#/components/schemas/RoutineDecisionStep"
+                }
+              ]
+            },
+            "type": "array",
+            "description": "In the order they are run."
+          }
+        },
+        "required": [
+          "kind",
+          "steps"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "RoutinesAnswer": {
+        "properties": {
+          "routines": {
+            "items": {
+              "$ref": "#/components/schemas/LoadedRoutine"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "routines"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
       "EventsAnswer": {
         "properties": {
           "events": {
@@ -2527,6 +2630,30 @@
           }
         },
         "description": "Current status and mode. Waits for the restore of the persisted state, so a read never reports the \"disarmed\" a process starts with.",
+        "tags": [
+          "autopilot"
+        ],
+        "security": [],
+        "parameters": [],
+        "x-auth": "public"
+      }
+    },
+    "/api/automation/v1/autopilot/routines": {
+      "get": {
+        "operationId": "Routines",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutinesAnswer"
+                }
+              }
+            }
+          }
+        },
+        "description": "The routines the service has loaded (meta#628): what a ship of each kind of work does in one cycle. A task's\n`phase` is the name of an action step of its kind's routine. A decision whose last case leads back to an earlier\nstep is a loop, and its first case names the condition that ends it. Answers from memory: no store, no game call.",
         "tags": [
           "autopilot"
         ],
