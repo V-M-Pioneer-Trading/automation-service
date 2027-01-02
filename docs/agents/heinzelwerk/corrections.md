@@ -158,3 +158,9 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2026-12-30 README.md:973: was "listed no-free-ship only, and waypoints as the only tokenless read" → now "lists all reasons and reads", see src/nextContract.ts:360
 - 2026-12-30 README.md:974: was "negotiate row without 400 and the store 502" → now "has both", see src/controllers/autopilot.controller.ts:397
 - 2026-12-30 README.md:1114: was "said an action without these headers counts as by hand" → now "names negotiate's cycle and the two headers", see src/workLabel.ts:38
+- 2027-01-01 CLAUDE.md:827: was "Out of its reach: `ship_task` (its cycle tallies), `contract`, ..." → now without the parenthesis, plus a bullet on `universe_reset.tasks_due` and `dropOldUniverseTasks`, see src/manualTaskDrop.ts; why: meta#634 ends the old universe's tasks after a drop
+- 2027-01-01 CLAUDE.md:1092: was "**Known limit:** a task that survives a universe reset can still spend under its old route." → now the limit is only the time until the watcher sees the reset, see src/scheduler.ts; why: no task survives a seen reset any more (meta#634)
+- 2027-01-01 README.md:973: was (no paragraph) → now what a reset does to ship tasks, see src/manualTaskDrop.ts; why: meta#634
+- 2027-01-01 CHANGELOG.md:9: was (no entry) → now the entry "A universe reset ends the old tasks (meta#634)", see src/manualTaskDrop.ts; why: CLAUDE.md Conventions ask for an entry
+- 2027-01-01 CLAUDE.md:828: was the bullet "The old tasks end in the scheduler" without contracts → now with how their contract rows are settled after a later reconcile, see src/manualTaskDrop.ts; why: meta#634, a contract claimed before the reset was seen stayed assigned
+- 2027-01-01 README.md:974: was "Contract rows are left as they are." → now that the contract of an ended task is freed or ended after a later reconcile, see src/manualTaskDrop.ts; why: meta#634

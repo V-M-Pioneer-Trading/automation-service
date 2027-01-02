@@ -8,6 +8,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## A universe reset ends the old tasks (meta#634)
+
+- A ship keeps its symbol over a reset, so its task flew on to a market that no longer exists, for ever. The first tick after the reset is seen now ends every task (`universe_reset_task_dropped`).
+
 ## A dead contract ends (meta#601)
 
 - A refused delivery or fulfil of a contract that is past its deadline or gone from the stored copy ends it (`contract_ended_undelivered`) instead of being retried on every tick; the goods become ordinary cargo.

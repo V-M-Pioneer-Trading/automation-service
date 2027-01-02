@@ -334,6 +334,11 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
       reset_date TIMESTAMPTZ NOT NULL
     )
   `);
+  // meta#634: set with a drop, cleared by the scheduler once it has ended the old universe's tasks.
+  await pool.query(`ALTER TABLE universe_reset ADD COLUMN IF NOT EXISTS tasks_due BOOLEAN NOT NULL DEFAULT false`);
+  // meta#634: when the reset was seen, and the contracts of the tasks it ended, until a later copy says what they are.
+  await pool.query(`ALTER TABLE universe_reset ADD COLUMN IF NOT EXISTS seen_at TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE universe_reset ADD COLUMN IF NOT EXISTS contracts_due JSONB NOT NULL DEFAULT '[]'`);
 
   // The one request for a new contract (meta#511, nextContract.ts): one row, whose stamp is the turn every caller
   // takes before asking the game, and what the pause after it is judged by.
