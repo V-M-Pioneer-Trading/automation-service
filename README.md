@@ -653,6 +653,8 @@ the way must pass the fuel and reserve-floor checks of scouting. `scout.creditsP
   missing from the stored list, it waits 5 minutes and until the stored copy has been reconciled more than 135 s after
   the request.
 - The offer is an ordinary one, accepted or declined by the rules above.
+- At `contract.taskWeight` 0 a new offer is not judged: nothing is recorded, accepted or read from a market for it. It is
+  judged once the weight is above 0. Contracts already accepted are refreshed and worked as before.
 
 The contracts read says which state applies (`nextContract`), and each request and refusal is an event
 (`negotiation_ship_sent`, `negotiation_sent`, `negotiation_offered`, `negotiation_refused`, `negotiation_unclear`, and

@@ -3,6 +3,7 @@ import type { Clock } from "./clock";
 import { acceptDeclined, offerIsOpen } from "./contractDecisions";
 import type { ContractRecord, ContractRepo, ContractStatus } from "./contractRepo";
 import type { EventLog } from "./eventLog";
+import { KnobRepo } from "./knobs";
 import { type Contract, type ShipSnapshot, type UnlabelledClients } from "./gameClients";
 import { acceptLabel } from "./workLabel";
 import { fliesStops } from "./taskFsm";
@@ -63,7 +64,9 @@ export async function discoverAndEvaluateContracts(deps: {
   // assignable) and recorded as accepted without calling acceptContract
   // again; SpaceTraders already made that decision.
   const orphanedAccepted = offered.filter((c) => c.accepted && !c.fulfilled && !known.has(c.id));
-  const offers = offered.filter((c) => !c.accepted && !c.fulfilled && !known.has(c.id));
+  const unknownOffers = offered.filter((c) => !c.accepted && !c.fulfilled && !known.has(c.id));
+  // meta#639: at `contract.taskWeight` 0 contracts are off. A new offer stays unseen, with no market read for it.
+  const offers = unknownOffers.length > 0 && (await new KnobRepo(pool).get("contract.taskWeight")) <= 0 ? [] : unknownOffers;
   // meta#545: an offer this ship has left is not judged again while nothing of the ship changed: no market read for it.
   const unseen = offers.filter((c) => !planner.hasLeft(ship, c.id, now));
   if (unseen.length < offers.length) onPassedOn?.();
@@ -190,7 +193,9 @@ export async function discoverAndEvaluateContracts(deps: {
         await contracts.record(declined);
         continue;
       }
-      // Checked again right before the spend: the evaluation event above is an await a Pause can land in.
+      // meta#639: switched off during the reads above. No row, so the offer is judged once the weight is back.
+      if ((await new KnobRepo(pool).get("contract.taskWeight")) <= 0) continue;
+      // Checked again right before the spend: the awaits above are where a Pause can land.
       if (!isArmedLive()) return;
       await clients.forWork(acceptLabel(chosen)).acceptContract(contract.id);
       await contracts.record(chosen);
