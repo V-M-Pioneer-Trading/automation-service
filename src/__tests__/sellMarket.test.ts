@@ -9,6 +9,7 @@ import { STALLED_REPICK_WAIT_MS } from "../scheduler";
 import type { ShipTask } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
 import { BELT, MARKET, Rig, SHIP, T0 } from "../testSupport/pauseHarness";
+import { fuelAtFive } from "../testSupport/resetDatabase";
 
 jest.mock("../gameClients", () => ({
   ...jest.requireActual<object>("../gameClients"),
@@ -24,7 +25,10 @@ describe("the sell market tick (meta#393)", () => {
   const rig = new Rig();
   beforeAll(() => rig.start());
   afterAll(() => rig.stop());
-  beforeEach(() => rig.reset());
+  beforeEach(async () => {
+    await rig.reset();
+    await fuelAtFive(rig.pool);
+  });
   afterEach(() => rig.close());
 
   /** A full hold of one good aboard a ship at `MARKET` (x 0), and buyers on the x axis. */

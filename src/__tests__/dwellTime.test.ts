@@ -17,6 +17,7 @@ import { bearer } from "../testSupport/authTokens";
 import { stopBackgroundSchedulers } from "../testSupport/appHooks";
 import { createTestApp } from "../testSupport/createTestApp";
 import { BASE, contractOf, MARKET, OTHER, Rig, SHIP } from "../testSupport/pauseHarness";
+import { fuelAtFive } from "../testSupport/resetDatabase";
 
 const rig = new Rig();
 /** Apps a test started itself (a restart), aborted so they let go of the dispatch lock. */
@@ -26,6 +27,7 @@ beforeAll(() => rig.start());
 afterAll(() => rig.stop());
 beforeEach(async () => {
   await rig.reset();
+  await fuelAtFive(rig.pool);
   rig.game.ship = { ...rig.game.ship, nav: { ...rig.game.ship.nav, status: "DOCKED" } };
 });
 afterEach(async () => {

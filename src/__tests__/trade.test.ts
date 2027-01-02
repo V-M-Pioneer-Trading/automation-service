@@ -18,7 +18,7 @@ import { bearer } from "../testSupport/authTokens";
 import { createTestApp } from "../testSupport/createTestApp";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { FakeClock } from "../testSupport/fakeClock";
-import { resetDatabase } from "../testSupport/resetDatabase";
+import { fuelAtFive, resetDatabase } from "../testSupport/resetDatabase";
 import { startStub, type Recorded, type Stub } from "../testSupport/stubServers";
 import { MARKET, SHIP, T0, World, type WorldMarket } from "../testSupport/world";
 
@@ -57,6 +57,7 @@ describe("trading (meta#483)", () => {
   });
   beforeEach(async () => {
     await resetDatabase(pool);
+    await fuelAtFive(pool);
     clock = new FakeClock(T0);
     world = new World(clock);
     world.contract.fulfilled = true;

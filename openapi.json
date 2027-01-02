@@ -1919,7 +1919,7 @@
               null
             ],
             "nullable": true,
-            "description": "Why it was declined: `unworkable` (nowhere to buy the good), `below-threshold` (below the minimum when it was evaluated; the knob may have moved) or `reserve-floor` (accepting it would have broken the reserve floor then). Null for an accepted contract."
+            "description": "Why it was declined: `unworkable` (nowhere to buy the good), `below-threshold` (below the minimum when it was last evaluated; the knob may have moved) or `reserve-floor` (accepting it would have broken the reserve floor then). Null for an accepted contract."
           },
           "acceptBy": {
             "type": "string",

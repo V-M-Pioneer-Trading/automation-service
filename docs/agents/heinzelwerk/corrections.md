@@ -192,3 +192,11 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2027-01-02 CLAUDE.md:161: was "at most `MAX_STOP_READS` live reads" → now those that brought a price, and the age limit, see src/tradeActions.ts:1; why: fix round 2 of automation-service#173
 - 2027-01-02 README.md:605: was "the ship waits with the goods and reads again", with no rate, and a priceless answer as a failed step → now once in ten minutes, a priceless answer as `trade_no_market_found`, see src/tradeActions.ts:1; why: fix round 3 of automation-service#173
 - 2027-01-02 CLAUDE.md:161: was the price age rule without the wait → now with it, see src/tradeActions.ts:1; why: fix round 3 of automation-service#173
+- 2027-01-02 README.md:636: was "A declined offer keeps the one place until its accept deadline" → now also that it is judged again on newer prices, see src/contractDiscovery.ts:1; why: meta#463
+- 2027-01-02 README.md:251: was prior `5` → `0.8`, see src/knobs.ts:1; why: meta#463
+- 2027-01-02 CLAUDE.md:230: was "stays declined" → now declined until newer prices are read, with a new entry on it, see src/contractDiscovery.ts:1; why: meta#463
+- 2027-01-02 CLAUDE.md:492: was two accept paths → now also that the later accept shares the press's lock, see src/contractDecisions.ts:1; why: meta#463
+- 2027-01-02 CHANGELOG.md:9: new entry "Declined offers are judged again", see src/contractDiscovery.ts:1; why: meta#463
+- 2027-01-02 README.md:1411: was "Declined contracts are not evaluated again" → now judged again on newer prices, see src/contractDiscovery.ts:1; why: meta#463
+- 2027-01-02 README.md:636: now also no accept at `contract.taskWeight` 0, see src/contractDecisions.ts:1; why: fix round 1 of automation-service#178
+- 2027-01-02 CLAUDE.md:499: was a `reserve-floor` decline "with no retry" → judged again on newer prices; the meta#463 entry gains the pass and refusal rules, see src/contractDiscovery.ts:1; why: fix round 1 of automation-service#178

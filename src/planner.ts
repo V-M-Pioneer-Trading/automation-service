@@ -1100,11 +1100,11 @@ export class Planner {
     });
     if (sellers.length === 0) return unviable(`no market in ${context.systemSymbol} sells ${deliverable.tradeSymbol}`);
 
-    // fuel.capacity, not fuel.current: a decline is permanent, so the first leg is judged on a full tank wherever
+    // fuel.capacity, not fuel.current: a decline lasts until newer prices are read, so the first leg is judged on a full tank wherever
     // this ship stands. The second leg is judged on the most any ship could have left at the market (meta#394): a
     // full tank at a refuel point, else a tank minus the way there from the nearest refuel point or from this ship.
     // shortcut: no search for a better last stop before a market without FUEL; upgrade if viable contracts are declined.
-    // A hold too small for the whole load means more trips (meta#465), by the capacity: a decline is permanent, so cargo
+    // A hold too small for the whole load means more trips (meta#465), by the capacity: a decline outlasts the ship's hold, so cargo
     // passing through does not count.
     const tank = ship.fuel.capacity;
     const unitsRequired = deliverable.unitsRequired - deliverable.unitsFulfilled;

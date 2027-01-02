@@ -239,7 +239,7 @@ describe("a refuel point is a waypoint that sells FUEL", () => {
       });
       const planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, new FakeClock(NOW)), contracts, new MarketIntelRepo(pool, new FakeClock(NOW)), new ShipTaskRepo(pool, new FakeClock(NOW)));
       await discoverAndEvaluateContracts({
-        contracts, events: new EventLog(pool, new FakeClock(NOW)), clients, planner, ship: shipAt(at), now: NOW, isArmedLive: () => true,
+        pool, clock: new FakeClock(NOW), contracts, events: new EventLog(pool, new FakeClock(NOW)), clients, planner, ship: shipAt(at), now: NOW, isArmedLive: () => true,
       });
       return { marketReads, row: await contracts.get("C-1") };
     };

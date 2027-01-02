@@ -9,7 +9,7 @@ import { EventLog } from "./eventLog";
 import { logFailure } from "./failureDetail";
 import { CopyNotFilledError, HAND_ACCEPT_TIMEOUT_MS, UpstreamCallError, type Contract, type UnlabelledClients } from "./gameClients";
 import { acceptLabel } from "./workLabel";
-import type { KnobRepo } from "./knobs";
+import { KnobRepo } from "./knobs";
 import { contractBreachesReserveFloor, floorCredits, paymentAhead } from "./scoring";
 import type { ShipTaskRepo } from "./shipTaskRepo";
 import { withTransaction } from "./transaction";
@@ -52,7 +52,7 @@ export interface ContractDecision {
   expectedCost: number | null;
   /** Null when it is unworkable. */
   expectedProfit: number | null;
-  /** Why it was declined: `unworkable` (nowhere to buy the good), `below-threshold` (below the minimum when it was evaluated; the knob may have moved) or `reserve-floor` (accepting it would have broken the reserve floor then). Null for an accepted contract. */
+  /** Why it was declined: `unworkable` (nowhere to buy the good), `below-threshold` (below the minimum when it was last evaluated; the knob may have moved) or `reserve-floor` (accepting it would have broken the reserve floor then). Null for an accepted contract. */
   reason: "unworkable" | "below-threshold" | "reserve-floor" | null;
   /** The offer's deadline to accept; null for an accepted contract. */
   acceptBy: string | null;
@@ -94,6 +94,45 @@ export class ContractDecisionError extends Error {
 export const isAcceptBlocked = (attemptedAt: Date, lastReconciledAt: string | null): boolean =>
   isUnreconciled(attemptedAt, lastReconciledAt);
 
+/** The block of `contract_accept_attempted`, committed on its own connection: it stands whatever happens to the caller. */
+async function markAcceptAttempt(pool: Pool, clock: Clock, detail: { contractId: string; outcome: "started" | "refused"; actor: string | null }): Promise<void> {
+  const marker = await pool.connect();
+  try {
+    await new EventLog(marker, clock).append("contract_accept_attempted", { ...detail, attemptedAt: clock.now().toISOString() });
+  } finally {
+    marker.release();
+  }
+}
+
+/**
+ * The autopilot's accept of an offer it declined before (meta#463), under the same row lock and marker as the press, so
+ * the two, or two runs, never both accept. False where nothing was sent: the row is no longer `declined`, the accept
+ * deadline has passed or `contract.taskWeight` is 0 (the press's refusals, judged now), an earlier attempt's outcome is
+ * unknown, or the autopilot stopped being live. A failed call throws and leaves the marker.
+ *
+ * shortcut: a call that landed without its answer is healed by `refreshFromGame` as an operator's accept; tell the two
+ * apart by the marker's actor if that preference ever matters.
+ */
+export async function acceptDeclined(
+  deps: { pool: Pool; clock: Clock; clients: UnlabelledClients; isArmedLive: () => boolean },
+  chosen: ContractRecord,
+  offer: Contract
+): Promise<boolean> {
+  const { pool, clock, clients, isArmedLive } = deps;
+  const { contractId } = chosen;
+  return withTransaction(pool, async (client) => {
+    const contracts = new ContractRepo(client, clock);
+    if ((await contracts.getForUpdate(contractId))?.status !== "declined") return false;
+    const attemptedAt = (await new EventLog(client, clock).acceptAttemptedAt([contractId])).get(contractId);
+    if (attemptedAt !== undefined && isAcceptBlocked(attemptedAt, (await clients.getCopyStatus()).lastReconciledAt)) return false;
+    if (!offerIsOpen(offer, clock.now().getTime()) || (await new KnobRepo(pool).get("contract.taskWeight")) <= 0) return false;
+    await markAcceptAttempt(pool, clock, { contractId, outcome: "started", actor: "autopilot" });
+    if (!isArmedLive()) return false;
+    await clients.forWork(acceptLabel(chosen)).acceptContract(contractId, HAND_ACCEPT_TIMEOUT_MS);
+    return contracts.reevaluate(chosen);
+  });
+}
+
 /** A read of agent-service's stored copy, its failures worded for the caller: no copy yet is 503, anything else 502. */
 async function storeRead<T>(read: () => Promise<T>): Promise<T> {
   try {
@@ -106,7 +145,7 @@ async function storeRead<T>(read: () => Promise<T>): Promise<T> {
   }
 }
 
-const offerIsOpen = (offer: Contract | undefined, now: number): offer is Contract =>
+export const offerIsOpen = (offer: Contract | undefined, now: number): offer is Contract =>
   offer !== undefined && !offer.accepted && !offer.fulfilled && Date.parse(offer.deadlineToAccept) > now;
 
 export async function listContractDecisions(deps: ContractDecisionDeps): Promise<ContractDecision[]> {
@@ -319,14 +358,7 @@ async function press(deps: Omit<ContractDecisionDeps, "state" | "tasks">, contra
     // press; `MAX_PRESSES_IN_FLIGHT` keeps that from filling the pool. The event is not an outcome: every press that gets
     // this far leaves one, a successful one included.
     // Stamped once the connection is held, so the stamp is not earlier than the call it guards.
-    const markAttempt = async (outcome: "started" | "refused"): Promise<void> => {
-      const marker = await pool.connect();
-      try {
-        await new EventLog(marker, clock).append("contract_accept_attempted", { contractId, outcome, actor, attemptedAt: clock.now().toISOString() });
-      } finally {
-        marker.release();
-      }
-    };
+    const markAttempt = (outcome: "started" | "refused") => markAcceptAttempt(pool, clock, { contractId, outcome, actor });
     await markAttempt("started");
 
     let failure: "unknown" | "refused" = "unknown";

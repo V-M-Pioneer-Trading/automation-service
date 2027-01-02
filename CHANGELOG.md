@@ -7,6 +7,11 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Declined offers are judged again (meta#463)
+
+- A declined offer that is still open is evaluated again after newer stored market prices, and accepted if it now passes. Rows declined before this are judged once more.
+- `fuel.creditsPerUnitDistancePrior` defaults to 0.8 (was 5). A stored 5 with no `knob_changed` event follows; any other value stays.
+
 ## Trading, the routine (meta#483)
 
 - A new kind of task, `trade`: buy one good at one market, sell it at another. Nothing starts it yet; pin and press refuse it. A batch is bought only where it gains more than the minimum against the selling market's stored price, asked again before each batch; below the price paid the ship flies once to a market that brings more, and a loss raises the anomaly `trade_loss`. Fuel is costed for the flight mode flown; a sale is not decided on a price from before the ship's own last sale there (at most two live reads a stop that brought a price), and never on a price older than five minutes; a refused refuel holds no sale up, and nothing is bought that the fuel aboard cannot then fly to the selling market. Buying and selling use the trade note and gate of meta#606. The floor and the other spenders count a trade's open budget. New column `ship_task.trade`, unique index `ship_task_one_trade_per_market`.

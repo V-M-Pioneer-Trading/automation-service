@@ -11,7 +11,7 @@ import { ShipTaskRepo } from "../shipTaskRepo";
 import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients } from "../testSupport/fakeGameClients";
 import { databaseUrl } from "../testSupport/databaseUrl";
-import { resetDatabase } from "../testSupport/resetDatabase";
+import { fuelAtFive, resetDatabase } from "../testSupport/resetDatabase";
 import { liveContracts } from "../testSupport/liveContracts";
 
 // meta#321: a contract is scored from each ship's own position, not from the route of the ship that discovered it.
@@ -50,6 +50,7 @@ describe("contracts scored per ship (meta#321)", () => {
   });
   beforeEach(async () => {
     await resetDatabase(pool, { enableScouting: true });
+    await fuelAtFive(pool);
     contracts = new ContractRepo(pool, new FakeClock(NOW));
     calls = [];
     const clients: GameClients = fakeGameClients({
@@ -215,6 +216,7 @@ describe("an accepted contract that is gone is not assigned (meta#473)", () => {
   });
   beforeEach(async () => {
     await resetDatabase(pool);
+    await fuelAtFive(pool);
     const clock = new FakeClock(NOW);
     const contracts = new ContractRepo(pool, clock);
     offered = () => Promise.resolve([]);
@@ -308,6 +310,7 @@ describe("planner and purchase check agree for every flight mode (meta#490)", ()
   });
   beforeEach(async () => {
     await resetDatabase(pool);
+    await fuelAtFive(pool);
     const clock = new FakeClock(NOW);
     contracts = new ContractRepo(pool, clock);
     destination = 60;

@@ -23,7 +23,7 @@ import { createTestApp } from "../testSupport/createTestApp";
 import { databaseUrl } from "../testSupport/databaseUrl";
 import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients } from "../testSupport/fakeGameClients";
-import { resetDatabase } from "../testSupport/resetDatabase";
+import { fuelAtFive, resetDatabase } from "../testSupport/resetDatabase";
 import { startStub, type Recorded, type Stub } from "../testSupport/stubServers";
 import { DEST, MARKET, T0, World, type Answer } from "../testSupport/world";
 
@@ -100,6 +100,7 @@ describe("contract discovery and the markets (meta#462, meta#500)", () => {
   });
   beforeEach(async () => {
     await resetDatabase(pool);
+    await fuelAtFive(pool);
     clock = new FakeClock(T0);
     world = new World(clock);
     game = new Game(world);
@@ -270,6 +271,8 @@ describe("contract discovery and the markets (meta#462, meta#500)", () => {
 
     await expect(
       discoverAndEvaluateContracts({
+        pool,
+        clock: new FakeClock(T0),
         contracts: new ContractRepo(pool, clock),
         events: new EventLog(pool, clock),
         clients,

@@ -1577,7 +1577,7 @@ export class FleetScheduler {
     const { clients, planner, events, contracts } = this.deps;
     try {
       let passedOn = false;
-      await discoverAndEvaluateContracts({ contracts, events, clients, planner, ship, now: this.deps.clock.now(), isArmedLive: () => this.isArmedLive(), onMarketsRead: () => { walk.systems.clear(); }, onPassedOn: () => { passedOn = true; } });
+      await discoverAndEvaluateContracts({ pool: this.deps.pool, clock: this.deps.clock, contracts, events, clients, planner, ship, now: this.deps.clock.now(), isArmedLive: () => this.isArmedLive(), onMarketsRead: () => { walk.systems.clear(); }, onPassedOn: () => { passedOn = true; } });
       return !passedOn;
     } catch (err) {
       await events.append("contract_discovery_error", {
