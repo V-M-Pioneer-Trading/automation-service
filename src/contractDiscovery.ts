@@ -193,7 +193,9 @@ export async function discoverAndEvaluateContracts(deps: {
         await contracts.record(declined);
         continue;
       }
-      // Checked again right before the spend: the evaluation event above is an await a Pause can land in.
+      // meta#639: switched off during the reads above. No row, so the offer is judged once the weight is back.
+      if ((await new KnobRepo(pool).get("contract.taskWeight")) <= 0) continue;
+      // Checked again right before the spend: the awaits above are where a Pause can land.
       if (!isArmedLive()) return;
       await clients.forWork(acceptLabel(chosen)).acceptContract(contract.id);
       await contracts.record(chosen);

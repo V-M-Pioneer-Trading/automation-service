@@ -71,7 +71,7 @@ describe("declined offers judged again (meta#463)", () => {
   let extraRows: MarketData[];
   let fuelAtMarket: boolean;
   let reconciledAt: string | null;
-  let shipsRead: () => void;
+  let shipsRead: () => unknown;
   let passedOn: number;
   let liveAnswers: boolean[];
   /** The timeout of each accept call, and whether the marker stood when it was made. */
@@ -95,9 +95,9 @@ describe("declined offers judged again (meta#463)", () => {
     },
     getAgent: () => Promise.resolve({ credits }),
     getContracts: () => Promise.resolve(offered),
-    getShips: () => {
-      shipsRead();
-      return Promise.resolve([ship]);
+    getShips: async () => {
+      await shipsRead();
+      return [ship];
     },
     getCopyStatus: () => Promise.resolve({ lastReconciledAt: reconciledAt, reconciling: false, startedAt: NOW.toISOString(), latestDifferenceId: 0 }),
     acceptContract: async (id: string, timeoutMs?: number) => {
@@ -442,6 +442,17 @@ describe("declined offers judged again (meta#463)", () => {
       await discover();
 
       expect(accepted).toEqual(["C-1"]);
+    });
+
+    it("accepts nothing when switched off during the pass's reads", async () => {
+      price = 10;
+      liveReads = [];
+      shipsRead = () => weight(0);
+
+      await discover();
+
+      expect(accepted).toEqual([]);
+      expect(await contracts.get("C-1")).toBeNull();
     });
 
     it("reads no market for a new offer", async () => {
