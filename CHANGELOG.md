@@ -7,6 +7,10 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## Siphoning gas, the routine (meta#515)
+
+- A new kind of task, `siphon`: fly to a gas giant, siphon until the hold is full, sell each gas at the best market for it, refuel. Mining's cycle without a survey; events `siphon_*`, phases `SIPHON_*`, work label `siphon` (gas giant to market). Nothing starts it yet. Its cycles are stored apart from mining's (`mining_observation.work_kind`), and a siphoning ship counts as earning for `earnings_stalled`.
+
 ## Never buy at a loss: old prices and failed reads (meta#607)
 
 - A price seen more than 5 minutes ago is read again before the next batch, still at most twice a stop; a read that fails does not make an old price recent (new column `ship_task.stop_seen_at`, on the ship task as `stopSeenAt`). The contracts list answers with the stored figures while markets cannot be read, counts the fuel of a BURN ship, and shows the loss of units left on a ship taken by hand. With everything aboard a ship no longer flies to a delivery it cannot make in time. A system that cannot be read gives one error line a tick.

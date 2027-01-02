@@ -44,12 +44,12 @@ export const ACTION_ERROR_PREDICATE = "type IN ('mining_tick_error', 'mining_tas
 /**
  * Credits actually arrived.
  *
- * Mining earns on a sell. Contracts earn twice — an advance when the contract is
+ * Mining and siphoning (meta#515) earn on a sell. Contracts earn twice — an advance when the contract is
  * accepted and the balance when it is fulfilled — and neither is a sell, which
  * is why a fleet running contracts profitably used to read as "no earnings".
  */
 export const EARNING_EVENT_PREDICATE =
-  "type IN ('mining_sell', 'contract_sell', 'contract_accepted', 'contract_fulfilled')";
+  "type IN ('mining_sell', 'siphon_sell', 'contract_sell', 'contract_accepted', 'contract_fulfilled')";
 
 /**
  * What the operator last said they wanted. Not a thing the fleet did — a thing

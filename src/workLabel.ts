@@ -26,6 +26,7 @@ export function labelOf(task: ShipTask & { cycleId: string }): WorkLabel {
   // No default: a new kind does not compile until it names its route.
   switch (task.taskKind) {
     case "mining":
+    case "siphon":
       return { ...work, ...route(task.asteroidWaypoint, task.marketWaypoint, null) };
     case "contract":
       return { ...work, ...route(task.marketWaypoint, task.destinationWaypoint, task.tradeSymbol) };

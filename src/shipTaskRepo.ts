@@ -19,8 +19,10 @@ export type ConstructionPhase =
   | "CONSTRUCTION_BUY"
   | "CONSTRUCTION_TRAVEL_TO_SITE"
   | "CONSTRUCTION_SUPPLY";
-export type TaskPhase = MiningPhase | ContractPhase | ScoutPhase | ConstructionPhase;
-export type TaskKind = "mining" | "contract" | "scout" | "construction";
+/** meta#515. */
+export type SiphonPhase = "SIPHON_TRAVEL" | "SIPHON_EXTRACT" | "SIPHON_TRAVEL_TO_MARKET" | "SIPHON_SELL";
+export type TaskPhase = MiningPhase | SiphonPhase | ContractPhase | ScoutPhase | ConstructionPhase;
+export type TaskKind = "mining" | "siphon" | "contract" | "scout" | "construction";
 
 export interface ShipTask {
   /**
@@ -248,13 +250,13 @@ export class ShipTaskRepo {
 
   /**
    * Whether at least one ship the autopilot drives works on a construction site and none has work that earns (meta#589):
-   * mining or a contract. A scout earns nothing either. A member without work, between two cycles, counts as on the site
+   * mining, siphoning (meta#515) or a contract. A scout earns nothing either. A member without work, between two cycles, counts as on the site
    * while its row changed after `memberSince`.
    */
   async onSiteAndNoneEarning(memberSince: Date): Promise<boolean> {
     const { rows } = await this.pool.query<{ quiet: boolean | null }>(
       `SELECT bool_or(CASE WHEN working THEN task_kind = 'construction' ELSE construction_site IS NOT NULL AND updated_at > $1 END)
-          AND NOT bool_or(working AND task_kind IN ('mining', 'contract')) AS quiet
+          AND NOT bool_or(working AND task_kind IN ('mining', 'siphon', 'contract')) AS quiet
          FROM (SELECT *, asteroid_waypoint IS NOT NULL OR contract_id IS NOT NULL AS working FROM ship_task WHERE NOT manual) driven`,
       [memberSince]
     );

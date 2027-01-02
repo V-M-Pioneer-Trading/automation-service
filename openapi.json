@@ -238,6 +238,7 @@
         "type": "string",
         "enum": [
           "mining",
+          "siphon",
           "contract",
           "scout",
           "construction"
@@ -1101,6 +1102,16 @@
           "SELL"
         ]
       },
+      "SiphonPhase": {
+        "type": "string",
+        "enum": [
+          "SIPHON_TRAVEL",
+          "SIPHON_EXTRACT",
+          "SIPHON_TRAVEL_TO_MARKET",
+          "SIPHON_SELL"
+        ],
+        "description": "meta#515."
+      },
       "ContractPhase": {
         "type": "string",
         "enum": [
@@ -1124,6 +1135,9 @@
         "anyOf": [
           {
             "$ref": "#/components/schemas/MiningPhase"
+          },
+          {
+            "$ref": "#/components/schemas/SiphonPhase"
           },
           {
             "$ref": "#/components/schemas/ContractPhase"
