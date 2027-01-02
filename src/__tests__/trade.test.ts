@@ -781,6 +781,27 @@ describe("trading (meta#483)", () => {
       expect(readsAt(SELL)).toBe(2);
     });
 
+    it("reads the market again where its own last sale is older than five minutes", async () => {
+      const app = await holding();
+      sellMarket().readAt = new Date(0).toISOString();
+      await until(app, async () => (await events("trade_sell")).length === 3);
+      expect(readsAt(SELL)).toBe(2);
+      clock.advance(3_600_000);
+      await until(app, over);
+      expect(readsAt(SELL)).toBe(3);
+    });
+
+    it("fills the tank before it looks for another market", async () => {
+      addThird({ x: 90, sell: 140, sellStored: 140 });
+      const app = await holding();
+      world.ship.fuel.current = 25;
+      world.reconcile();
+      Object.assign(sellMarket(), { sell: 60, sellStored: 60 });
+      readNow(1, 2);
+      await until(app, over);
+      expect((await events("trade_rerouted")).map((d) => d.to)).toEqual([THIRD]);
+    });
+
     describe("a selling market that cannot be read", () => {
       let liveReads = 0;
       /** Live reads of the selling market answer as told, and are counted; the stored row stays as it is. */
@@ -854,6 +875,34 @@ describe("trading (meta#483)", () => {
         expect(await events("trade_rerouted")).toHaveLength(1);
         expect(posts("sell")).toHaveLength(0);
       }, 120_000);
+
+      /** A stored row that may still decide a sale, and is no longer fresh. */
+      const twoMinutesOld = () => (sellMarket().readAt = new Date(clock.now().getTime() - 2 * 60_000).toISOString());
+
+      it("waits ten minutes where the sale itself fails while the market is unread", async () => {
+        const app = await holding();
+        twoMinutesOld();
+        failing();
+        world.refused.set("sell", 400);
+        for (let i = 0; i < 20; i++) await tick(app);
+
+        expect(posts("sell")).toHaveLength(1);
+        expect(liveReads).toBe(1);
+      });
+
+      it("counts a live read although the sale after it fails", async () => {
+        const app = await holding();
+        twoMinutesOld();
+        liveReadsAnswer(() => ({
+          status: 200,
+          body: { symbol: SELL, readAt: clock.now().toISOString(), exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 150, purchasePrice: 100, tradeVolume: 10 }] },
+        }));
+        world.refused.set("sell", 400);
+        for (let i = 0; i < 10; i++) await tick(app);
+
+        expect(posts("sell").length).toBeGreaterThan(2);
+        expect(liveReads).toBe(2);
+      });
 
       it("is sold to on a stored price no older than five minutes", async () => {
         const app = await holding();
