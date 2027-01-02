@@ -173,12 +173,12 @@ async function proposalFrom(deps: ShipProposalDeps): Promise<ShipProposalAnswer>
     if (context === undefined) return [];
     const price = offer.entry.purchasePrice;
     const ship = shipOnOffer(offer);
-    const workWith = (credits: number) => planner.newShipWork({ ship, fleet, context: { ...context, credits }, accepted: deliverable, held, now });
-    // With money no object, so that a type the floor refuses still has its payback.
-    const unbounded = workWith(Number.POSITIVE_INFINITY);
-    if (unbounded === null) return [];
+    const workWith = (credits: number, accepted = deliverable) => planner.newShipWork({ ship, fleet, context: { ...context, credits }, accepted, held, now });
     const affordable = floorCredits(context) - price >= reserveFloor ? workWith(context.credits - price) : null;
-    const work = affordable ?? unbounded;
+    // With money no object, so that a type the floor refuses still has its payback. Money no object picks a contract
+    // it could not carry: where that one is worth nothing, the type is judged without contracts.
+    const work = affordable ?? workWith(Number.POSITIVE_INFINITY) ?? workWith(Number.POSITIVE_INFINITY, []);
+    if (work === null) return [];
     const paybackHours = price / work.creditsPerHour;
     let failed: ProposalReason | null = null;
     if (affordable === null) failed = "reserve-floor";
