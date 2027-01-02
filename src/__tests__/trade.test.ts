@@ -272,13 +272,19 @@ describe("trading (meta#483)", () => {
       expect(world.unitsBought > 0 ? 10 : 0).toBe(units);
     });
 
-    // meta#483, an assumption: our purchases raised the price by 20 % before the third batch, so the third sale of ten
-    // units is expected at 0.8 * 0.8 of the selling price, which no longer pays for it. Without the fall it would: 25 %.
+    // meta#483, an assumption: two purchases raised the price from 100 to 120, 9.5 % each, so the third sale of ten units
+    // is expected at 0.905 * 0.905 of the selling price: 1,227 for 1,200. Without the fall it would gain 25 %.
     it("expects our own sales to lower the selling price by what our purchases raised the buying price", async () => {
       world.markets[0].rise = 10;
       await run({ minMarginPercent: 10 });
       expect(world.unitsBought).toBe(20);
       expect(await reasons()).toEqual(["the next batch does not gain enough"]);
+    });
+
+    it("counts the rise of one purchase once for each sale before the batch, not the whole rise", async () => {
+      world.markets[0].rise = 10;
+      await run({ minMarginPercent: 2 });
+      expect(world.unitsBought).toBe(30);
     });
 
     it("counts the fuel to the selling market against the first batch", async () => {

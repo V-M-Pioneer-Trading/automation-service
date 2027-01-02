@@ -44,6 +44,8 @@ export interface TradeTrip {
   unitsBought: number;
   /** What a unit of the trip's first purchase cost, from which the rise of the buying price is measured. */
   firstBuyPrice?: number;
+  /** The purchases of the trip so far. */
+  buyBatches?: number;
   /** The one look for a better market has been taken. */
   rerouted: boolean;
   /** An amount was booked at the price seen before a call whose answer was lost. */

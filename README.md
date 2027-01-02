@@ -659,10 +659,10 @@ refused. What trading would do is logged in Shadow (below).
   batch is bought only if its expected revenue minus fuel is at least its cost times (1 + the task's margin / 100), and
   more than its cost also at a margin of 0; the fuel of the flight counts against the first batch. The price on the spot
   is the cost.
-- **An assumption, not a measurement**: our own sales lower the selling price by the share our own purchases on this
-  trip have raised the buying price so far (from the first purchase to the price asked now), compounded over the sales
-  before the batch, as many as the selling market's trade volume makes of the units. No rise yet, or no volume known, is
-  no fall. Each `trade_sell` event holds `unitPrice`, `unitsHeld`, `tradeVolume` and `cycle`, to measure it by.
+- **An assumption, not a measurement**: each of our sales lowers the selling price by the share one purchase of this
+  trip raised the buying price, `(price asked now / first price) ^ (1 / purchases so far) - 1`, compounded over the sales
+  before the batch, as many as the selling market's trade volume makes of the units. A price that did not rise, or no
+  volume known, is no fall; a price that fell raises nothing. Each `trade_sell` event holds `unitPrice`, `unitsHeld`, `tradeVolume` and `cycle`, to measure it by.
   The buying price is read by the contract's rule ([Never at a loss](#never-at-a-loss-meta607)). Fuel is costed for the
   flight mode flown, here and when another market is looked for.
 - A trip spends at most its budget and its share of the money above the reserve floor. Until the purchase is over, what is

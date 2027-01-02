@@ -43,5 +43,14 @@ export function bookUnclearTrade(task: ShipTask, note: TradeNote, units: number)
   const { trade } = task;
   if (trade == null || note.price === null) return {};
   if (note.action !== "buy") return { trade: { ...trade, estimated: true } };
-  return { trade: { ...trade, spent: trade.spent + units * note.price, unitsBought: trade.unitsBought + units, estimated: true } };
+  return {
+    trade: {
+      ...trade,
+      spent: trade.spent + units * note.price,
+      unitsBought: trade.unitsBought + units,
+      ...(units > 0 ? { buyBatches: (trade.buyBatches ?? Math.min(trade.unitsBought, 1)) + 1 } : {}),
+      ...(units > 0 && trade.unitsBought === 0 ? { firstBuyPrice: note.price } : {}),
+      estimated: true,
+    },
+  };
 }

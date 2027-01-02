@@ -1235,6 +1235,11 @@
             "format": "double",
             "description": "What a unit of the trip's first purchase cost, from which the rise of the buying price is measured."
           },
+          "buyBatches": {
+            "type": "number",
+            "format": "double",
+            "description": "The purchases of the trip so far."
+          },
           "rerouted": {
             "type": "boolean",
             "description": "The one look for a better market has been taken."

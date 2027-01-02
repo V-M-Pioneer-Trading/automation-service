@@ -28,7 +28,7 @@ import {
   withPhase,
 } from "./taskFsm";
 import { KNOB_DEFINITIONS_BY_NAME } from "./knobs";
-import { batchUnits, clearsMargin, expectedRevenue, tradeVolumeOf } from "./tradeBatch";
+import { batchUnits, clearsMargin, expectedRevenue, risePerBatch, tradeVolumeOf } from "./tradeBatch";
 import { heldOf } from "./tradeNote";
 
 type Ctx = RoutineContext<"trade">;
@@ -131,7 +131,8 @@ export async function buyTradeBatch(ctx: Ctx): Promise<Outcome> {
     if (batch < 1) return "not enough credits";
     // A first purchase booked from a lost answer left no price: what was paid on average stands in.
     const first = trip.firstBuyPrice ?? (trip.unitsBought > 0 ? trip.spent / trip.unitsBought : price);
-    const rise = first > 0 ? price / first - 1 : 0;
+    // A trip without the count is taken as one purchase, which can only overstate the rise.
+    const rise = risePerBatch(price, first, trip.buyBatches ?? Math.min(trip.unitsBought, 1));
     const cost = batch * price;
     const gain = expectedRevenue(batch, trip.unitsBought, selling.volume, selling.price, rise) - fuel - cost;
     const margin = trip.minMarginPercent ?? KNOB_DEFINITIONS_BY_NAME.get("trade.minMarginPercent")?.default ?? 0;
@@ -170,6 +171,7 @@ export async function buyTradeBatch(ctx: Ctx): Promise<Outcome> {
       ...trip,
       spent: trip.spent + totalPrice,
       unitsBought: trip.unitsBought + batch,
+      buyBatches: (trip.buyBatches ?? Math.min(trip.unitsBought, 1)) + 1,
       ...(trip.unitsBought === 0 ? { firstBuyPrice: totalPrice / batch } : {}),
     },
   };

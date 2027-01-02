@@ -16,9 +16,16 @@ export function tradeVolumeOf(market: MarketData | null, good: string): number |
 export const batchUnits = (units: number, volume: number | null): number => (volume === null ? units : Math.min(units, volume));
 
 /**
+ * The share by which one purchase of this trip raised the buying price, from the first purchase's price to the one asked
+ * now over the `batches` bought between them. A price that did not rise is 0.
+ */
+export const risePerBatch = (price: number, firstPrice: number, batches: number): number =>
+  batches > 0 && price > firstPrice ? (price / firstPrice) ** (1 / batches) - 1 : 0;
+
+/**
  * What `units` of a trip are expected to bring at `price`, sold after the `before` units it holds already, in sales of
- * `volume` (meta#483). **An assumption, not a measurement**: each sale lowers the selling price by `rise`, the share our
- * own purchases of this trip have raised the buying price so far, compounded over the sales before it. No rise is no
+ * `volume` (meta#483). **An assumption, not a measurement**: each sale lowers the selling price by `rise`, the share one
+ * of our own purchases raised the buying price (`risePerBatch`), compounded over the sales before it. No rise is no
  * fall, and with no volume known everything goes in one sale.
  */
 export function expectedRevenue(units: number, before: number, volume: number | null, price: number, rise: number): number {
