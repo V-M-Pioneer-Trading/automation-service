@@ -93,6 +93,9 @@ export const TRADE_UNCLEAR_ANOMALY = "trade_unclear";
 /** A finished trade that brought less than its goods cost (meta#483): the event and its anomaly share the word. */
 export const TRADE_LOSS = "trade_loss";
 
+/** A ship handed to the operator because a refuel it needs is refused (meta#634): event and anomaly share the word. */
+export const REFUEL_REFUSED = "refuel_refused";
+
 /** A ship handed to the operator with a site's material aboard (meta#589), and the anomaly from it: event and anomaly share the word. */
 export const CONSTRUCTION_LEFTOVER = "construction_leftover";
 

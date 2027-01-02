@@ -105,6 +105,10 @@ export interface ShipTask {
   stopReads?: number | null;
   /** When a price was last seen at this stop (meta#607): an answered read or purchase. */
   stopSeenAt?: Date | null;
+  /** Since when the market has refused a refuel the ship cannot go on without (meta#634); cleared by one that works. */
+  refuelRefusedSince?: Date | null;
+  /** When it last refused: the next ask waits from here. */
+  refuelRefusedAt?: Date | null;
   /**
    * Running tallies for the cycle in progress. A cycle spans many ticks and can
    * survive a restart, so what it earned and how long it took can only be known
@@ -165,6 +169,8 @@ export const idleTask = ({
   stopReadAt: _readAt,
   stopReads: _reads,
   stopSeenAt: _seenAt,
+  refuelRefusedSince: _refusedSince,
+  refuelRefusedAt: _refusedAt,
   constructionSite: _site,
   constructionUnits: _units,
   constructionPrice: _price,
@@ -196,7 +202,7 @@ export const idleTask = ({
 const TASK_COLUMNS = `ship_symbol, task_kind, phase, waiting_until, survey, trade_symbol, market_waypoint,
        asteroid_waypoint, failure_count, unrelated_failure_count, contract_id, destination_waypoint, units_delivered,
        cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind, cycle_id, cycle_began_at, paid_unit_price, prev_unit_price, stop_read_at, stop_reads, stop_seen_at,
-       construction_site, construction_units, construction_price, construction_refusals, trade`;
+       refuel_refused_since, refuel_refused_at, construction_site, construction_units, construction_price, construction_refusals, trade`;
 
 interface TaskRow extends QueryResultRow {
   ship_symbol: string;
@@ -225,6 +231,8 @@ interface TaskRow extends QueryResultRow {
   prev_unit_price: number | null;
   stop_read_at: Date | null;
   stop_seen_at: Date | null;
+  refuel_refused_since: Date | null;
+  refuel_refused_at: Date | null;
   stop_reads: number | null;
   construction_site: string | null;
   construction_units: number | null;
@@ -254,6 +262,8 @@ function rowToTask(row: TaskRow): ShipTask {
     ...(row.stop_read_at === null ? {} : { stopReadAt: row.stop_read_at }),
     ...(row.stop_reads === null ? {} : { stopReads: row.stop_reads }),
     ...(row.stop_seen_at === null ? {} : { stopSeenAt: row.stop_seen_at }),
+    ...(row.refuel_refused_since === null ? {} : { refuelRefusedSince: row.refuel_refused_since }),
+    ...(row.refuel_refused_at === null ? {} : { refuelRefusedAt: row.refuel_refused_at }),
     ...(row.construction_site === null ? {} : { constructionSite: row.construction_site }),
     ...(row.construction_units === null ? {} : { constructionUnits: row.construction_units }),
     ...(row.construction_price === null ? {} : { constructionPrice: row.construction_price }),
@@ -380,7 +390,8 @@ export class ShipTaskRepo {
            prev_unit_price = $22, stop_read_at = $23, stop_reads = $24, stop_seen_at = $25, construction_site = CASE
              WHEN $8::text IS NULL AND $10::text IS NULL THEN CASE WHEN manual OR pinned_kind IS NOT NULL THEN NULL ELSE $26::text END
              WHEN $2 = 'construction' THEN $26::text
-           END, construction_units = $27, construction_price = $28, construction_refusals = $29, trade = $30
+           END, construction_units = $27, construction_price = $28, construction_refusals = $29, trade = $30,
+           refuel_refused_since = $31, refuel_refused_at = $32
        WHERE ship_symbol = $1`,
       [
         task.shipSymbol,
@@ -413,6 +424,8 @@ export class ShipTaskRepo {
         task.constructionPrice ?? null,
         task.constructionRefusals ?? 0,
         task.trade ?? null,
+        task.refuelRefusedSince ?? null,
+        task.refuelRefusedAt ?? null,
       ]
     );
   }
@@ -505,6 +518,15 @@ export class ShipTaskRepo {
       task.contractId,
       task.taskKind,
       task.stopSeenAt ?? null,
+    ]);
+  }
+
+  /** A refused refuel of a step that then failed (meta#634), whose task is not saved. `updated_at` stays. */
+  async noteRefuelRefused(shipSymbol: string, since: Date): Promise<void> {
+    await this.pool.query(`UPDATE ship_task SET refuel_refused_since = $2, refuel_refused_at = $3 WHERE ship_symbol = $1`, [
+      shipSymbol,
+      since,
+      this.clock.now(),
     ]);
   }
 

@@ -96,7 +96,8 @@ export async function releaseReason(ctx: Ctx): Promise<ReleaseReason | null> {
 
 export function constructionSeller({ task }: Ctx): Place {
   const destination = site(task);
-  return { waypoint: requireTarget(task.marketWaypoint, "marketWaypoint"), onward: [destination], needed: [destination] };
+  const waypoint = requireTarget(task.marketWaypoint, "marketWaypoint");
+  return { waypoint, onward: [destination], needed: [destination], refusedExit: "required" };
 }
 
 export const constructionSite = ({ task }: Ctx): Place => ({ waypoint: site(task) });
@@ -115,14 +116,19 @@ function noMore(ctx: Ctx, reason: ReleaseReason): Outcome {
   });
 }
 
-/** Whether the ship can fly from the seller to the site and leave it again, in its own flight mode. Stored reads only. */
-async function canReachAndLeave({ ship, clients, task }: Ctx): Promise<boolean> {
+/**
+ * Whether the ship can fly from the seller to the site and leave it again, in its own flight mode. `dry`: the seller
+ * refused the refuel, so no fuel is counted there (meta#634). Stored reads only.
+ */
+async function canReachAndLeave({ ship, clients, task }: Ctx, dry: boolean): Promise<boolean> {
   if (ship.fuel.capacity === 0) return true;
   const system = ship.nav.systemSymbol;
   const waypoints = await clients.getSystemWaypoints(system);
   const unread: UpstreamCallError[] = [];
   const rows = await storedRefuelPoints(clients, system, waypoints, (err) => unread.push(err));
-  const map = toRouteWaypoints(waypoints, rows.refuelPoints, rows.unread);
+  const refuelPoints = new Set(rows.refuelPoints);
+  if (dry) refuelPoints.delete(ship.nav.waypointSymbol);
+  const map = toRouteWaypoints(waypoints, refuelPoints, rows.unread);
   if (tripOutOf(ship)(map, ship.nav.waypointSymbol, [site(task)], ship.fuel.current, ship.fuel.capacity) !== null) return true;
   // A row that could not be read may have been the way: ask again rather than blame the site.
   const failed = unread.at(0);
@@ -148,12 +154,19 @@ export async function buyMaterial(ctx: Ctx): Promise<Outcome> {
   const seller = requireTarget(task.marketWaypoint, "marketWaypoint");
   const elsewhere = await backToTravel(ctx, seller, "CONSTRUCTION_TRAVEL_TO_MARKET", "construction");
   if (elsewhere !== null) return stay({ ...elsewhere, task: leftTheSeller(elsewhere.task) });
-  const refuel = await refuelIfNeeded(ctx, "construction");
+  let dry = false;
+  // Goods aboard are still delivered where the site is in reach at all; only an empty ship must also get away.
+  const refuel = await refuelIfNeeded(ctx, "construction", {
+    waypoint: site(task),
+    exit: aboard > 0 ? "preferred" : "required",
+    refused: () => (dry = true),
+  });
+  if (refuel === "waiting") return null;
   if (refuel !== null) return stay(refuel);
 
   const room = ship.cargo.capacity - ship.cargo.units;
   if (room <= 0 || facts.remaining <= aboard) return noMore(ctx, "nothing-to-bring");
-  if (!(await canReachAndLeave(ctx))) return noMore(ctx, "out-of-range");
+  if (!(await canReachAndLeave(ctx, dry))) return noMore(ctx, "out-of-range");
 
   // No price or no trade volume: the floor cannot be checked, nothing is bought.
   const quote = await quoteAt(ctx, seller, tradeSymbol);

@@ -750,6 +750,39 @@ describe("trading (meta#483)", () => {
       expect(await events("trade_finished")).toHaveLength(1);
     });
 
+    it("sells here where the better market is out of reach without the refused fuel", async () => {
+      addThird({ x: 90, sell: 140, sellStored: 140 });
+      const app = await holding();
+      world.refused.set("refuel", 400);
+      world.ship.fuel.current = 25;
+      world.reconcile();
+      Object.assign(sellMarket(), { sell: 60, sellStored: 60 });
+      readNow(1, 2);
+      await until(app, over);
+      expect(await events("trade_rerouted")).toEqual([]);
+      expect(world.unitsSold).toBe(40);
+    });
+
+    it("buys nothing it cannot fly to the selling market, and hands the ship over after ten minutes", async () => {
+      world.ship.fuel.current = 10;
+      world.refused.set("refuel", 400);
+      const app = await newApp();
+      await seed();
+      for (let i = 0; i < 130; i++) await tick(app);
+      expect(posts("purchase")).toHaveLength(0);
+      expect((await events("ship_manual_control_taken")).map((e) => e.reason)).toEqual(["refuel_refused"]);
+      expect(await events("refuel_refused")).toHaveLength(1);
+      expect(posts("refuel").length).toBeLessThanOrEqual(11);
+    });
+
+    it("buys on where the fuel aboard covers the selling market", async () => {
+      world.ship.fuel.current = 25;
+      world.refused.set("refuel", 400);
+      await run();
+      expect(world.unitsBought).toBe(40);
+      expect(world.unitsSold).toBe(40);
+    });
+
     it("looks for the better market although the market refuses the refuel", async () => {
       addThird({ sell: 140, sellStored: 140 });
       const app = await holding();
@@ -757,21 +790,6 @@ describe("trading (meta#483)", () => {
       Object.assign(sellMarket(), { sell: 60, sellStored: 60 });
       readNow(1, 2);
       await until(app, async () => (await events("trade_rerouted")).length === 1);
-    });
-
-    it.each(["TRADE_TRAVEL_TO_SELL", "TRADE_BUY"])("ends the trip when the universe is reset in %s", async (phase) => {
-      const app = await newApp();
-      await seed();
-      if (phase === "TRADE_BUY") await until(app, () => posts("purchase").length === 2);
-      else await toSell(app);
-      expect((await row()).phase).toBe(phase);
-      world.markets.splice(0, 9, market("X1-TEST-NEW1", 0, {}), market("X1-TEST-NEW2", 20, {}));
-      Object.assign(world.ship.nav, { waypointSymbol: "X1-TEST-NEW1", status: "DOCKED" });
-      world.load(world.ship, 0);
-      world.reconcile();
-      await until(app, over);
-      expect((await row()).asteroidWaypoint).toBeNull();
-      expect(await events("trade_loss")).toHaveLength(1);
     });
 
     it("reports no finished cycle for a hold emptied by hand", async () => {

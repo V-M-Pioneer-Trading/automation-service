@@ -66,6 +66,7 @@ export interface Place {
   onward?: string[];
   needed?: string[];
   exit?: "required" | "preferred";
+  refusedExit?: "required" | "preferred";
 }
 
 /**

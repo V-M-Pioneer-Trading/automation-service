@@ -605,9 +605,10 @@ refused.
 - A batch is not decided on a price from before the ship's own last sale at that market. At most two live reads per stop;
   after them the price is worked out from what the last sales got, so a fall that speeds up, or another ship trading
   there, is seen one batch late. A market that shows no price for the good is read again at every retry.
-- A refused refuel at the selling market does not hold the sale up.
-- A task is not dropped while its purchase or sale is unclear: the open trade is booked, or the ship is handed over. A trip
-  that keeps failing with none of its good aboard (a universe reset) ends.
+- A refused refuel works as for every ship (meta#634): it flies on, and buys, only where the fuel aboard covers the way to
+  the selling market, else it waits and is handed over. Nothing is refuelled before a sale, and a market that gives no
+  fuel is not counted on when another one is looked for.
+- An unclear purchase or sale and a universe reset are handled as for every task; a reset reports no `trade_loss`.
 - A trip that spent more than it earned logs `trade_loss`, which raises the anomaly of that name.
 - An older release does not know a trade row: let running trades finish before rolling back a release that starts them.
 
@@ -910,6 +911,7 @@ armed. A broken ship stays worth reporting while an operator investigates.
 | `ship_condition_low` | The stored copy shows a ship's frame, reactor or engine under `anomaly.shipConditionPercent` (meta#527). Every ship of the copy, manual or idle too, one problem per ship naming the worst part. Exactly at the threshold is not under it. A part without a condition is not judged, and an unreadable copy raises nothing. Nothing is repaired, no ship changes its work and it asks for no replan. |
 | `trade_unclear` | A purchase or sale stayed unclear for 30 minutes and the ship was taken out of autopilot ([An unclear purchase or sale](#an-unclear-purchase-or-sale-meta606)). |
 | `trade_loss` | A trading trip sold for less than it paid ([Trading](#trading-meta483)). |
+| `refuel_refused` | The game refused a refuel a ship cannot go on without, and the ship was taken out of autopilot (meta#634): after ten minutes of refusals, asked once a minute, where the fuel aboard does not cover the way its work needs (way out included); or at the usual failure limit where it does but the flight is refused too. A refused refuel the ship can do without is passed over. |
 | `repeated_denied` | The fleet scheduler saw the same `denied` failure five times in a row from one source (replan or tick). One anomaly per ship per dedupe cooldown. In live mode the fifth denial of a ship's own action also takes the ship out of autopilot (see the take route, meta#137). |
 
 `earnings_stalled` is not raised while at least one ship works on a construction site and no ship has work that earns (mining, siphoning, contract, trading; a scout earns nothing), as the operator asked (meta#589). A ship with a place on the site counts as working there for 10 minutes after its last cycle.
@@ -1043,6 +1045,10 @@ game's `resetDate`. A date **later** than the stored one empties
 refill by the normal path (scouting, mining, flying) and the planner scores on
 its cold-start priors until they have. The check makes **no SpaceTraders
 request**, asks for no replan and no reconcile; it sends no credential.
+
+A drop for a date seen to change (not the first run) also ends every ship task of the old universe (meta#634): the next tick
+while armed or paused, in Live or Shadow, idles each one (`universe_reset_task_dropped`),
+ends its confirmed cycle and forgets an unclear trade. The contract of an ended task is freed, or ended, once agent-service has reconciled since the reset was seen.
 
 - The status URL is `AUTH_INTROSPECTION_URL` with its trailing `/introspect`
   replaced by `/status`; a URL not ending in `/introspect` refuses to start.

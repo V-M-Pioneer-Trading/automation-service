@@ -45,10 +45,10 @@ import { advanceContractTask, contractCargoAtStake, SELL_PHASES, startContractTa
 import { EventLog } from "./eventLog";
 import type { Contract, ShipSnapshot, UnlabelledClients, UpstreamFailureKind } from "./gameClients";
 import { UNRELATED_FAILURE_KINDS, UpstreamCallError } from "./gameClients";
-import { REPEATED_DENIED_EVENT } from "./fleetEvents";
+import { REFUEL_REFUSED, REPEATED_DENIED_EVENT } from "./fleetEvents";
 import { IntervalLoop } from "./intervalLoop";
 import type { KnobRepo } from "./knobs";
-import { dropGoneShipTask, dropManualTask, type GoneContract } from "./manualTaskDrop";
+import { dropGoneShipTask, contractsDueSince, dropOldUniverseTasks, oldTasksDue, settleResetContracts, dropManualTask, type GoneContract } from "./manualTaskDrop";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import { advanceMiningTask, miningCargoAtStake, startMiningTask } from "./miningTask";
 import { priorsFromKnobs, type ObservationRepo } from "./observations";
@@ -63,7 +63,7 @@ import type { SellModel } from "./scoring";
 import { cannotDo } from "./shipCapability";
 import type { ShipTask, TaskKind } from "./shipTaskRepo";
 import { hasPendingWait, idleTask, isIdle, mayTakeContract, ShipTaskRepo } from "./shipTaskRepo";
-import type { FlightRecord, TickObservations, TickResult, TooDear } from "./taskFsm";
+import { RefuelRefused, type FlightRecord, type TickObservations, type TickResult, type TooDear } from "./taskFsm";
 import { withTransaction } from "./transaction";
 
 /**
@@ -550,6 +550,12 @@ export class FleetScheduler {
     this.standbyLogged = false;
     if (this.quietUntil !== null && this.deps.clock.now() < this.quietUntil) return;
 
+    // First of all (meta#634): no step of this tick works a task of a universe that is gone.
+    if (!(await this.dispatchLock.confirm())) return;
+    await withTransaction(this.deps.pool, (client) => dropOldUniverseTasks(client, this.deps.clock));
+
+    await this.settleEndedContracts();
+
     // The fleet is the copy's ship list (meta#198 W1): one store read per tick, no game call, ordered by symbol. A ship
     // new in the copy is walked from the next tick on; each step uses this list's snapshot (no per-ship getShip).
     const ships = [...(await clients.getShips())].sort((a, b) => (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0));
@@ -599,6 +605,27 @@ export class FleetScheduler {
       if (replanned.has(ship.symbol) || detoured.has(ship.symbol)) continue;
       await this.unit(() => this.stepShipIsolated(ship, walk));
     }
+  }
+
+  /**
+   * The contracts of the tasks a reset ended (meta#634), once agent-service has reconciled since: stored reads only, and
+   * none outside that time. An unreadable copy waits for the next tick.
+   */
+  private async settleEndedContracts(): Promise<void> {
+    const { pool, clients, clock } = this.deps;
+    const seenAt = await contractsDueSince(pool);
+    if (seenAt === null) return;
+    let offered: Contract[];
+    try {
+      // The reconcile time first, then the contracts: see settledByReconcile.
+      const { lastReconciledAt } = await clients.getCopyStatus();
+      if (isUnreconciled(seenAt, lastReconciledAt)) return;
+      offered = await clients.getContracts();
+    } catch (err) {
+      logFailure("universe_reset_contract_error", err);
+      return;
+    }
+    await withTransaction(pool, (client) => settleResetContracts(client, clock, offered));
   }
 
   /**
@@ -822,6 +849,8 @@ export class FleetScheduler {
     // Take already dropped the task (meta#289); in live mode a task still held, say after a take whose
     // drop failed, is dropped here as the backstop and its contract released;
     // shadow leaves the row alone, unless it holds a confirmed cycle (meta#484).
+    // meta#634: a reset seen during this walk: the row is the old universe's and the next tick ends it.
+    if (await oldTasksDue(this.deps.pool)) return;
     const current = await tasks.get(shipSymbol);
     // meta#606: before everything else. Manual and shadow ships are settled too; only reads and our own rows.
     const passed = current === null ? ship : await this.passTradeGate(current, ship);
@@ -952,6 +981,8 @@ export class FleetScheduler {
       );
     } catch (err) {
       this.dwell.drop(shipSymbol);
+      // Nothing of a call for the old universe is counted or written (meta#634).
+      if (await oldTasksDue(this.deps.pool)) return;
       // Like a failed `ensureCycle`: nothing was sent, so nothing counts against the target.
       // (The casts undo the compiler's narrowing: the callback assigns `mark`.)
       if ((mark as string) === "failed") throw err;
@@ -963,12 +994,34 @@ export class FleetScheduler {
       if (err instanceof StoodDown) return;
       // The note could not be written (meta#606): nothing was sent.
       if (trade.unwritten) throw err;
+      // A ship that cannot fly on (meta#634): the step is not repeated.
+      if (err instanceof RefuelRefused) {
+        const { flight } = err;
+        // The flight on the fuel aboard failed too: counted like any failure; one the game refuses, up to the usual limit.
+        const giveUp =
+          flight === undefined ||
+          (flight.kind === "rejected" && task.failureCount + 1 >= (await this.deps.knobs.get("mine.failureRetryLimit")));
+        if (giveUp) {
+          await this.strand(task, err);
+          return;
+        }
+        // Kept so that the next attempt waits its minute.
+        if (this.keepsResult(task)) await tasks.noteRefuelRefused(shipSymbol, err.since);
+        await this.handleTickFailure(task, flight, ship);
+        return;
+      }
       // A refusal the stored copy explains (meta#304) is applied, not counted.
       if (await this.reconcileHandWork(task, ship, err)) return;
       await this.handleTickFailure(task, err, ship);
       return;
     }
     if (result === null) return; // still waiting
+    // A reset seen while the call was under way (meta#634): its answer is about the old universe.
+    if (await oldTasksDue(this.deps.pool)) {
+      this.dwell.drop(shipSymbol);
+      await events.append("universe_reset_result_discarded", { shipSymbol, event: result.event });
+      return;
+    }
 
     // An answered batch with more to follow (meta#472): the next one may be sent. Whether or not the result is kept.
     if (result.moreToBuy === true) await clearPurchaseMark(this.deps.pool, shipSymbol);
@@ -1018,8 +1071,8 @@ export class FleetScheduler {
     }
     this.stalls.delete(shipSymbol);
 
-    // Any successful action clears both consecutive-failure counts.
-    const saved = { ...result.task, failureCount: 0, unrelatedFailureCount: 0 };
+    // Any successful action clears both consecutive-failure counts, unless it is no progress (meta#634).
+    const saved = result.keepsFailures === true ? result.task : { ...result.task, failureCount: 0, unrelatedFailureCount: 0 };
     // No identity any more: the cycle is over (a finished cycle, a delivered or skipped trip).
     if (saved.cycleId === null) await this.saveCycleEnd(saved, result.event === "contract_fulfilled" ? task.contractId : null, trade.answered, result);
     else if (!trade.answered) await tasks.save(saved);
@@ -1827,9 +1880,16 @@ export class FleetScheduler {
     if (denied >= REPEATED_DENIED_THRESHOLD && this.keepsResult(task)) await this.takeShip(task, "repeated_denied");
   }
 
+  /** A refused refuel the ship cannot do without (meta#634): the failure is recorded and the operator gets the ship. */
+  private async strand(task: ShipTask, { refusal, flight, waypoint }: RefuelRefused): Promise<void> {
+    this.failedThisTick.add(task.shipSymbol);
+    await this.recordStepFailure(flight ?? refusal, "tick", task.shipSymbol);
+    await this.takeShip(task, "refuel_refused", { waypoint });
+  }
+
   /**
    * The autopilot takes a ship: whose own action keeps failing with the game's `denied` (meta#137), or whose trade
-   * stayed unclear past the limit (meta#606). The same flag,
+   * stayed unclear past the limit (meta#606), or that cannot fly on without a refused refuel (meta#634). The same flag,
    * the same task drop and the same skip as the operator's take, so a stale ship symbol after a universe reset stops
    * looping every tick. One transaction: flag, `ship_manual_control_taken` (only when the flag changed, with the
    * autopilot actor and the reason), then the idempotent drop. It never calls `settled()`: it runs inside the unit in
@@ -1840,7 +1900,7 @@ export class FleetScheduler {
    * both are held (meta#424): after an abort or a switch to shadow nothing is written. A committed take ends the ship's
    * run of refusals, so a ship handed back is taken again only after five new ones.
    */
-  private async takeShip(task: ShipTask, reason: "repeated_denied" | "trade_unclear"): Promise<void> {
+  private async takeShip(task: ShipTask, reason: "repeated_denied" | "trade_unclear" | "refuel_refused", stranded?: { waypoint: string }): Promise<void> {
     const { pool, clock } = this.deps;
     const { shipSymbol } = task;
     try {
@@ -1855,6 +1915,8 @@ export class FleetScheduler {
             actor: AUTOPILOT_ACTOR,
             reason,
           });
+          // With the hand-over or not at all: this event raises the operator's alert.
+          if (stranded !== undefined) await new EventLog(client, clock).append(REFUEL_REFUSED, { shipSymbol, ...stranded });
         }
         await dropManualTask(client, clock, shipSymbol);
         return true;
@@ -1896,17 +1958,15 @@ export class FleetScheduler {
     // sold, or purchased but not delivered) — abandoning the target now would
     // strand it with no code path back to selling or delivering it. Keep
     // retrying the same target instead while cargo is at stake.
-    // meta#483: a trade is at stake only with its good still aboard. After a universe reset nothing of it is.
-    const traded = task.taskKind !== "trade" || ship === undefined || heldOf(ship, task.tradeSymbol ?? "") > 0;
-    const cargoAtStake = traded && this.cargoAtStake(task);
+    const cargoAtStake = this.cargoAtStake(task);
 
     // The whole branch: a failure that says nothing about the target buys the
     // ship a far longer budget on it, rather than none at all.
     const retryLimit =
       (await knobs.get("mine.failureRetryLimit")) * (blamesTarget ? 1 : UNRELATED_FAILURE_RETRY_MULTIPLIER);
     const spent = blamesTarget ? counted.failureCount : counted.unrelatedFailureCount;
-    // meta#483: nor is a trade dropped while its purchase or sale is unclear: the gate books it, or hands the ship over.
-    const unclear = task.taskKind === "trade" && (await readTradeNote(pool, shipSymbol)) !== null;
+    // Nor while its purchase or sale is unclear (meta#634): the gate books it, or hands the ship over after its limit.
+    const unclear = (await readTradeNote(pool, shipSymbol)) !== null;
     if (spent < retryLimit || cargoAtStake || unclear) {
       await tasks.recordFailure(counted);
       return deniedCount;
@@ -1919,12 +1979,9 @@ export class FleetScheduler {
       return deniedCount;
     }
     // meta#483: goods bought for a trade are sold; buying that keeps failing does not strand them.
-    // With none of the goods left the selling step ends the trip where the ship is, and reports what it lost.
-    if (task.taskKind === "trade" && (task.trade?.unitsBought ?? 0) > 0 && (traded || task.phase !== "TRADE_SELL")) {
-      const phase = traded ? "TRADE_TRAVEL_TO_SELL" : "TRADE_SELL";
-      await tasks.save({ ...leftTheStop(task), phase, waitingUntil: null, failureCount: 0, unrelatedFailureCount: 0 });
-      const reason = traded ? "buying keeps failing" : "none of the good is aboard";
-      await events.append("trade_buy_stopped", { shipSymbol, tradeSymbol: task.tradeSymbol, reason });
+    if (task.taskKind === "trade" && (task.trade?.unitsBought ?? 0) > 0) {
+      await tasks.save({ ...leftTheStop(task), phase: "TRADE_TRAVEL_TO_SELL", waitingUntil: null, failureCount: 0, unrelatedFailureCount: 0 });
+      await events.append("trade_buy_stopped", { shipSymbol, tradeSymbol: task.tradeSymbol, reason: "buying keeps failing" });
       return deniedCount;
     }
     // Release an abandoned contract back to the pool rather than leaving it

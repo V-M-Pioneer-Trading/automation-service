@@ -9,7 +9,16 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 
 ## Trading, the routine (meta#483)
 
-- A new kind of task, `trade`: buy one good at one market, sell it at another. Nothing starts it yet; pin and press refuse it. A batch is bought only where it gains more than the minimum against the selling market's stored price, asked again before each batch; below the price paid the ship flies once to a market that brings more, and a loss raises the anomaly `trade_loss`. Fuel is costed for the flight mode flown; a sale is not decided on a price from before the ship's own last sale there (at most two live reads a stop); a refused refuel holds no sale up; a task is not dropped while its trade is unclear. Buying and selling use the trade note and gate of meta#606. The floor and the other spenders count a trade's open budget. New column `ship_task.trade`, unique index `ship_task_one_trade_per_market`.
+- A new kind of task, `trade`: buy one good at one market, sell it at another. Nothing starts it yet; pin and press refuse it. A batch is bought only where it gains more than the minimum against the selling market's stored price, asked again before each batch; below the price paid the ship flies once to a market that brings more, and a loss raises the anomaly `trade_loss`. Fuel is costed for the flight mode flown; a sale is not decided on a price from before the ship's own last sale there (at most two live reads a stop); a refused refuel holds no sale up, and nothing is bought that the fuel aboard cannot then fly to the selling market. Buying and selling use the trade note and gate of meta#606. The floor and the other spenders count a trade's open budget. New column `ship_task.trade`, unique index `ship_task_one_trade_per_market`.
+
+## A refused refuel and an unclear purchase end (meta#634)
+
+- A refused refuel no longer repeats a step for ever: the ship flies on where its fuel covers the way its work needs, way out included, else it asks again once a minute and after ten minutes of refusals goes to the operator with the anomaly `refuel_refused`. A refused flight after it ends the same way at the failure limit.
+- A task with a purchase or sale that is still unclear is not abandoned at its last allowed failure.
+
+## A universe reset ends the old tasks (meta#634)
+
+- A ship keeps its symbol over a reset, so its task flew on to a market that no longer exists, for ever. The first tick after the reset is seen now ends every task (`universe_reset_task_dropped`).
 
 ## Siphoning gas, the routine (meta#515)
 

@@ -113,6 +113,9 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS stop_reads INTEGER`);
   // meta#607: when a price was last seen at this stop: an answered read or purchase. A read only counted is none.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS stop_seen_at TIMESTAMPTZ`);
+  // meta#634: since when the market has refused a refuel the ship cannot go on without, and when it last did.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS refuel_refused_since TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS refuel_refused_at TIMESTAMPTZ`);
   // meta#484: a confirmed cycle (confirmedCycles.ts, the only writer). Nothing here says a cycle runs: that is memory.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirmed_cycle TEXT`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirm_stamp INTEGER NOT NULL DEFAULT 0`);
@@ -373,6 +376,11 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
       reset_date TIMESTAMPTZ NOT NULL
     )
   `);
+  // meta#634: set with a drop, cleared by the scheduler once it has ended the old universe's tasks.
+  await pool.query(`ALTER TABLE universe_reset ADD COLUMN IF NOT EXISTS tasks_due BOOLEAN NOT NULL DEFAULT false`);
+  // meta#634: when the reset was seen, and the contracts of the tasks it ended, until a later copy says what they are.
+  await pool.query(`ALTER TABLE universe_reset ADD COLUMN IF NOT EXISTS seen_at TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE universe_reset ADD COLUMN IF NOT EXISTS contracts_due JSONB NOT NULL DEFAULT '[]'`);
 
   // The one request for a new contract (meta#511, nextContract.ts): one row, whose stamp is the turn every caller
   // takes before asking the game, and what the pause after it is judged by.

@@ -22,6 +22,7 @@ import {
   plannedTrip,
   refuelIfNeeded,
   requireTarget,
+  tankIsFull,
   tripOf,
   tripOutOf,
   withPhase,
@@ -84,7 +85,9 @@ export async function buyTradeBatch(ctx: Ctx): Promise<Outcome> {
   if (docking !== null) return stay(docking);
   const elsewhere = await backToTravel(ctx, waypoint, "TRADE_TRAVEL_TO_BUY", "trade");
   if (elsewhere !== null) return stay({ ...elsewhere, task: leftTheStop(elsewhere.task) });
-  const refuel = await refuelIfNeeded(ctx, "trade");
+  // Refused: nothing more is bought that the fuel aboard cannot fly to the selling market (meta#634).
+  const refuel = await refuelIfNeeded(ctx, "trade", { waypoint: sellMarketOf(task), exit: "preferred" });
+  if (refuel === "waiting") return null;
   if (refuel !== null) return stay(refuel);
 
   const room = ship.cargo.capacity - ship.cargo.units;
@@ -183,9 +186,12 @@ async function bestBuyer(
   const waypoints = await clients.getSystemWaypoints(system);
   const unread: UpstreamCallError[] = [];
   const { refuelPoints, rows, unread: unreadRows } = await storedRefuelPoints(clients, system, waypoints, (err) => unread.push(err));
+  // The caller asked for fuel here first: a tank still short got none, so no flight may count on it.
+  const fuelled = new Set(refuelPoints);
+  if (!tankIsFull(ship)) fuelled.delete(ship.nav.waypointSymbol);
   // An outage is not "no better market".
   if (unread.length > 0) throw unread[0];
-  const map = toRouteWaypoints(waypoints, refuelPoints, unreadRows);
+  const map = toRouteWaypoints(waypoints, fuelled, unreadRows);
   const priceAt = (row: MarketData): number | null => {
     const sold = row.tradeGoods?.find((g) => g.symbol === good);
     if (maxAgeMs === undefined) return sold?.sellPrice ?? (!hasPrices(row) && listsGood(row, good) ? 0 : null);
@@ -239,16 +245,6 @@ function finishTrade(ctx: Ctx): Outcome {
   };
 }
 
-/** Tops up where FUEL is sold. A refused refuel holds nothing up: the goods are still to be sold. */
-async function tryRefuel(ctx: Ctx): Promise<TickResult | null> {
-  try {
-    return await refuelIfNeeded(ctx, "trade");
-  } catch (err) {
-    if (err instanceof UpstreamCallError && err.kind === "rejected") return null;
-    throw err;
-  }
-}
-
 /**
  * The market the goods are about to be sold at, and the price the batch is decided on. The stored row serves where it is
  * fresh and was read after our last sale here, else the market is read live, counted on the task before it is sent, at
@@ -293,7 +289,7 @@ export async function sellTradeBatch(ctx: Ctx): Promise<Outcome> {
   if (docking !== null) return stay(docking);
   const held = heldOf(ship, good);
   if (held === 0) {
-    const refuel = await tryRefuel(ctx);
+    const refuel = await refuelIfNeeded(ctx, "trade");
     return refuel === null ? finishTrade(ctx) : stay(refuel);
   }
   const elsewhere = await backToTravel(ctx, waypoint, "TRADE_TRAVEL_TO_SELL", "trade");
@@ -313,7 +309,7 @@ export async function sellTradeBatch(ctx: Ctx): Promise<Outcome> {
   const fuelPrice = (await ctx.fuelPrice?.()) ?? 0;
   // Another market is looked for with a full tank, where FUEL is sold here.
   const refuelFirst = async (): Promise<Outcome | null> => {
-    const refuel = await tryRefuel({ ...ctx, task: quote.task });
+    const refuel = await refuelIfNeeded({ ...ctx, task: quote.task }, "trade");
     return refuel === null ? null : stay(refuel);
   };
   if (price === null) {

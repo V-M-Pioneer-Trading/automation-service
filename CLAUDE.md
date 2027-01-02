@@ -85,7 +85,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `handControl.ts` | `handControlVerdict`: the one copy of the hand-control rule (meta#191). `GET .../autopilot/ships/:s/hand-control` answers it; fleet-service and agent-service refuse an operator's hand action by that answer instead of restating the rule. Pure | autopilotState (types only) |
 | `confirmedCycles.ts` | Confirmed cycles (meta#484): the in-memory register of running ones, every write of the row's three columns, `cycle_confirmed`, `cycle_ended`, the evaluation's stamp. See "Confirmed cycles" | eventLog, clock |
 | `press.ts` | The press (meta#484): `createPress`, the route's only logic. Judges by `evaluateShips`, writes task and confirmation in one bounded transaction on the lifecycle queue, sends nothing | evaluation, confirmedCycles, autopilotLifecycle, repos, the `start*Task`s |
-| `manualTaskDrop.ts` | `dropManualTask`: drops the task of a manual ship on the caller's transaction and releases its contract (`ContractRepo.release`: `accepted`, owing `unitsDelivered` fewer). Used by the take route (after `settled()`, meta#289), by the tick as a backstop and by the back route (meta#191) | shipTaskRepo, contractRepo, eventLog |
+| `manualTaskDrop.ts` | `dropManualTask`: drops the task of a manual ship on the caller's transaction and releases its contract (`ContractRepo.release`: `accepted`, owing `unitsDelivered` fewer). Used by the take route (after `settled()`, meta#289), by the tick as a backstop and by the back route (meta#191). Also ends the tasks of an old universe and later settles their contracts (`dropOldUniverseTasks`, `settleResetContracts`, meta#634) | shipTaskRepo, contractRepo, eventLog |
 | `shutdown.ts` | `shutdownGracefully` (the four steps, in order, under a deadline) and `installShutdownHandlers` (SIGTERM/SIGINT → exit code) | nothing |
 | `auth.ts` | `SCOPE_FLEET_CONTROL`, `SCOPE_EVENTS_WRITE`, `SCOPE_PLANNER_ADVISE`: the three scopes this service declares, one literal per route (decisions 20, 22). No verification: auth-service does that (decision 21) | nothing |
 | `config.ts` | `configFromEnv()`; every numeric env var validated positive; `ANOMALY_WEBHOOK_FORMAT` validated against `WEBHOOK_FORMATS`, `ANOMALY_TELEGRAM_CHAT_ID` required iff `telegram`, a `telegram` URL shape-checked (errors never quote it); `loadIntrospectionConfig()` for the center | fs, clerk-client, webhookDelivery (format list) |
@@ -159,7 +159,8 @@ for callers who look there first.
   good and buying market (a unique index; `asteroidWaypoint` is the buying market, so `isIdle` is unchanged). The trip
   reroutes once for a better price (`trade.rerouted`); a market that no longer buys the good does not use that up.
   A sale is not decided on a price from before the ship's own last sale at the stop (`saleQuote`: `stopSeenAt`,
-  `paidUnitPrice`, at most `MAX_STOP_READS` live reads). A trade task with an open note is never dropped (`failTask`).
+  `paidUnitPrice`, at most `MAX_STOP_READS` live reads). A refused refuel follows meta#634: the buy step gives
+  `refuelIfNeeded` the selling market as its goal, and `bestBuyer` counts no fuel here while the tank is short.
 - **The tick walks every ship of the stored copy** (meta#198). One `getShips()` (agent-service's copy, no game call)
   per tick is the fleet: ships walked in turn, ordered by symbol, each step on that list's snapshot (no per-ship
   `getShip`). A ship new in the copy is walked from the next tick on, no restart; rows of ships not in the copy are
@@ -216,7 +217,7 @@ for callers who look there first.
 - **A dead contract ends at its first refused delivery** (meta#601). `reconcileHandWork` calls `endUndeliverable`
   only for verdict `rejected` or `malformed` AND a readable copy in which `goneContract` says `dead`; `fulfilled`
   still wins, the other hand-work outcomes do not. It goes through `giveContractBack`, so a new way to hold a
-  contract ship past `CONTRACT_DELIVER` must reach it. Never end a contract on the copy alone.
+  contract ship past `CONTRACT_DELIVER` must reach it. Never end a contract on the copy alone; the one exception is a contract of a task a universe reset ended (`settleResetContracts`, meta#634).
 - **Contract discovery runs once per tick, not once per ship.** What is on
   offer belongs to the agent, not to whichever ship is idle. `assignTarget`
   takes the tick's snapshot, so an assignment costs no ship read.
@@ -676,7 +677,7 @@ for callers who look there first.
 ## Scheduler tick order
 
 `tick()` in `scheduler.ts`, in order: status not armed/paused → return; dispatch lock (`dispatch:fleet`); `getShips()`
-(the fleet, ordered by symbol; a throw fails the tick); armed live → `maybeReplan` as one unit (both a debounced
+(before that read, after the lock: `dropOldUniverseTasks` where a reset was seen, and the settling of its contracts, see "Universe reset"; the fleet, ordered by symbol; a throw fails the tick); armed live → `maybeReplan` as one unit (both a debounced
 request and the periodic interval are checked here; the request flag is cleared either way; idle ships of the fleet
 list, in symbol order, from their snapshots); then for each ship, as one unit (`stepShipIsolated`, a throw is that
 ship's): walk may not go on (`mayGoOn`) → return; replanned this tick → next ship; then `stepShip`: re-read status and
@@ -861,7 +862,8 @@ wraps an `IntervalLoop`. Semantics you can rely on:
 - **Compared as instants, forward only.** An older date keeps the store (one log line per distinct older date); an equal instant in any RFC 3339 form or as a plain date (midnight UTC) does nothing. `resetDate` missing, null, blank or unparseable, a non-200, a redirect (`redirect: "manual"`), a body over 64 KiB or a 2 s timeout is "unknown": nothing dropped, one WARN per failure streak, one INFO on recovery. Never throws out of the loop.
 - **First run (no row): store the date, and drop only if one of the five tables holds a row older than it.** A reset before the first poll is caught only through such a row (known limit, README).
 - `createApp` starts it only when given `universeReset: { statusUrl }`; `productionAppOptions(config, deps)` is the one place the real server builds its options, and `productionOptions.test.ts` pins that it carries it. `createTestApp` builds none (no timer, no request to the shared auth stub); tests drive a watcher directly, with their own counting status stub, `forceTick()`, and never `stop()` then `forceTick()`. `start()` runs one poll at once; `firstPoll()` resolves when it ended, and a test awaits it before the next `resetDatabase`.
-- Out of its reach: `ship_task` (its cycle tallies), `contract`, `event_log`, `anomaly`, `knob`, `copy_difference_cursor`. `universe_reset_dropped` is in the digest list.
+- Out of its reach: `ship_task`, `contract`, `event_log`, `anomaly`, `knob`, `copy_difference_cursor`. `universe_reset_dropped` is in the digest list.
+- **The old tasks end in the scheduler** (meta#634): a drop on a date **seen to change** (never the first run's guess from old rows: a failed, partial or older answer, a restart or a renewed token drop nothing) also sets `universe_reset.tasks_due`, and the next armed or paused tick, before any step, ends every task that is not idle, whatever its kind and in either mode (`dropOldUniverseTasks`, `manualTaskDrop.ts`: `universe_reset_task_dropped`, confirmed cycles ended, trade notes and purchase marks cleared, contract rows left), in one transaction. A contract of such a task is looked at again once agent-service has reconciled after the reset was seen (`seen_at`, `isUnreconciled`): a row still `assigned` with no task and no open note goes back to `accepted` (`universe_reset_contract_freed`, or `_ended` where the copy does not list it; `settleResetContracts`). Ending them in the watcher would let a step in flight save one back. While the flag is set no ship is stepped, and a call that was under way is not saved, observed or counted (`oldTasksDue`, `universe_reset_result_discarded`).
 
 ## Market freshness
 
@@ -1125,7 +1127,7 @@ any `detail.actor` in the body.
 - **The report** (`POST /earnings/cycles` on agent-service) is the last thing of `stepShip`, after the save and the
   event, with the task as it was before the step: one try, 2 s (a machine token to be fetched comes on top), a failure
   is one log line (`cycle_report_error`). Nothing stores or repeats it: a lost report only undercounts.
-- **Known limit:** a task that survives a universe reset can still spend under its old route.
+- **Known limit:** between a universe reset and the watcher seeing it, a task still runs on its old route; the game refuses what it sends.
 
 ## Upstream services and SpaceTraders facts
 
@@ -1184,6 +1186,22 @@ any `detail.actor` in the body.
   same tick refuels, however full the tank looks (never tank 0): the refuel answer writes the fuel. A refused refuel
   still goes back. For the scout this is the one place an action, not the interpreter, sets a phase. A target abandoned on
   `rejected` or `internal` failures is held from that ship for an hour (`Planner.holdRefused`, in memory).
+- **A refused refuel** (`rejected`, meta#634): a top-up is passed over. A flight goes on where the fuel aboard covers
+  the way the work needs, way out included, with no fuel from the refusing market (`afterRefusedRefuel`, by
+  `tripOnward`; it orbits and navigates in the same tick): a mining or siphon ship to the field and on to fuel, a scout
+  to its stop and on, a contract ship to the seller and the delivery point, a construction ship to the seller, the site
+  and on to fuel (`refusedExit`). Goods aboard are delivered wherever that was so before the refusal. Where it does not
+  cover, the ship stays docked and asks again once a minute (`refuel_waiting`, `ship_task.refuel_refused_since`/`_at`,
+  kept over a restart; not a failure). Refused for ten minutes, it is `RefuelRefused`: the ship goes to the operator
+  (`ship_manual_control_taken` `refuel_refused`, event and anomaly `refuel_refused`). A refuel that works, a new task,
+  a reset or a take clears the time, and so does ten minutes without an ask (paused). A contract past its deadline and
+  a finished site end the task meanwhile. Both times are constants (`taskFsm.ts`). A flight or orbit the game fails
+  after a refused refuel counts as any failure, once a minute; one it refuses ends the same way at
+  `mine.failureRetryLimit`; the dock in between is no progress
+  (`TickResult.keepsFailures`). A purchase stop names its destination to `refuelIfNeeded`, so nothing is bought that
+  cannot be flown there; `canReachAndLeave` counts no fuel at the market that refused.
+- **A task with an open trade note is not abandoned** (meta#634), whatever its count: the gate books the trade, or
+  hands the ship over after `TRADE_UNCLEAR_LIMIT_MS`.
 - **Only targets the ship can leave** (meta#456, `routeCost.ts`): `routeOut` (one target, a direct search over the
   last stop, because every idle ship asks it for every target on every tick) and `planTripOut` (`planTrip` with the
   exit appended). The exit is the nearest refuel point after the last target, else the nearest unread marketplace; its
