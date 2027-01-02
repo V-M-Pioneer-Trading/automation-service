@@ -29,7 +29,7 @@ export interface NotedStep {
   stoodDown: () => Promise<boolean>;
 }
 
-/** `clients` whose `purchase` and `sell` write the trade's note before they send. */
+/** `clients` whose `purchase`, `sell` and `supplyConstruction` write the trade's note before they send. */
 export function notedTrades(clients: GameClients, step: NotedStep, outcome: TradeOutcome): GameClients {
   const { pool, clock, task, ship } = step;
   const trade = async <T>(action: TradeAction, shipSymbol: string, good: string, units: number, quote: TradeQuote | undefined, send: () => Promise<T>): Promise<T> => {
@@ -62,13 +62,16 @@ export function notedTrades(clients: GameClients, step: NotedStep, outcome: Trad
       throw err;
     }
   };
-  const noted: Pick<GameClients, "purchase" | "sell"> = {
+  const noted: Pick<GameClients, "purchase" | "sell" | "supplyConstruction"> = {
+    supplyConstruction: (shipSymbol, waypoint, good, units) =>
+      trade("supply", shipSymbol, good, units, undefined, () => clients.supplyConstruction(shipSymbol, waypoint, good, units)),
     purchase: (shipSymbol, good, units, quote) =>
       trade("buy", shipSymbol, good, units, quote, () => clients.purchase(shipSymbol, good, units)),
     sell: (shipSymbol, good, units, quote) => trade("sell", shipSymbol, good, units, quote, () => clients.sell(shipSymbol, good, units)),
   };
   // A proxy, not a spread: the test adapter of this seam answers by name.
   return new Proxy(clients, {
-    get: (target, prop, receiver) => (prop === "purchase" || prop === "sell" ? noted[prop] : (Reflect.get(target, prop, receiver) as unknown)),
+    get: (target, prop, receiver) =>
+      prop === "purchase" || prop === "sell" || prop === "supplyConstruction" ? noted[prop] : (Reflect.get(target, prop, receiver) as unknown),
   });
 }

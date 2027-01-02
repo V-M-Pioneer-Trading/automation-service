@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { AUTOPILOT_ACTOR } from "./autopilotLifecycle";
 import type { AutopilotMode, AutopilotState } from "./autopilotState";
 import type { Clock } from "./clock";
@@ -36,6 +36,9 @@ import { heldOf,
   type TradeNote,
 } from "./tradeNote";
 import type { NextContractKeeper } from "./nextContract";
+import { advanceConstructionTask, constructionCargoAtStake } from "./constructionTask";
+import { blockMaterial, recordSite } from "./construction";
+import { constructionGuard } from "./constructionWork";
 import { advanceContractTask, contractCargoAtStake, SELL_PHASES, startContractTask, type PurchaseGuard } from "./contractTask";
 import { EventLog } from "./eventLog";
 import type { Contract, ShipSnapshot, UnlabelledClients, UpstreamFailureKind } from "./gameClients";
@@ -629,6 +632,7 @@ export class FleetScheduler {
       const confirmed = new Set(await confirmedShips(pool));
       gone = gone.filter((task) => confirmed.has(task.shipSymbol));
     }
+    await tasks.endGoneMemberships([...fleet]);
     await this.releaseGoneNotes(fleet);
     let offered: Promise<Contract[]> | undefined;
     for (const task of gone) {
@@ -672,7 +676,10 @@ export class FleetScheduler {
       return;
     }
     for (const { shipSymbol, note } of gone) {
-      if (!isUnreconciled(new Date(note.sentAt), lastReconciledAt)) await clearTradeNote(pool, shipSymbol);
+      if (isUnreconciled(new Date(note.sentAt), lastReconciledAt)) continue;
+      // Nobody can say whether a supply arrived (meta#589): its material is not bought until the site is read.
+      if (note.action === "supply" && !note.answered) await blockMaterial(pool, note.waypoint, note.good, this.deps.clock.now());
+      await clearTradeNote(pool, shipSymbol);
     }
   }
 
@@ -717,6 +724,12 @@ export class FleetScheduler {
       if (row === null || open?.sentAt !== note.sentAt) return;
       await clearTradeNote(client, shipSymbol);
       if (open.answered) return;
+      // A supply whose answer was lost (meta#589): the stored site may not show it, so that material is not bought
+      // again until the site is read anew.
+      if (open.action === "supply" && settled.happened) {
+        await blockMaterial(client, open.waypoint, open.good, clock.now());
+        if (row.cycleId === open.cycleId) await repo.save({ ...row, constructionUnits: Math.max(0, (row.constructionUnits ?? 0) - settled.units) });
+      }
       if (settled.happened && row.cycleId !== null && row.cycleId === open.cycleId) {
         // meta#607: nobody knows what a lost purchase paid, so the next batch reads the price on the spot again.
         if (open.action === "buy") {
@@ -887,7 +900,7 @@ export class FleetScheduler {
 
     // meta#484: a confirmed cycle buys at most once, also when the answer was lost.
     const alreadySent =
-      task.phase === "CONTRACT_PURCHASE" &&
+      (task.phase === "CONTRACT_PURCHASE" || task.phase === "CONSTRUCTION_BUY") &&
       this.deps.confirmed.runs(shipSymbol, task.cycleId) &&
       (await purchaseWasSent(this.deps.pool, shipSymbol, task.cycleId));
 
@@ -926,6 +939,7 @@ export class FleetScheduler {
       result = await this.advance(
         task,
         ship,
+        walk.ships,
         {
           alreadySent,
           beforePurchase,
@@ -1019,13 +1033,14 @@ export class FleetScheduler {
     // Any successful action clears both consecutive-failure counts.
     const saved = { ...result.task, failureCount: 0, unrelatedFailureCount: 0 };
     // No identity any more: the cycle is over (a finished cycle, a delivered or skipped trip).
-    if (saved.cycleId === null) await this.saveCycleEnd(saved, result.event === "contract_fulfilled" ? task.contractId : null, trade.answered);
+    if (saved.cycleId === null) await this.saveCycleEnd(saved, result.event === "contract_fulfilled" ? task.contractId : null, trade.answered, result.supplied);
     else if (!trade.answered) await tasks.save(saved);
     else {
       // With the task or not at all (meta#606): an unanswered note is booked by the gate.
       await withTransaction(this.deps.pool, async (client) => {
         await new ShipTaskRepo(client, this.deps.clock).save(saved);
         await answerTradeNote(client, shipSymbol);
+        await this.recordSupplied(client, result.supplied);
         // With the answer (meta#607): a note left unanswered is booked by the gate instead, once.
         if (result.spent !== undefined && task.contractId !== null) {
           await new ContractRepo(client, this.deps.clock).addGoodsSpent(task.contractId, result.spent, result.rest);
@@ -1038,6 +1053,7 @@ export class FleetScheduler {
     await this.recordObservations(result.observations, shipSymbol);
     if (!isIdle(task) && isIdle(result.task)) await this.recordDwell(task);
     await events.append(result.event, result.detail);
+    if (result.also !== undefined) await events.append(result.also.event, result.also.detail);
     // Last, after the save and the event (meta#492), with the task as it was before the step.
     if (result.finished === true) await this.reportFinished(task);
   }
@@ -1055,16 +1071,27 @@ export class FleetScheduler {
   }
 
   /**
+   * A supply's answer (meta#589), in the transaction that saves the task: its units are never counted neither as a
+   * ship's nor as the site's.
+   */
+  private async recordSupplied(client: PoolClient, supplied: TickResult["supplied"]): Promise<void> {
+    if (supplied === undefined) return;
+    const { waypoint, materials } = supplied;
+    await recordSite(client, waypoint, { materials, readAt: this.deps.clock.now().toISOString() });
+  }
+
+  /**
    * The step's save when the work it did is over. A cycle that is still confirmed ends here (meta#484): the contract
    * goes back owing what was not delivered (a fulfilled one is no longer `assigned`) and the ship is free. Not
    * confirmed any more (Live took the task over meanwhile), it is the plain save.
    */
-  private async saveCycleEnd(task: ShipTask, fulfilled: string | null, traded: boolean): Promise<void> {
+  private async saveCycleEnd(task: ShipTask, fulfilled: string | null, traded: boolean, supplied: TickResult["supplied"]): Promise<void> {
     const { pool, clock } = this.deps;
     await withTransaction(pool, async (client) => {
       const repo = new ShipTaskRepo(client, clock);
       await repo.getForUpdate(task.shipSymbol);
       if (traded) await answerTradeNote(client, task.shipSymbol);
+      await this.recordSupplied(client, supplied);
       // With the end of the task or not at all (meta#484): a fulfilled row under a task that still fulfils never ends.
       if (fulfilled !== null) await new ContractRepo(client, clock).setStatus(fulfilled, "fulfilled");
       if (!(await confirmedShips(client)).includes(task.shipSymbol)) return repo.save(task);
@@ -1072,7 +1099,9 @@ export class FleetScheduler {
       if (task.taskKind === "contract" && task.contractId !== null) {
         await new ContractRepo(client, clock).release(task.contractId, task.unitsDelivered);
       }
-      await repo.save(idleTask(task));
+      // A cycle's end keeps a member of its site (meta#589).
+      const site = task.constructionSite;
+      await repo.save({ ...idleTask(task), ...(site == null ? {} : { constructionSite: site }) });
       await endConfirmedCycle(client, clock, task.shipSymbol, "completed");
     });
   }
@@ -1192,6 +1221,8 @@ export class FleetScheduler {
         return contractCargoAtStake(task);
       case "scout":
         return scoutCargoAtStake(task);
+      case "construction":
+        return constructionCargoAtStake(task);
     }
   }
 
@@ -1199,6 +1230,7 @@ export class FleetScheduler {
   private async advance(
     task: ShipTask,
     ship: ShipSnapshot,
+    fleet: readonly ShipSnapshot[],
     purchase: PurchaseGuard,
     trade: { outcome: TradeOutcome; stoodDown: () => Promise<boolean> }
   ): Promise<TickResult | null> {
@@ -1213,6 +1245,10 @@ export class FleetScheduler {
         return advanceMiningTask({ ...ctx, sellModel: (s) => this.sellModel(s) });
       case "scout":
         return advanceScoutTask(ctx);
+      case "construction": {
+        const construction = constructionGuard({ pool, clock, clients: labelled, contracts, task, ship, fleet, fuelPrice: purchase.fuelPrice });
+        return advanceConstructionTask({ ...ctx, ...purchase, construction });
+      }
       case "contract": {
         const contract = task.contractId === null ? null : await contracts.get(task.contractId);
         if (contract === null) throw new Error(`contract ${String(task.contractId)} not found for ship ${task.shipSymbol}`);

@@ -5,7 +5,7 @@ import type { Contract, ShipSnapshot } from "./gameClients";
 import { legFuel } from "./routeCost";
 import { committedContractSpend, paymentAhead } from "./scoring";
 import type { RestFigures } from "./contractFigures";
-import { NO_OPEN_PURCHASE, openBuySpend } from "./tradeNote";
+import { CONSTRUCTION_BUYING, NO_OPEN_PURCHASE, openBuySpend } from "./tradeNote";
 
 export type ContractStatus = "declined" | "accepted" | "assigned" | "fulfilled";
 
@@ -292,9 +292,20 @@ export class ContractRepo {
     fuelPrice = 0
   ): Promise<number> {
     // meta#606: the money of an open purchase is held back too, whoever's it is.
-    const open = await openBuySpend(this.pool, fleet.map((s) => s.symbol));
+    let open = await openBuySpend(this.pool, fleet.map((s) => s.symbol));
     if (fleet.length === 0) return open;
     const ships = new Map(fleet.map((s) => [s.symbol, s]));
+    // meta#589: what the construction cycles have still to buy.
+    const building = await this.pool.query<{ ship_symbol: string; trade_symbol: string; construction_units: number; construction_price: number }>(
+      `SELECT ship_symbol, trade_symbol, construction_units, construction_price FROM ship_task
+        WHERE task_kind = 'construction' AND phase = ANY($2) AND ship_symbol = ANY($1)
+          AND construction_units IS NOT NULL AND construction_price IS NOT NULL`,
+      [[...ships.keys()], CONSTRUCTION_BUYING]
+    );
+    for (const row of building.rows) {
+      const held = ships.get(row.ship_symbol)?.cargo.inventory.find((i) => i.symbol === row.trade_symbol)?.units ?? 0;
+      open += Math.max(0, row.construction_units - held) * row.construction_price;
+    }
     const { rows } = await this.pool.query<{
       ship_symbol: string;
       trade_symbol: string;

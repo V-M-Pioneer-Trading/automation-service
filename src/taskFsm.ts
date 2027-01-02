@@ -62,6 +62,10 @@ export interface TooDear {
 }
 
 export interface TickResult {
+  /** A supply's answer (meta#589): the site's counts, stored with the task. */
+  supplied?: { waypoint: string; materials: { tradeSymbol: string; required: number; fulfilled: number }[] };
+  /** A second event of the same step, logged after `event`. */
+  also?: { event: string; detail: Record<string, unknown> };
   /** Set by a purchase that another batch follows (meta#472): the game answered this one, so its sent mark is cleared. */
   moreToBuy?: boolean;
   /** Credits a purchase for the task's contract cost (meta#607), saved with the task. */
@@ -126,7 +130,7 @@ export interface PurchaseGuard {
   beforePurchase?: () => Promise<void>;
 }
 
-export type EventPrefix = "mining" | "contract" | "scout";
+export type EventPrefix = "mining" | "contract" | "scout" | "construction";
 
 export const withWait = (task: ShipTask, waitingUntil: Date): ShipTask => ({ ...task, waitingUntil });
 export const withPhase = (task: ShipTask, phase: TaskPhase): ShipTask => ({ ...task, phase, waitingUntil: null });
@@ -149,6 +153,8 @@ export const PHASE_AFTER_WAIT: Partial<Record<TaskPhase, TaskPhase>> = {
   CONTRACT_TRAVEL_TO_MARKET: "CONTRACT_PURCHASE",
   CONTRACT_TRAVEL_TO_DESTINATION: "CONTRACT_DELIVER",
   SCOUT_TRAVEL: "SCOUT_REFRESH",
+  CONSTRUCTION_TRAVEL_TO_MARKET: "CONSTRUCTION_BUY",
+  CONSTRUCTION_TRAVEL_TO_SITE: "CONSTRUCTION_SUPPLY",
 };
 
 /** The waypoint a travel phase is on its way to; null for a phase that is not travel. */
@@ -160,8 +166,10 @@ function travelTarget(task: ShipTask): string | null {
     case "TRAVEL_TO_MARKET":
     case "CONTRACT_TRAVEL_TO_SELL":
     case "CONTRACT_TRAVEL_TO_MARKET":
+    case "CONSTRUCTION_TRAVEL_TO_MARKET":
       return task.marketWaypoint;
     case "CONTRACT_TRAVEL_TO_DESTINATION":
+    case "CONSTRUCTION_TRAVEL_TO_SITE":
       return task.destinationWaypoint;
     default:
       return null;

@@ -36,6 +36,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `evaluation.ts` | `evaluateShips`: the Evaluate read (meta#192), a store-only read for the named ships. Reads `getShips` (agent-service copy), `getAgent`, `getKnownSystems` once each and `getSystemWaypoints` once per charted system, then scores with the planner. Writes nothing | planner, clients, repos, shipCapability |
 | `contractDecisions.ts` | The operator's side of contracts (meta#193): `listContractDecisions` (the Contracts read: Postgres joined with agent-service's stored copy, no game call) and `acceptByHand` (the press: one transaction around row lock, copy read and at most one `acceptContract`) | contractRepo, eventLog, failureDetail, gameClients, knobs, scoring, transaction, clock, autopilotState and shipTaskRepo (types) |
 | `tradeNote.ts` | The note of a trade (meta#606): the only writer of `ship_task.trade_note`, the money and contracts it holds back, the two rules that settle it, `isSurelyRefused` | gameClients, reconcileSettle |
+| `constructionTask.ts`, `constructionRoutine.ts`, `constructionActions.ts`, `constructionWork.ts` | A ship's work on a site (meta#589): `releaseReason` between steps, the words `buyMaterial` and `supplySite`, and their `ConstructionGuard` (stored site, the ships at work, the units each has taken). Nothing starts it yet | construction, tradeNote, contractRepo |
 | `tradeGate.ts` | `notedTrades`: the `purchase` and `sell` the routines' words are handed, which write the note first. `StoodDown` | tradeNote, gameClients |
 | `reconcileSettle.ts` | The settle time of a reconcile, for the accept press and the trade notes | gameClients |
 | `scoring.ts` | The credits-per-hour arithmetic. Pure, no imports from the rest of `src` | nothing |
@@ -115,6 +116,7 @@ for callers who look there first.
   as that ship's action for the tick (`maybeReplan` returns the set it touched).
   Asking for a contract is not the ship's action (it may step in the same tick);
   being given the detour is (`FleetScheduler.tick`, `detoured`).
+- **A construction supply is noted like a trade, and the site is never oversupplied** (meta#589). `supplyConstruction` goes through `notedTrades` (action `supply`), so the gate below covers its lost answer. A settled supply nobody answered blocks the material (`construction_block`) until the site is read after it. A ship takes its units (`ship_task.construction_units`) under the `construction_setting` row lock before it buys, against the highest count of `construction_sample` and the stored site; a supply's answer is stored in the transaction that saves the task. `idleTask` ends a membership (`construction_site`); only the end of a cycle keeps it.
 - **After an unclear trade a ship sends nothing** (meta#606). Only the routines' words call `purchase` and `sell`, and
   only on clients `FleetScheduler.advance` wrapped in `notedTrades`, so no automatic trade leaves without a note on
   `ship_task.trade_note` (`tradeUnclear.test.ts` scans the sources for another caller). The note is written before the
@@ -138,7 +140,7 @@ for callers who look there first.
   against `on_fulfilled`, not `total_payment` (`paymentAhead` in `scoring.ts`; `tradeNote.openBuySpend` has the same in
   SQL), and every writer of `goods_spent` writes both with it (`addGoodsSpent(.., rest)`). **Goods aboard** are
   delivered before a contract is put off or abandoned (`leaveDearMarket`, `failTask`): the bound on what is ever bought.
-  **Live reads:** `quoteAt` is the only place a purchase reads a market live; `stop_reads` is persisted before the call,
+  **Live reads:** `quoteAt` is the only place a purchase (contract or construction) reads a market live; `stop_reads` is persisted before the call,
   never above `MAX_STOP_READS` (2), and a price older than `MAX_STOP_PRICE_AGE_MS` is not bought on: its age is that of `stop_seen_at` (answered read or
   purchase) or of the stored row, never of `stop_read_at`, which a read stamps before it is made. Every place that drops
   the stop's fields drops it too. `ship_task.stop_read_at`, `stop_reads`, `prev_unit_price` and `paid_unit_price`

@@ -11,7 +11,7 @@ import { toRouteWaypoints } from "./routeCost";
 import { storedRefuelPoints } from "./refuelPoints";
 import type { ShipTask } from "./shipTaskRepo";
 import { breachesReserveFloor, contractHold, roundTrips, tripsFor } from "./scoring";
-import type { PurchaseGuard, TickResult } from "./taskFsm";
+import type { PurchaseGuard, TaskContext, TickResult } from "./taskFsm";
 import { backToTravel, dockIfNeeded, NoRouteError, plannedTrip, refuelIfNeeded, requireTarget, travelTo, withPhase } from "./taskFsm";
 
 /**
@@ -196,15 +196,15 @@ interface Quote {
  * nothing is bought unjudged. A price is as old as when it was seen (`stopSeenAt`: an answered read or purchase), not
  * as a read that was only counted. Null where nothing that recent is left and the stop has no read left.
  */
-async function quoteAt(ctx: ContractContext & PurchaseGuard, waypoint: string, confirm = false): Promise<Quote | null> {
-  const { task, clients, contract, clock } = ctx;
-  const goodIn = (market: MarketData | null) => market?.tradeGoods?.find((g) => g.symbol === contract.tradeSymbol);
+export async function quoteAt(ctx: TaskContext & PurchaseGuard, waypoint: string, tradeSymbol: string, confirm = false): Promise<Quote | null> {
+  const { task, clients, clock } = ctx;
+  const goodIn = (market: MarketData | null) => market?.tradeGoods?.find((g) => g.symbol === tradeSymbol);
   const quote = (at: ShipTask, market: MarketData | null, price: number | null, guessed = false): Quote => ({
     task: at,
     price,
     guessed,
     listed: goodIn(market)?.purchasePrice ?? null,
-    volume: tradeVolumeOf(market, contract.tradeSymbol),
+    volume: tradeVolumeOf(market, tradeSymbol),
     ...(market?.readAt === undefined ? {} : { readAt: market.readAt }),
   });
   const live = async (): Promise<Quote> => {
@@ -404,7 +404,7 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   if (held > 0 && task.stopReadAt == null && (task.stopReads ?? 0) >= MAX_STOP_READS) {
     return goOnWithWhatIsAboard({ ...ctx, task: leftTheStop(task) }, "price unknown");
   }
-  const first = await quoteAt(ctx, waypoint);
+  const first = await quoteAt(ctx, waypoint, tradeSymbol);
   // No read left and nothing recent: what is aboard is delivered, and with nothing aboard the stop waits for a row.
   if (first === null) {
     if (held > 0) return goOnWithWhatIsAboard({ ...ctx, task: leftTheStop(task) }, "price unknown");
@@ -422,7 +422,7 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   // A "no" that rests on a guess is confirmed on the spot first, as far as the stop's reads allow (`quoteAt`).
   if (quote.guessed && (quote.price === null || loss !== null) && (task.stopReads ?? 0) < MAX_STOP_READS) {
     // With a read left it always answers.
-    quote = (await quoteAt(ctx, waypoint, true)) ?? quote;
+    quote = (await quoteAt(ctx, waypoint, tradeSymbol, true)) ?? quote;
     loss = quote.price === null ? null : await lossAt(quote.price);
   }
   if (quote.price === null || loss !== null) {

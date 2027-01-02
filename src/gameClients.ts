@@ -649,6 +649,14 @@ export function createGameClients(config: {
           units,
         }),
 
+      /** Gives a material aboard to a construction site (meta#589): one game call. Not a purchase. */
+      supplyConstruction: (shipSymbol: string, waypointSymbol: string, tradeSymbol: string, units: number) =>
+        fleetAction<{ data: { construction: { isComplete: boolean; materials: ConstructionSite["materials"] } } }>(shipSymbol, "construction/supply", {
+          waypointSymbol,
+          tradeSymbol,
+          units,
+        }),
+
       deliverContract: (
         contractId: string,
         shipSymbol: string,

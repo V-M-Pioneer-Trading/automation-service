@@ -732,6 +732,9 @@ export class Planner {
         score = this.scoutCandidate(ship, target, marketIntel, now, context)?.score ?? null;
         break;
       }
+      case "construction":
+        target = task.asteroidWaypoint ?? "";
+        break;
       case "contract":
         target = task.contractId ?? "";
         score = taskContract === null ? null : (this.contractScoreOf(taskContract, ship, context)?.score ?? null);
