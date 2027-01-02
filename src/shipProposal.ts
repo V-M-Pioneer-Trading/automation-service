@@ -6,6 +6,7 @@ import { contextOf, type HeldTargets, type Planner, type ProposedWork, type Syst
 import { floorCredits } from "./scoring";
 import type { ShipTaskRepo } from "./shipTaskRepo";
 import { isIdle } from "./shipTaskRepo";
+import { systemOf } from "./yardRead";
 
 /**
  * The one ship worth buying (meta#518): of every type with a stored price at a yard, the one that pays its price back
@@ -117,10 +118,16 @@ async function storedOffers(clients: GameReads, systems: ReadonlyMap<string, Sys
   return read.flat().filter((o) => typeof o.entry.type === "string" && o.entry.purchasePrice > 0);
 }
 
-/** A store that does not answer is an answer of its own, never "nothing to buy". */
-export async function readShipProposal(deps: ShipProposalDeps): Promise<ShipProposalAnswer> {
+/** One type at one yard with a price just read there: what a ship order is judged by (shipOrder.ts). */
+export interface FreshOffer {
+  yard: string;
+  entry: ShipyardShip;
+}
+
+/** A store that does not answer is an answer of its own, never "nothing to buy". With `only`, no other type or yard is judged. */
+export async function readShipProposal(deps: ShipProposalDeps, only?: FreshOffer): Promise<ShipProposalAnswer> {
   try {
-    return await proposalFrom(deps);
+    return await proposalFrom(deps, only);
   } catch (err) {
     if (!(err instanceof UpstreamCallError)) throw err;
     logFailure("ship_proposal_read_error", err);
@@ -128,7 +135,7 @@ export async function readShipProposal(deps: ShipProposalDeps): Promise<ShipProp
   }
 }
 
-async function proposalFrom(deps: ShipProposalDeps): Promise<ShipProposalAnswer> {
+async function proposalFrom(deps: ShipProposalDeps, only?: FreshOffer): Promise<ShipProposalAnswer> {
   const { clients, planner, tasks, contracts, clock } = deps;
   const nextReset = deps.nextReset();
   if (nextReset === null) return none("reset-unknown");
@@ -139,7 +146,8 @@ async function proposalFrom(deps: ShipProposalDeps): Promise<ShipProposalAnswer>
   const needed = known.filter((s) => s.charted && ours.has(s.symbol)).map((s) => s.symbol);
   const maps = await Promise.all(needed.map((s) => planner.loadSystem(s)));
   const systems = new Map(needed.map((s, i) => [s, maps[i]]));
-  const offers = await storedOffers(clients, systems);
+  const offers =
+    only === undefined ? await storedOffers(clients, systems) : [{ systemSymbol: systemOf(only.yard), yard: only.yard, readAt: null, entry: only.entry }];
   if (offers === null) return none("no-yard");
   if (offers.length === 0) return none("no-prices");
 

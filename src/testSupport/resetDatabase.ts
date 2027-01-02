@@ -21,6 +21,7 @@ const STATE_TABLES = [
   "market_intel",
   "contract",
   "contract_request",
+  "ship_order",
   "mining_observation",
   "travel_observation",
   "flight_observation",

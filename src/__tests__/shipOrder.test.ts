@@ -31,7 +31,7 @@ const waypoint = (symbol: string, type: string, x: number, traits: string[] = []
 
 const shipAt = (symbol: string, at: string, over: { mounts?: string[]; hold?: number; status?: string; fuel?: number } = {}) => ({
   symbol,
-  nav: { systemSymbol: "X1", waypointSymbol: at, status: over.status ?? "DOCKED", flightMode: "CRUISE", route: { arrival: NOW.toISOString() } },
+  nav: { systemSymbol: "X1-T", waypointSymbol: at, status: over.status ?? "DOCKED", flightMode: "CRUISE", route: { arrival: NOW.toISOString() } },
   cooldown: { expiration: null },
   fuel: { current: over.fuel ?? 100, capacity: over.fuel ?? 100 },
   cargo: { units: 0, capacity: over.hold ?? 0, inventory: [] as { symbol: string; units: number }[] },
@@ -49,7 +49,7 @@ const offer = (price: number) => ({
   mounts: [{ symbol: "MOUNT_MINING_LASER_I" }, { symbol: "MOUNT_SURVEYOR_I" }],
 });
 
-const NEW_SHIP = shipAt("SHIP-NEW", "X1-HOME", { mounts: ["MOUNT_MINING_LASER_I", "MOUNT_SURVEYOR_I"], hold: 15 });
+const NEW_SHIP = shipAt("SHIP-NEW", "X1-T-HOME", { mounts: ["MOUNT_MINING_LASER_I", "MOUNT_SURVEYOR_I"], hold: 15 });
 
 interface Read {
   proposal: null | {
@@ -94,24 +94,28 @@ describe("the ship order (meta#518)", () => {
     if (url === "/copy/agent") return ok({ credits });
     if (url === "/copy/contracts") return ok([]);
     if (url === "/copy") return ok({ lastReconciledAt, reconciling: false, startedAt: NOW.toISOString(), latestDifferenceId: 0 });
-    if (url === "/systems") return ok({ data: [{ symbol: "X1", charted: true }] });
-    if (url === "/systems/X1/waypoints") {
-      return ok({ data: [waypoint("X1-HOME", "PLANET", 0, yardTraits), waypoint("X1-BELT", "ASTEROID_FIELD", 10), waypoint("X1-FAR", "PLANET", 20, ["MARKETPLACE"])] });
+    if (url === "/systems") return ok({ data: [{ symbol: "X1-T", charted: true }] });
+    if (url === "/systems/X1-T/waypoints") {
+      return ok({ data: [waypoint("X1-T-HOME", "PLANET", 0, yardTraits), waypoint("X1-T-BELT", "ASTEROID_FIELD", 10), waypoint("X1-T-FAR", "PLANET", 20, ["MARKETPLACE"])] });
     }
-    const market = { symbol: "X1-HOME", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] };
-    if (url === "/systems/X1/markets") return ok({ markets: [market] });
+    const market = { symbol: "X1-T-HOME", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] };
+    if (url === "/systems/X1-T/markets") return ok({ markets: [market] });
     if (/^\/waypoints\/[^/]+\/market$/.test(url)) return ok({ ...market, symbol: url.split("/")[2] });
-    if (url === "/waypoints/X1-HOME/shipyard") {
-      if (query !== "forceRefresh=true") return ok({ symbol: "X1-HOME", ships: [offer(storedPrice)] });
+    if (url === "/waypoints/X1-T-HOME/shipyard") {
+      if (query !== "forceRefresh=true") return ok({ symbol: "X1-T-HOME", ships: [offer(storedPrice)] });
       if (req.headers.authorization === undefined) return { status: 401, body: {} };
       if (yardStatus !== 200) return { status: yardStatus, body: {} };
-      return ok({ symbol: "X1-HOME", ships: yardPrice === null ? [] : [offer(yardPrice)] });
+      return ok({ symbol: "X1-T-HOME", ships: yardPrice === null ? [] : [offer(yardPrice)] });
     }
     if (url === "/ships/purchase") {
       if (purchaseStatus !== 200) return { status: purchaseStatus, body: { error: { message: "no" } }, until: purchaseHold };
       return { status: 200, body: { agent: {}, ship: { symbol: "SHIP-NEW" }, transaction: { price: yardPrice } }, until: purchaseHold };
     }
-    if (/^\/ships\/[^/]+\/(orbit|dock)$/.test(url)) return ok({ data: { nav: { status: "IN_ORBIT" } } });
+    if (/^\/ships\/[^/]+\/(orbit|dock)$/.test(url)) {
+      // The copy follows, as agent-service's does.
+      for (const s of ships) if (url.startsWith(`/ships/${s.symbol}/`)) s.nav.status = url.endsWith("orbit") ? "IN_ORBIT" : "DOCKED";
+      return ok({ data: { nav: { status: "IN_ORBIT" } } });
+    }
     if (/^\/ships\/[^/]+\/navigate$/.test(url)) return ok({ data: { nav: { status: "IN_TRANSIT", route: { arrival: NOW.toISOString() } } } });
     return { status: 500, body: { error: { message: "no other call is allowed" } } };
   };
@@ -148,7 +152,7 @@ describe("the ship order (meta#518)", () => {
   const read = async (): Promise<Read> => (await request(app).get(READ).expect(200)).body as Read;
   const shown = async (over: Record<string, unknown> = {}) => {
     const now = await read();
-    return { shipType: DRONE, yard: "X1-HOME", price: storedPrice, stamp: now.stamp, ...over };
+    return { shipType: DRONE, yard: "X1-T-HOME", price: storedPrice, stamp: now.stamp, ...over };
   };
   const press = async (over: Record<string, unknown> = {}, auth = bearer()) =>
     await request(app).post(CONFIRM).set("Authorization", auth).send(await shown(over));
@@ -190,7 +194,7 @@ describe("the ship order (meta#518)", () => {
     await knob("cycle.overheadHoursPrior", 1);
     await knob("cycle.transactOverheadHoursPrior", 1);
     clock = new FakeClock(NOW);
-    ships = [shipAt("PROBE-1", "X1-HOME", { fuel: 0 })];
+    ships = [shipAt("PROBE-1", "X1-T-HOME", { fuel: 0 })];
     credits = 100_000;
     storedPrice = 8000;
     yardPrice = 8000;
@@ -231,7 +235,7 @@ describe("the ship order (meta#518)", () => {
       await tick();
       expect(yardReads()).toHaveLength(1);
       expect(purchases()).toHaveLength(1);
-      expect(JSON.parse(purchases()[0].body)).toEqual({ shipType: DRONE, waypointSymbol: "X1-HOME" });
+      expect(JSON.parse(purchases()[0].body)).toEqual({ shipType: DRONE, waypointSymbol: "X1-T-HOME" });
       expect(purchases()[0].headers).toMatchObject({ "x-work-kind": "ship", "x-work-cycle": "buy-1" });
       expect(await order()).toMatchObject({ state: "bought", newShip: "SHIP-NEW", newPrice: 8000 });
       expect((await events()).map((e) => e.type)).toEqual(["ship_purchase_confirmed", "ship_purchased"]);
@@ -247,30 +251,30 @@ describe("the ship order (meta#518)", () => {
     });
 
     it("flies the idle ship to the yard, then buys", async () => {
-      ships = [shipAt("PROBE-1", "X1-FAR", { fuel: 0 })];
+      ships = [shipAt("PROBE-1", "X1-T-FAR", { fuel: 0 })];
       await arm(mode);
       expect((await read()).proposal?.buyer).toMatchObject({ state: "goes", shipSymbol: "PROBE-1", scout: true });
       await pressed();
       await tick();
-      expect(await row("PROBE-1")).toMatchObject({ taskKind: "scout", asteroidWaypoint: "X1-HOME" });
+      expect(await row("PROBE-1")).toMatchObject({ taskKind: "scout", asteroidWaypoint: "X1-T-HOME" });
       expect(await order()).toMatchObject({ state: "open", buyer: "PROBE-1" });
       await tick();
       await tick();
       expect(commandsTo("PROBE-1").map((c) => c.url)).toContain("/ships/PROBE-1/navigate");
       expect(purchases()).toEqual([]);
-      ships = [shipAt("PROBE-1", "X1-HOME", { fuel: 0 })];
+      ships = [shipAt("PROBE-1", "X1-T-HOME", { fuel: 0 })];
       await tick();
       expect(purchases()).toHaveLength(1);
       expect((await events()).map((e) => e.type)).toEqual(["ship_purchase_confirmed", "ship_purchase_ship_sent", "ship_purchased"]);
     });
 
     it.each(["working", "manual"])("buys at once beside a %s ship at the yard and sends it nothing", async (how) => {
-      ships = [shipAt("SHIP-1", "X1-HOME", { hold: 15 })];
+      ships = [shipAt("SHIP-1", "X1-T-HOME", { hold: 15 })];
       await new ShipTaskRepo(pool, clock).getOrCreate("SHIP-1");
       await pool.query(
         how === "manual"
           ? "UPDATE ship_task SET manual = true"
-          : "UPDATE ship_task SET task_kind = 'mining', phase = 'EXTRACT', asteroid_waypoint = 'X1-BELT', waiting_until = '2027-01-01'",
+          : "UPDATE ship_task SET task_kind = 'mining', phase = 'EXTRACT', asteroid_waypoint = 'X1-T-ELSEWHERE', waiting_until = '2027-01-01'",
       );
       await arm(mode);
       await pressed();
@@ -280,12 +284,12 @@ describe("the ship order (meta#518)", () => {
     });
 
     it.each(["working", "manual"])("never sends a %s ship to the yard", async (how) => {
-      ships = [shipAt("SHIP-1", "X1-FAR", { hold: 15 })];
+      ships = [shipAt("SHIP-1", "X1-T-FAR", { hold: 15 })];
       await new ShipTaskRepo(pool, clock).getOrCreate("SHIP-1");
       await pool.query(
         how === "manual"
           ? "UPDATE ship_task SET manual = true"
-          : "UPDATE ship_task SET task_kind = 'mining', phase = 'EXTRACT', asteroid_waypoint = 'X1-BELT', waiting_until = '2027-01-01'",
+          : "UPDATE ship_task SET task_kind = 'mining', phase = 'EXTRACT', asteroid_waypoint = 'X1-T-ELSEWHERE', waiting_until = '2027-01-01'",
       );
       await arm(mode);
       expect(await read()).toMatchObject({ pressable: false, blocked: "no-ship", proposal: { buyer: { state: "none", shipSymbol: null } } });
@@ -331,7 +335,7 @@ describe("the ship order (meta#518)", () => {
       await arm("shadow");
       await refused("already-sent", { stamp: "7" });
       await refused("proposal-changed", { shipType: "SHIP_PROBE" });
-      await refused("proposal-changed", { yard: "X1-FAR" });
+      await refused("proposal-changed", { yard: "X1-T-FAR" });
       await refused("price-changed", { price: 7272 });
     });
 
@@ -478,11 +482,11 @@ describe("the ship order (meta#518)", () => {
     });
 
     it("when the sent ship is taken by hand: one flight per order", async () => {
-      ships = [shipAt("PROBE-1", "X1-FAR", { fuel: 0 }), shipAt("PROBE-2", "X1-FAR", { fuel: 0 })];
+      ships = [shipAt("PROBE-1", "X1-T-FAR", { fuel: 0 }), shipAt("PROBE-2", "X1-T-FAR", { fuel: 0 })];
       await arm("live");
       await pressed();
       await tick();
-      const sent = (await order())?.buyer as string;
+      const sent = (await order())?.buyer ?? "";
       await post(`/autopilot/ships/${sent}/manual`).expect(200);
       await buysNothing("ship-lost");
       expect((await events()).filter((e) => e.type === "ship_purchase_ship_sent")).toHaveLength(1);
@@ -648,28 +652,44 @@ describe("the ship order (meta#518)", () => {
     };
 
     it("reads the yard once at a waypoint with one", async () => {
-      await scoutTo("X1-HOME");
+      await scoutTo("X1-T-HOME");
       expect(yardReads()).toHaveLength(1);
     });
 
     it("reads none without the trait", async () => {
       yardTraits = ["MARKETPLACE"];
-      await scoutTo("X1-HOME");
+      await scoutTo("X1-T-HOME");
       expect(yardReads()).toEqual([]);
     });
 
     it("reads only the yard where there is no market", async () => {
       yardTraits = ["SHIPYARD"];
-      await scoutTo("X1-HOME");
+      await scoutTo("X1-T-HOME");
       expect(yardReads()).toHaveLength(1);
-      expect(calls((c) => c.url.startsWith("/waypoints/X1-HOME/market"))).toEqual([]);
+      expect(calls((c) => c.url.startsWith("/waypoints/X1-T-HOME/market"))).toEqual([]);
     });
 
     it("a yard that cannot be read does not hold the scout", async () => {
       yardStatus = 503;
-      await scoutTo("X1-HOME");
+      await scoutTo("X1-T-HOME");
       expect(await row("PROBE-1")).not.toMatchObject({ phase: "SCOUT_REFRESH" });
     });
+  });
+
+  it.each(["", "unclear"])("a Live tick keeps the floor for an order still %s: no task on credits that may be gone", async (state) => {
+    // The floor is one credit above what is left beside the order's limit of 8800.
+    await knob("credit.reserveFloor", 91_201);
+    ships = [{ ...NEW_SHIP, symbol: "SHIP-1" }];
+    if (state !== "") {
+      await pool.query(
+        "INSERT INTO ship_order (id, stamp, state, ship_type, yard, shown_price, asked_at, sent_at, fleet_before) VALUES (1, 1, $1, $2, 'X1-T-HOME', 8000, $3, $3, '{SHIP-1}')",
+        [state, DRONE, NOW]
+      );
+    }
+    await arm("live");
+    await tick();
+    await tick();
+    expect((await row("SHIP-1"))?.asteroidWaypoint ?? null).toBe(state === "" ? "X1-T-BELT" : null);
   });
 
   it("over several hours, one order costs one yard read and one purchase", async () => {
@@ -683,6 +703,6 @@ describe("the ship order (meta#518)", () => {
       await read();
     }
     const gameCalls = calls((c) => c.method === "POST" || c.url.includes("forceRefresh=true")).map((c) => `${c.method} ${c.url}`);
-    expect(gameCalls).toEqual(["GET /waypoints/X1-HOME/shipyard?forceRefresh=true", "POST /ships/purchase"]);
-  });
+    expect(gameCalls).toEqual(["GET /waypoints/X1-T-HOME/shipyard?forceRefresh=true", "POST /ships/purchase"]);
+  }, 60_000);
 });

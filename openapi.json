@@ -2070,6 +2070,42 @@
         "type": "object",
         "additionalProperties": true
       },
+      "ShipBuyer": {
+        "description": "Which ship of ours would be at the yard when the purchase is made.",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "at-yard",
+              "goes",
+              "after-its-stop",
+              "none"
+            ]
+          },
+          "shipSymbol": {
+            "type": "string",
+            "nullable": true
+          },
+          "scout": {
+            "type": "boolean",
+            "description": "The ship does nothing but scout."
+          },
+          "flightHours": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "From where the copy shows it, or from the end of its scout stop; null where no ship can go."
+          }
+        },
+        "required": [
+          "state",
+          "shipSymbol",
+          "scout",
+          "flightHours"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
       "ProposedWork": {
         "description": "The work a ship that does not exist yet would do, as a proposal shows it (meta#518).",
         "properties": {
@@ -2119,7 +2155,7 @@
         "type": "object",
         "additionalProperties": true
       },
-      "ShipProposal": {
+      "ProposedShip": {
         "properties": {
           "shipType": {
             "type": "string"
@@ -2169,6 +2205,14 @@
           "resetAt": {
             "type": "string",
             "description": "The game's predicted next reset, before which the price is earned back."
+          },
+          "priceLimit": {
+            "type": "number",
+            "format": "double",
+            "description": "The most the yard may ask for a press on this price to buy."
+          },
+          "buyer": {
+            "$ref": "#/components/schemas/ShipBuyer"
           }
         },
         "required": [
@@ -2184,7 +2228,9 @@
           "credits",
           "creditsAfter",
           "reserveFloor",
-          "resetAt"
+          "resetAt",
+          "priceLimit",
+          "buyer"
         ],
         "type": "object",
         "additionalProperties": true
@@ -2230,12 +2276,106 @@
         "type": "object",
         "additionalProperties": true
       },
-      "ShipProposalAnswer": {
+      "ShipBlock": {
+        "type": "string",
+        "enum": [
+          "disarmed",
+          "paused",
+          "aborted",
+          "no-ship",
+          "order-open",
+          "outcome-pending"
+        ]
+      },
+      "ShipOrderState": {
+        "type": "string",
+        "enum": [
+          "open",
+          "buying",
+          "unclear",
+          "bought",
+          "not-bought",
+          "refused",
+          "refused-price",
+          "ended"
+        ]
+      },
+      "ShipOrderReason": {
+        "type": "string",
+        "enum": [
+          "interrupted",
+          "too-old",
+          "no-ship",
+          "ship-lost",
+          "not-sold",
+          "reserve-floor",
+          "payback",
+          "reset"
+        ],
+        "description": "Why an `ended` order bought nothing."
+      },
+      "ShipOrderView": {
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/ShipOrderState"
+          },
+          "reason": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShipOrderReason"
+              }
+            ],
+            "nullable": true
+          },
+          "shipType": {
+            "type": "string"
+          },
+          "yard": {
+            "type": "string"
+          },
+          "shownPrice": {
+            "type": "number",
+            "format": "double"
+          },
+          "askedAt": {
+            "type": "string"
+          },
+          "buyer": {
+            "type": "string",
+            "nullable": true,
+            "description": "The ship that was sent to the yard; null where none had to be."
+          },
+          "newPrice": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "The price read at the yard, and once bought the price paid."
+          },
+          "newShip": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "state",
+          "reason",
+          "shipType",
+          "yard",
+          "shownPrice",
+          "askedAt",
+          "buyer",
+          "newPrice",
+          "newShip"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ShipProposalRead": {
         "properties": {
           "proposal": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/ShipProposal"
+                "$ref": "#/components/schemas/ProposedShip"
               }
             ],
             "nullable": true
@@ -2255,14 +2395,42 @@
                 "$ref": "#/components/schemas/NearestShip"
               }
             ],
+            "nullable": true
+          },
+          "stamp": {
+            "type": "string",
+            "description": "Opaque: a press sends it back, and it works once."
+          },
+          "pressable": {
+            "type": "boolean",
+            "description": "True when a press of this proposal would be taken."
+          },
+          "blocked": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShipBlock"
+              }
+            ],
+            "nullable": true
+          },
+          "order": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShipOrderView"
+              }
+            ],
             "nullable": true,
-            "description": "Set with `reserve-floor`, `payback-too-long` and `reset-too-near`."
+            "description": "The last order, whatever became of it."
           }
         },
         "required": [
           "proposal",
           "reason",
-          "nearest"
+          "nearest",
+          "stamp",
+          "pressable",
+          "blocked",
+          "order"
         ],
         "type": "object",
         "additionalProperties": true
@@ -3329,7 +3497,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ShipProposalAnswer"
+                  "$ref": "#/components/schemas/ShipProposalRead"
                 }
               }
             }
@@ -3355,13 +3523,103 @@
             }
           }
         },
-        "description": "The ship the autopilot would have the operator buy (meta#518): of every type with a stored price at a yard in a system\nthe fleet is in, the one that pays its price back soonest by the work it would find free; or `reason` why there is\nnone, with `nearest`, the type that came closest. Worked out on each read from stores only, with no game call, and\nnothing is bought or written. A store that does not answer is the reason `stores-unreadable`.\nPublic, like every read: the caller's header goes nowhere, and reads wait their turn and share an answer. Served only\nwhen the service has a fleet scheduler.",
+        "description": "The ship the autopilot would have the operator buy (meta#518): of every type with a stored price at a yard in a system\nthe fleet is in, the one that pays its price back soonest by the work it would find free; or `reason` why there is\nnone, with `nearest`, the type that came closest. Worked out on each read from stores only, with no game call, and\nnothing is bought; an order still unclear is settled here. A store that does not answer is the reason\n`stores-unreadable`. `proposal.buyer` is the ship that would be at the yard and `proposal.priceLimit` the most a press\non this price pays. `stamp`, `pressable` and `blocked` are for the press; `order` is the last order.\nPublic, like every read: the caller's header goes nowhere, and reads wait their turn and share an answer. Served only\nwhen the service has a fleet scheduler.",
         "tags": [
           "autopilot"
         ],
         "security": [],
         "parameters": [],
         "x-auth": "public"
+      }
+    },
+    "/api/automation/v1/autopilot/ship-proposal/confirm": {
+      "post": {
+        "operationId": "ConfirmShipPurchase",
+        "responses": {
+          "202": {
+            "description": "the order is written; nothing is sent yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShipProposalRead"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "shipType, yard, price and stamp are required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "only an operator may buy a ship",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "the service has no fleet scheduler",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "disarmed, paused, aborted, already-sent, proposal-changed, price-changed or no-ship",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "a store the press reads did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the stored copy does not exist yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "Buys the proposed ship (meta#518). The body is `{ \"shipType\", \"yard\", \"price\", \"stamp\" }`, all from the read, while\nit is `pressable`. It writes an order and sends nothing: the next armed tick sends a ship to the yard where none is\nthere, judges reserve floor, payback and reset again on a price just read, pays at most 10 % above `price`, and\nbuys with one call that nothing repeats. Abort, restart, arming Live, a change of mode and two hours end the order.\nA stamp works once. Operator only, in shadow and live. The 409 messages are the codes: `disarmed`, `paused`,\n`aborted`, `already-sent` (read again; an order is open or its outcome unknown), `proposal-changed`,\n`price-changed`, `no-ship`.",
+        "tags": [
+          "autopilot"
+        ],
+        "security": [
+          {
+            "clerk": [
+              "fleet:control"
+            ]
+          }
+        ],
+        "parameters": [],
+        "x-auth": "fleet:control"
       }
     },
     "/api/automation/v1/autopilot/contracts/{contractId}/accept": {

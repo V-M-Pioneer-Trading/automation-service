@@ -397,6 +397,27 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
     )
   `);
 
+  // The one ship order (meta#518, shipOrder.ts): one row, whose stamp is the turn a press takes and rises over every
+  // reset. `buying` is committed before the one purchase call.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS ship_order (
+      id SMALLINT PRIMARY KEY CHECK (id = 1),
+      stamp INTEGER NOT NULL,
+      state TEXT NOT NULL,
+      ship_type TEXT NOT NULL,
+      yard TEXT NOT NULL,
+      shown_price INTEGER NOT NULL,
+      buyer TEXT,
+      actor TEXT,
+      asked_at TIMESTAMPTZ NOT NULL,
+      sent_at TIMESTAMPTZ,
+      fleet_before TEXT[],
+      new_ship TEXT,
+      new_price INTEGER,
+      reason TEXT
+    )
+  `);
+
   // A construction site as a project (meta#588, construction.ts): the operator's number of ships per system, and each
   // supplied count with the times of the site reads that first and last showed it. Both go on a game reset.
   await pool.query(`

@@ -1,4 +1,4 @@
-import { Controller, Extension, Get, Path, Post, Query, Request, Response, Route, Tags } from "@tsoa/runtime";
+import { Controller, Extension, Get, Path, Post, Query, Request, Response, Route, Tags, SuccessResponse } from "@tsoa/runtime";
 import type { Request as ExpressRequest, Response as ExpressResponse } from "express";
 import { actorOf, kindOf } from "@v-m-pioneer-trading/clerk-client";
 import { SCOPE_FLEET_CONTROL } from "../auth";
@@ -10,7 +10,7 @@ import { logFailure } from "../failureDetail";
 import { handControlVerdict } from "../handControl";
 import { dropManualTask } from "../manualTaskDrop";
 import type { NegotiateAnswer, NextContract } from "../nextContract";
-import type { ShipProposalAnswer } from "../shipProposal";
+import type { ShipProposalRead } from "../shipOrder";
 import { PressBusy, PressRefusal } from "../press";
 import { loadedRoutines, type LoadedRoutine } from "../routine";
 import { confirmedCycleOf, pauseStateOf, type ConfirmedCycleState, type PauseState } from "../pauseState";
@@ -408,7 +408,9 @@ export class AutopilotController extends Controller {
    * The ship the autopilot would have the operator buy (meta#518): of every type with a stored price at a yard in a system
    * the fleet is in, the one that pays its price back soonest by the work it would find free; or `reason` why there is
    * none, with `nearest`, the type that came closest. Worked out on each read from stores only, with no game call, and
-   * nothing is bought or written. A store that does not answer is the reason `stores-unreadable`.
+   * nothing is bought; an order still unclear is settled here. A store that does not answer is the reason
+   * `stores-unreadable`. `proposal.buyer` is the ship that would be at the yard and `proposal.priceLimit` the most a press
+   * on this price pays. `stamp`, `pressable` and `blocked` are for the press; `order` is the last order.
    * Public, like every read: the caller's header goes nowhere, and reads wait their turn and share an answer. Served only
    * when the service has a fleet scheduler.
    */
@@ -416,12 +418,55 @@ export class AutopilotController extends Controller {
   @Get("ship-proposal")
   @Response<ErrorBody>(404, "the service has no fleet scheduler")
   @Response<ErrorBody>(503, "too many reads are waiting: Retry-After says when to ask again")
-  public async shipProposal(@Request() req: ExpressRequest): Promise<ShipProposalAnswer> {
+  public async shipProposal(@Request() req: ExpressRequest): Promise<ShipProposalRead> {
     this.setHeader("Cache-Control", "no-store");
     // Never null here: the route is not registered without a scheduler (server.ts).
-    const proposal = autopilotOf(req).shipProposal;
-    if (proposal === null) throw new HttpError(404, "not found");
-    return await readQueuesOf(req).shipProposal.shared(goneOf(req), proposal);
+    const { shipOrder } = autopilotOf(req);
+    if (shipOrder === null) throw new HttpError(404, "not found");
+    return await readQueuesOf(req).shipProposal.shared(goneOf(req), () => shipOrder.read());
+  }
+
+  /**
+   * Buys the proposed ship (meta#518). The body is `{ "shipType", "yard", "price", "stamp" }`, all from the read, while
+   * it is `pressable`. It writes an order and sends nothing: the next armed tick sends a ship to the yard where none is
+   * there, judges reserve floor, payback and reset again on a price just read, pays at most 10 % above `price`, and
+   * buys with one call that nothing repeats. Abort, restart, arming Live, a change of mode and two hours end the order.
+   * A stamp works once. Operator only, in shadow and live. The 409 messages are the codes: `disarmed`, `paused`,
+   * `aborted`, `already-sent` (read again; an order is open or its outcome unknown), `proposal-changed`,
+   * `price-changed`, `no-ship`.
+   */
+  @Extension("x-auth", SCOPE_FLEET_CONTROL)
+  @Post("ship-proposal/confirm")
+  @SuccessResponse(202, "the order is written; nothing is sent yet")
+  @Response<ErrorBody>(400, "shipType, yard, price and stamp are required")
+  @Response<ErrorBody>(403, "only an operator may buy a ship")
+  @Response<ErrorBody>(404, "the service has no fleet scheduler")
+  @Response<ErrorBody>(409, "disarmed, paused, aborted, already-sent, proposal-changed, price-changed or no-ship")
+  @Response<ErrorBody>(502, "a store the press reads did not answer")
+  @Response<ErrorBody>(503, "the stored copy does not exist yet")
+  public async confirmShipPurchase(@Request() req: ExpressRequest): Promise<ShipProposalRead> {
+    const res = req.res as ExpressResponse;
+    if (kindOf(res) !== "operator") throw new HttpError(403, "only an operator may buy a ship");
+    const { shipType, yard, price, stamp } = (req.body ?? {}) as { shipType?: unknown; yard?: unknown; price?: unknown; stamp?: unknown };
+    if (
+      typeof shipType !== "string" ||
+      shipType === "" ||
+      typeof yard !== "string" ||
+      yard === "" ||
+      typeof price !== "number" ||
+      !Number.isInteger(price) ||
+      price <= 0 ||
+      typeof stamp !== "string"
+    ) {
+      throw new HttpError(400, "shipType, yard, price and stamp are required");
+    }
+    this.setHeader("Cache-Control", "no-store");
+    // Never null here: the route is not registered without a scheduler (server.ts).
+    const { shipOrder, lifecycle } = autopilotOf(req);
+    if (shipOrder === null) throw new HttpError(404, "not found");
+    const read = await answering(() => shipOrder.press({ shipType, yard, price, stamp }, actorOf(res), (fn) => lifecycle.exclusive(fn)));
+    this.setStatus(202);
+    return read;
   }
 
   /**

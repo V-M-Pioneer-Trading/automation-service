@@ -8,6 +8,7 @@ import type { ConstructionPhase, ContractPhase, MiningPhase, ScoutPhase, ShipTas
 import { idleTask } from "./shipTaskRepo";
 import type { PurchaseGuard, TaskContext, TickResult } from "./taskFsm";
 import { sellsFuel, storedSellsFuel } from "./refuelPoints";
+import { placeAt, readYard } from "./yardRead";
 import { backToTravel, dockIfNeeded, hasPrices, isAt, PHASE_AFTER_WAIT, readMarketHere, refuelShip, requireTarget, resolveWaitIfElapsed, tankIsFull, travelTo, withPhase } from "./taskFsm";
 
 /**
@@ -152,6 +153,12 @@ const readMarket: Run = async (ctx, kind, target) => {
   if (docking !== null) return stay(docking);
   const elsewhere = await backToTravel(ctx, place, BACK_TO_MARKET[kind], kind);
   if (elsewhere !== null) return stay(elsewhere);
+  const here = await placeAt(clients, place);
+  // meta#518: a yard without a market has nothing else to read.
+  if (!here.market && ship.nav.waypointSymbol === place) {
+    await readYard(clients, place);
+    return { finished: true, result: { task, event: `${kind}_yard_read`, detail: { shipSymbol: task.shipSymbol, waypoint: place } } };
+  }
   // Already docked at a marketplace: the cheapest possible moment to top up, where the stored row shows FUEL.
   // A failed stored read is no reason to wait, unlike in `refuelIfNeeded`: the read below decides (meta#394).
   const short = !tankIsFull(ship);
@@ -166,6 +173,7 @@ const readMarket: Run = async (ctx, kind, target) => {
     : ship.nav.waypointSymbol === place
       ? { marketsUnpriced: [place] }
       : {};
+  if (here.yard && ship.nav.waypointSymbol === place) await readYard(clients, place);
   return {
     finished: true,
     result: {

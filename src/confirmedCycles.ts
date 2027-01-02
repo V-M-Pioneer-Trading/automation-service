@@ -11,6 +11,7 @@
  * - `bought_cycle`: the identity a purchase was sent for, written before the send.
  */
 import type { Pool, PoolClient } from "pg";
+import type { AutopilotMode } from "./autopilotState";
 import type { Clock } from "./clock";
 import { EventLog } from "./eventLog";
 import { ShipTaskRepo, type TaskKind } from "./shipTaskRepo";
@@ -27,6 +28,17 @@ export interface PressIdentity {
 /** The register of running cycles: ship to the cycle identity its press started. */
 export class ConfirmedCycles {
   private readonly running = new Map<string, { cycle: string; press: PressIdentity | null }>();
+  // The open ship order (meta#518), kept here because it ends where the cycles do: abort, arming Live, a restart.
+  private order: { stamp: number; mode: AutopilotMode } | null = null;
+
+  openOrder(stamp: number, mode: AutopilotMode): void {
+    this.order = { stamp, mode };
+  }
+
+  /** False once the process restarted, aborted or armed Live, and under another mode than the press was made in. */
+  orderAlive(stamp: number, mode: AutopilotMode | null): boolean {
+    return this.order?.stamp === stamp && this.order.mode === mode;
+  }
 
   start(shipSymbol: string, cycle: string, press: PressIdentity | null = null): void {
     this.running.set(shipSymbol, { cycle, press });
@@ -44,6 +56,7 @@ export class ConfirmedCycles {
   }
 
   clear(): void {
+    this.order = null;
     this.running.clear();
   }
 }

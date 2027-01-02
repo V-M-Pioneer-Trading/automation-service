@@ -82,6 +82,9 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `autopilotState.ts` | In-memory status/mode, read synchronously by every tick. Changed only through `AutopilotLifecycle` | nothing |
 | `autopilotLifecycle.ts` | `AutopilotLifecycle`: every arm/pause/abort and the boot restore, serialized and persisted; `AutopilotStateRepo` (owns `autopilot_state`); the pure restart rule `restoredAfterRestart` | autopilotState, eventLog, anomaly (repo), transaction |
 | `shipProposal.ts` | The ship worth buying (meta#518): `readShipProposal`, a read of stores only, nothing written. Yards in the systems of the copy's ships; targets held by tasks, then by each idle ship (`Planner.holdNextTarget`); each offer scored by `Planner.newShipWork`. Both choose through `Planner.freeChoice`, which runs `scoreKinds` and `chooseTarget` with scouting left out. Which kind can justify a ship is `EARNS` in `planner.ts`: **the change that starts a kind switches it on there** and scores it in `scoreKinds`/`chooseTarget` (a new field of `ScoredKinds` does not compile until `freeChoice` names it) | planner, scoring, repos, gameClients |
+| `shipOrder.ts` | `ShipOrderKeeper` (meta#518): the `ship_order` row, the read with its additions, the press, the tick's part and the one `purchaseShip`. See "Buying a ship" | shipProposal, shipDetour, planner, confirmedCycles, contractRepo, eventLog, gameClients, reconcileSettle, tradeNote (`isSurelyRefused`) |
+| `shipDetour.ts` | `chooseDetour`: which ship goes to a waypoint, for the next contract (meta#511) and the ship order (meta#518). Pure but for the planner | planner, shipCapability, shipTaskRepo |
+| `yardRead.ts` | A scout's one forced shipyard read (meta#518), and what the stored waypoint says is there | gameClients, refuelPoints |
 | `readQueue.ts` | `ReadQueue` and `readQueues()`: the limit of the public reads of our database (meta#533), one at a time, `MAX_WAITING_READS` waiting, else 503; `shared` for the list reads | nothing |
 | `handControl.ts` | `handControlVerdict`: the one copy of the hand-control rule (meta#191). `GET .../autopilot/ships/:s/hand-control` answers it; fleet-service and agent-service refuse an operator's hand action by that answer instead of restating the rule. Pure | autopilotState (types only) |
 | `confirmedCycles.ts` | Confirmed cycles (meta#484): the in-memory register of running ones, every write of the row's three columns, `cycle_confirmed`, `cycle_ended`, the evaluation's stamp. See "Confirmed cycles" | eventLog, clock |
@@ -572,11 +575,30 @@ for callers who look there first.
 - **The detour** (`detour`, no ship at a faction waypoint): an ordinary scout task, so no new kind or phase; targets
   are faction waypoints with a marketplace, not refused in the last hour. A scout heading to one is awaited; else the
   nearest scout (on a scout task, or idle and pinned to scouting or able to do nothing else), a busy one remembered in
-  memory until its stop ends; else the nearest idle ship with no pin or pinned to scouting. In shadow only a confirmed
+  memory until its stop ends; else the nearest idle ship with no pin or pinned to scouting. The choice is `chooseDetour`
+  (`shipDetour.ts`), shared with the ship order. In shadow only a confirmed
   cycle's scout counts as moving; anything else is `needs-detour`. The way is judged by `Planner.nearestScout`
   (reachable with a way out, reserve floor, held after refusals; not the scout value knobs), from stored waypoints and
   markets only. `FleetScheduler.sendOnDetour` writes it under the row lock: armed Live, not manual, idle, pin.
 - Events are `negotiation_*`, not `contract_*`: that prefix counts as task progress (`fleetEvents.ts`).
+
+## Buying a ship (meta#518)
+
+- **One path buys a ship:** `ShipOrderKeeper.buy`. The press writes the order on the lifecycle queue and sends nothing.
+- **Never twice.** One row (`ship_order`, not emptied at a universe reset, its `stamp` only rises). `state = 'buying'` is
+  committed before `purchaseShip`, then status, mode, the register and `loop.stopped` are read with **no await** before
+  the call. Nothing retries. Only `isSurelyRefused` reads as refused; all else is `unclear`, as is a `buying` row found
+  later. Both settle (tick, read, press; also while aborted) once a reconcile is past the call (`isUnreconciled`) by
+  comparing ship symbols with `fleet_before`; nothing is sent.
+- **Alive is memory** (`ConfirmedCycles.openOrder`): `clear()` (abort, arm Live), a restart and a change of mode end an
+  open order; so do `ORDER_TTL_MS` (2 h) from the press. A dead open row reads `ended`.
+- **No credits twice.** While `buying`/`unclear`, `priceLimitOf(shown_price)` is in `committedSpend`. An open order reserves
+  nothing; at the yard the floor is judged on the credits left after the committed spend.
+- **The tick** (armed, before replan and walk, its own unit) reads nothing without an open order. A ship at the yard,
+  any, is never commanded; while the order stays open an idle one of them is left out of the walk (`detoured`). One
+  flight per order, by `sendOnDetour`; in shadow it is a confirmed cycle started in the same transaction.
+- A failed yard read or store keeps the order open and waits `YARD_RETRY_MS` (memory).
+- **Game calls:** read, press and wait none; an order costs one yard read and one purchase.
 
 ## Confirmed cycles (meta#484)
 

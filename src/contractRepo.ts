@@ -3,7 +3,7 @@ import type { Clock } from "./clock";
 import type { SeenPrice } from "./contractFigures";
 import type { Contract, ShipSnapshot } from "./gameClients";
 import { legFuel } from "./routeCost";
-import { committedContractSpend, paymentAhead } from "./scoring";
+import { committedContractSpend, paymentAhead, priceLimitOf } from "./scoring";
 import type { RestFigures } from "./contractFigures";
 import { CONSTRUCTION_BUYING, NO_OPEN_PURCHASE, openBuySpend, TRADE_BUYING } from "./tradeNote";
 
@@ -319,6 +319,9 @@ export class ContractRepo {
   ): Promise<number> {
     // meta#606: the money of an open purchase is held back too, whoever's it is.
     let open = await openBuySpend(this.pool, fleet.map((s) => s.symbol));
+    // meta#518: a ship purchase whose answer is still out may have taken up to its price limit.
+    const ordered = await this.pool.query<{ shown_price: number }>("SELECT shown_price FROM ship_order WHERE state IN ('buying', 'unclear')");
+    open += ordered.rows.reduce((sum, row) => sum + priceLimitOf(row.shown_price), 0);
     if (fleet.length === 0) return open;
     const ships = new Map(fleet.map((s) => [s.symbol, s]));
     // meta#589: what the construction cycles have still to buy.
