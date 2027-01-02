@@ -11,6 +11,7 @@ import { handControlVerdict } from "../handControl";
 import { dropManualTask } from "../manualTaskDrop";
 import type { NegotiateAnswer, NextContract } from "../nextContract";
 import { PressBusy, PressRefusal } from "../press";
+import { loadedRoutines, type LoadedRoutine } from "../routine";
 import { confirmedCycleOf, pauseStateOf, type ConfirmedCycleState, type PauseState } from "../pauseState";
 import { cannotDo, unableOf, type UnableKind } from "../shipCapability";
 import type { ShipSnapshot } from "../gameClients";
@@ -39,6 +40,10 @@ export interface ShipTaskChange extends ShipTaskRow {
 // when the ship can do all, when the copy has no answer for it or when the copy could not be read.
 export interface ShipTask extends ShipTaskChange {
   unable: UnableKind[];
+}
+
+export interface RoutinesAnswer {
+  routines: LoadedRoutine[];
 }
 
 export interface ShipTasksAnswer {
@@ -138,6 +143,8 @@ const SHIP_SYMBOL_PATTERN = /^[A-Z0-9][A-Z0-9-]{0,63}$/;
 /** The kinds of work a ship can be pinned to (meta#192): the planner's own, on the wire as stored. "trade" is not one: nothing assigns it. */
 const PINNABLE_KINDS: readonly TaskKind[] = ["mining", "contract", "scout"];
 const isPinnableKind = (kind: unknown): kind is TaskKind => PINNABLE_KINDS.some((k) => k === kind);
+/** A press confirms a construction cycle too (meta#589), which no ship is pinned to. */
+const isConfirmableKind = (kind: unknown): kind is TaskKind => kind === "construction" || isPinnableKind(kind);
 
 /**
  * The autopilot lifecycle. Reads are public (routePolicy in auth.ts: the
@@ -162,6 +169,17 @@ export class AutopilotController extends Controller {
     // A failed restore leaves the process disarmed, and that is what it reports.
     await lifecycle.restored.catch(() => undefined);
     return { status: state.getStatus(), mode: state.getMode() };
+  }
+
+  /**
+   * The routines the service has loaded (meta#628): what a ship of each kind of work does in one cycle. A task's
+   * `phase` is the name of an action step of its kind's routine. A decision whose last case leads back to an earlier
+   * step is a loop, and its first case names the condition that ends it. Answers from memory: no store, no game call.
+   */
+  @Extension("x-auth", "public")
+  @Get("routines")
+  public routines(): RoutinesAnswer {
+    return { routines: loadedRoutines() };
   }
 
   /** Arms the autopilot. The body is `{ "mode": "live" | "shadow" }`, live when absent. */
@@ -241,7 +259,9 @@ export class AutopilotController extends Controller {
    * `ship_manual_control_taken`). In live mode or a confirmed cycle the autopilot also takes a ship itself, after five
    * refusals (`denied`) in a row of the ship's own action: `ship_manual_control_taken` then carries
    * `actor: "system:autopilot"` and `reason: "repeated_denied"`, and only an operator hands the ship back. It also takes a
-   * ship whose purchase or sale stayed unclear for 30 minutes (meta#606): `reason: "trade_unclear"`.
+   * ship whose purchase or sale stayed unclear for 30 minutes (meta#606): `reason: "trade_unclear"`, and one that leaves a
+   * construction site with material aboard (meta#589): `reason: "construction_leftover"`; and one whose needed refuel is
+   * refused (meta#634): `reason: "refuel_refused"`.
    */
   @Extension("x-auth", SCOPE_FLEET_CONTROL)
   @Post("ships/{shipSymbol}/manual")
@@ -337,7 +357,7 @@ export class AutopilotController extends Controller {
     if (kindOf(res) !== "operator") throw new HttpError(403, "only an operator may confirm a cycle");
     if (!SHIP_SYMBOL_PATTERN.test(shipSymbol)) throw new HttpError(400, "shipSymbol is not a ship symbol");
     const { kind, target, proposal, stamp } = (req.body ?? {}) as { kind?: unknown; target?: unknown; proposal?: unknown; stamp?: unknown };
-    if (!isPinnableKind(kind) || typeof target !== "string" || target === "" || typeof proposal !== "boolean" || typeof stamp !== "string") {
+    if (!isConfirmableKind(kind) || typeof target !== "string" || target === "" || typeof proposal !== "boolean" || typeof stamp !== "string") {
       throw new HttpError(400, "kind, target, proposal and stamp are required");
     }
     const deps = autopilotOf(req);

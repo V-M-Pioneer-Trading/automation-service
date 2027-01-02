@@ -27,7 +27,7 @@
  * something to leave lying around.
  */
 export const TASK_EVENT_PREDICATE =
-  "(type LIKE 'mining\\_%' OR type LIKE 'contract\\_%' OR type LIKE 'scout\\_%')";
+  "(type LIKE 'mining\\_%' OR type LIKE 'contract\\_%' OR type LIKE 'scout\\_%' OR (type LIKE 'construction\\_%' AND type NOT IN ('construction_ships_changed', 'construction_ended')))";
 
 /**
  * A dispatched action failed.
@@ -44,12 +44,12 @@ export const ACTION_ERROR_PREDICATE = "type IN ('mining_tick_error', 'mining_tas
 /**
  * Credits actually arrived.
  *
- * Mining earns on a sell. Contracts earn twice — an advance when the contract is
+ * Mining and siphoning (meta#515) earn on a sell. Contracts earn twice — an advance when the contract is
  * accepted and the balance when it is fulfilled — and neither is a sell, which
  * is why a fleet running contracts profitably used to read as "no earnings".
  */
 export const EARNING_EVENT_PREDICATE =
-  "type IN ('mining_sell', 'contract_sell', 'contract_accepted', 'contract_fulfilled')";
+  "type IN ('mining_sell', 'siphon_sell', 'contract_sell', 'contract_accepted', 'contract_fulfilled')";
 
 /**
  * What the operator last said they wanted. Not a thing the fleet did — a thing
@@ -88,6 +88,12 @@ export const REPEATED_DENIED_ANOMALY = "repeated_denied";
 /** What the fleet scheduler logs when an unclear trade is still open after its limit (meta#606), and the anomaly from it. */
 export const TRADE_UNCLEAR_EVENT = "trade_unclear_limit";
 export const TRADE_UNCLEAR_ANOMALY = "trade_unclear";
+
+/** A ship handed to the operator because a refuel it needs is refused (meta#634): event and anomaly share the word. */
+export const REFUEL_REFUSED = "refuel_refused";
+
+/** A ship handed to the operator with a site's material aboard (meta#589), and the anomaly from it: event and anomaly share the word. */
+export const CONSTRUCTION_LEFTOVER = "construction_leftover";
 
 /**
  * Event types that stored raw error text as `detail.message` before #45: the

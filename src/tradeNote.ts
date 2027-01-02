@@ -11,7 +11,8 @@ import type { Pool, PoolClient } from "pg";
 import { UpstreamCallError, type ShipSnapshot } from "./gameClients";
 import { isUnreconciled } from "./reconcileSettle";
 
-export type TradeAction = "buy" | "sell";
+/** `supply`: goods given to a construction site (meta#589). No money, but its answer gets lost the same way. */
+export type TradeAction = "buy" | "sell" | "supply";
 
 export interface TradeNote {
   action: TradeAction;
@@ -94,6 +95,9 @@ export async function listTradeNotes(db: Db): Promise<{ shipSymbol: string; note
   return rows.map((r) => ({ shipSymbol: r.ship_symbol, note: r.trade_note }));
 }
 
+/** The phases in which a construction task's units are still to be paid. */
+export const CONSTRUCTION_BUYING: readonly string[] = ["CONSTRUCTION_TRAVEL_TO_MARKET", "CONSTRUCTION_BUY"];
+
 /**
  * The money of the unclear purchases, for the reserve floor: the stored balance may not have paid them yet. An answered
  * purchase is paid from the balance already, though its note stays open until the ship's next step. A purchase with
@@ -104,14 +108,16 @@ export async function openBuySpend(db: Db, reserved: readonly string[] = []): Pr
   const { rows } = await db.query<{ spend: string | number }>(
     `SELECT COALESCE(SUM((t.trade_note->>'units')::float8 * COALESCE(
               (t.trade_note->>'price')::float8,
-              (c.total_payment - c.expected_profit) / NULLIF(c.units_required, 0),
+              ((CASE WHEN c.rest_units IS NULL THEN c.total_payment ELSE COALESCE(c.on_fulfilled, c.total_payment) END) - c.expected_profit)
+                / NULLIF(COALESCE(NULLIF(c.rest_units, 0), c.units_required), 0),
               0)), 0) AS spend
        FROM ship_task t LEFT JOIN contract c ON c.contract_id = t.trade_note->>'contractId'
       WHERE t.trade_note->>'action' = 'buy'
         AND NOT (t.trade_note->>'answered')::boolean
         AND NOT (t.ship_symbol = ANY($1) AND t.task_kind = 'contract' AND t.phase <> 'CONTRACT_FULFILL'
-                 AND c.status IS NOT DISTINCT FROM 'assigned' AND t.contract_id IS NOT DISTINCT FROM c.contract_id)`,
-    [[...reserved]]
+                 AND c.status IS NOT DISTINCT FROM 'assigned' AND t.contract_id IS NOT DISTINCT FROM c.contract_id)
+        AND NOT (t.ship_symbol = ANY($1) AND t.task_kind = 'construction' AND t.phase = ANY($2))`,
+    [[...reserved], CONSTRUCTION_BUYING]
   );
   return Number(rows[0].spend);
 }

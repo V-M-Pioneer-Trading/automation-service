@@ -9,6 +9,7 @@ import type { Recorded } from "./stubServers";
 export const SHIP = "MINING-1";
 export const MARKET = "X1-TEST-MARKET";
 export const BELT = "X1-TEST-BELT";
+export const GIANT = "X1-TEST-GIANT";
 export const DEST = "X1-TEST-DEST";
 export const CONTRACT = "cmcontract0000000000000001";
 export const T0 = new Date("2026-01-01T00:00:00Z");
@@ -49,6 +50,21 @@ export interface Fault {
   body?: unknown;
 }
 
+/** A market selling IRON_ORE (meta#607): what the game asks there, and the row the store still has of it. */
+export interface WorldMarket {
+  symbol: string;
+  x: number;
+  /** What a unit costs on the spot, and what each purchase adds to it. */
+  price: number;
+  rise: number;
+  stored: number;
+  readAt: string;
+  /** What it buys; unset, IRON_ORE. */
+  goods?: string[];
+  /** It sells no FUEL. */
+  noFuel?: boolean;
+}
+
 export interface Answer {
   status: number;
   body: unknown;
@@ -76,6 +92,34 @@ export class World {
   lastReconciledAt: string = T0.toISOString();
   /** The stored contracts cannot be read (meta#601). */
   contractsUnread = false;
+  /** Set: a gas giant is listed (meta#515). What each siphon yields, in order; then hydrogen to a full hold. */
+  gasGiant = false;
+  readonly siphonYields: { symbol: string; units: number }[] = [];
+  /** The construction site at `DEST` (meta#589), as the game has it; null: none. */
+  site: { isComplete: boolean; materials: { tradeSymbol: string; required: number; fulfilled: number }[] } | null = null;
+  /** What navigation-service's store has of it; a supply hands its answer over unless `handOverLost`. */
+  storedSite: { isComplete: boolean; readAt: string; materials: { tradeSymbol: string; required: number; fulfilled: number }[] } | null = null;
+  handOverLost = false;
+  /** As navigation-service's store: it ends the waypoint's flag in the transaction that stores a complete site. */
+  private get underConstruction(): boolean {
+    return this.site !== null && this.storedSite?.isComplete !== true;
+  }
+  /** Units the site took, whatever was answered. */
+  unitsSupplied = 0;
+  /** Reads the site into the store, as navigation-service's refresh does. */
+  readSite(): void {
+    if (this.site !== null) this.storedSite = { ...structuredClone(this.site), readAt: this.clock.now().toISOString() };
+  }
+  setSite(required: number, fulfilled = 0): void {
+    this.site = { isComplete: false, materials: [{ tradeSymbol: "IRON_ORE", required, fulfilled }] };
+    this.readSite();
+  }
+  /** `MARKET` first; a test adds more, or changes its prices. */
+  readonly markets: WorldMarket[] = [{ symbol: MARKET, x: 0, price: 10, rise: 0, stored: 10, readAt: T0.toISOString() }];
+  /** The markets show no price for the good, on the spot or stored. */
+  unpriced = false;
+  /** Live market reads, in order: each is one game call. */
+  readonly freshReads: string[] = [];
   /** The market's trade volume for IRON_ORE; unset, the stored row shows none. */
   volume: number | undefined;
   credits = 1_000_000;
@@ -119,6 +163,13 @@ export class World {
   load(ship: WorldShip, units: number): void {
     ship.cargo.units = units;
     ship.cargo.inventory = units > 0 ? [{ symbol: "IRON_ORE", units }] : [];
+  }
+  /** `units` of one good more, or less, beside the others aboard. */
+  private add(ship: WorldShip, symbol: string, units: number): void {
+    const held = ship.cargo.inventory.find((i) => i.symbol === symbol)?.units ?? 0;
+    const others = ship.cargo.inventory.filter((i) => i.symbol !== symbol);
+    ship.cargo.inventory = held + units > 0 ? [...others, { symbol, units: held + units }] : others;
+    ship.cargo.units = ship.cargo.inventory.reduce((sum, i) => sum + i.units, 0);
   }
   /** The next call of `action` is answered only after the returned release. */
   hold(action: string): () => void {
@@ -164,7 +215,7 @@ export class World {
 
   private play(req: Recorded, url: string): Answer {
     const ok = (body: unknown) => ({ status: 200, body });
-    const sent = (req.body.length > 0 ? JSON.parse(req.body) : {}) as { units?: number; waypointSymbol?: string; shipSymbol?: string };
+    const sent = (req.body.length > 0 ? JSON.parse(req.body) : {}) as { units?: number; waypointSymbol?: string; shipSymbol?: string; tradeSymbol?: string; symbol?: string };
     for (const { nav } of this.ships.values()) {
       if (nav.status === "IN_TRANSIT" && this.clock.now() >= new Date(nav.route.arrival)) nav.status = "IN_ORBIT";
     }
@@ -180,15 +231,39 @@ export class World {
     if (url === "/systems/X1-TEST/waypoints") {
       return ok({
         data: [
-          { symbol: MARKET, type: "PLANET", x: 0, y: 0, traits: [{ symbol: "MARKETPLACE" }] },
+          ...this.markets.map((m) => ({ symbol: m.symbol, type: "PLANET", x: m.x, y: 0, traits: [{ symbol: "MARKETPLACE" }] })),
           { symbol: BELT, type: this.fieldType, x: 10, y: 0, traits: [] },
-          { symbol: DEST, type: "PLANET", x: 20, y: 0, traits: [] },
+          ...(this.gasGiant ? [{ symbol: GIANT, type: "GAS_GIANT", x: 30, y: 0, traits: [] }] : []),
+          { symbol: DEST, type: "JUMP_GATE", x: 20, y: 0, traits: [], isUnderConstruction: this.underConstruction },
         ],
       });
     }
-    const market = { symbol: MARKET, exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 50, purchasePrice: 10, ...(this.volume === undefined ? {} : { tradeVolume: this.volume }) }] };
-    if (url.startsWith("/waypoints/")) return ok(market);
-    if (url === "/systems/X1-TEST/markets") return ok({ systemSymbol: "X1-TEST", markets: [market] });
+    const row = (m: WorldMarket) => ({
+      symbol: m.symbol,
+      readAt: m.readAt,
+      exchange: m.noFuel === true ? [] : [{ symbol: "FUEL" }],
+      tradeGoods: this.unpriced
+        ? []
+        : (m.goods ?? ["IRON_ORE"]).map((symbol) => ({ symbol, sellPrice: 50, purchasePrice: m.stored, ...(this.volume === undefined ? {} : { tradeVolume: this.volume }) })),
+    });
+    if (url === `/waypoints/${DEST}/construction/refresh`) {
+      if (this.site !== null && !this.underConstruction) return { status: 409, body: { error: { message: "The stored waypoint is not under construction." } } };
+      this.readSite();
+    }
+    if (url === `/waypoints/${DEST}/construction` || url === `/waypoints/${DEST}/construction/refresh`) {
+      return ok({ symbol: DEST, site: this.storedSite });
+    }
+    if (url.startsWith("/waypoints/")) {
+      const symbol = url.split("/")[2];
+      const market = this.markets.find((m) => m.symbol === symbol) ?? this.markets[0];
+      if (req.url.includes("forceRefresh=true")) {
+        this.freshReads.push(symbol);
+        market.stored = market.price;
+        market.readAt = this.clock.now().toISOString();
+      }
+      return ok(row(market));
+    }
+    if (url === "/systems/X1-TEST/markets") return ok({ systemSymbol: "X1-TEST", markets: this.markets.map(row) });
     if (url === "/copy/reconcile") return ok({ lastReconciledAt: T0.toISOString() });
     const contract = /^\/contracts\/([^/]+)\/(\w+)$/.exec(url);
     if (contract !== null) return this.playContract(contract[1], contract[2], sent);
@@ -223,11 +298,29 @@ export class World {
     return ok({ agent: { credits: 1_000_000 }, contract });
   }
 
-  private playShip(ship: WorldShip, action: string, sent: { units?: number; waypointSymbol?: string }): Answer {
+  private playSupply(ship: WorldShip, sent: { units?: number; waypointSymbol?: string; tradeSymbol?: string }): Answer {
+    const units = sent.units ?? 0;
+    const material = this.site?.materials.find((m) => m.tradeSymbol === sent.tradeSymbol);
+    const aboard = ship.cargo.inventory.find((i) => i.symbol === sent.tradeSymbol)?.units ?? 0;
+    const there = ship.nav.waypointSymbol === sent.waypointSymbol && ship.nav.status === "DOCKED";
+    if (this.site === null || material === undefined || !there || units <= 0 || units > aboard || material.fulfilled + units > material.required) {
+      return { status: 400, body: { error: { message: "refused" } } };
+    }
+    material.fulfilled += units;
+    this.unitsSupplied += units;
+    this.site.isComplete = this.site.materials.every((m) => m.fulfilled >= m.required);
+    this.load(ship, ship.cargo.units - units);
+    if (!this.handOverLost) this.readSite();
+    return { status: 201, body: { data: { cargo: ship.cargo, construction: structuredClone(this.site) } } };
+  }
+
+  private playShip(ship: WorldShip, action: string, sent: { units?: number; waypointSymbol?: string; tradeSymbol?: string; symbol?: string }): Answer {
     const ok = (body: unknown) => ({ status: 200, body });
     const { nav } = ship;
     const soon = () => new Date(this.clock.now().getTime() + 1000).toISOString();
     switch (action) {
+      case "construction/supply":
+        return this.playSupply(ship, sent);
       case "orbit":
         nav.status = "IN_ORBIT";
         return ok({ data: { nav } });
@@ -256,15 +349,24 @@ export class World {
       case "extract/survey":
         this.load(ship, ship.cargo.capacity);
         return ok({ data: { extraction: { yield: { symbol: "IRON_ORE", units: ship.cargo.capacity } }, cooldown: { expiration: soon() } } });
+      case "siphon": {
+        const got = this.siphonYields.shift() ?? { symbol: "LIQUID_HYDROGEN", units: ship.cargo.capacity - ship.cargo.units };
+        this.add(ship, got.symbol, got.units);
+        return ok({ data: { siphon: { yield: got }, cooldown: { expiration: soon() } } });
+      }
       case "sell":
-        this.load(ship, ship.cargo.units - (sent.units ?? 0));
+        this.add(ship, sent.symbol ?? "IRON_ORE", -(sent.units ?? 0));
         this.unitsSold += sent.units ?? 0;
         return ok({ data: { transaction: { totalPrice: (sent.units ?? 0) * 50 } } });
-      case "purchase":
+      case "purchase": {
         this.load(ship, ship.cargo.units + (sent.units ?? 0));
         this.unitsBought += sent.units ?? 0;
-        if (this.chargesPurchases) this.credits -= (sent.units ?? 0) * 10;
-        return ok({ data: { transaction: { totalPrice: (sent.units ?? 0) * 10 } } });
+        const market = this.markets.find((m) => m.symbol === ship.nav.waypointSymbol) ?? this.markets[0];
+        const totalPrice = (sent.units ?? 0) * market.price;
+        market.price += market.rise;
+        if (this.chargesPurchases) this.credits -= totalPrice;
+        return ok({ data: { transaction: { totalPrice } } });
+      }
       default:
         return { status: 404, body: { error: "not found" } };
     }

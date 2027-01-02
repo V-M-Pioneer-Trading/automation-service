@@ -1,10 +1,13 @@
 import type { Clock } from "./clock";
+import type { ConstructionRepo } from "./construction";
+import { siteGoesBefore, surveySite, type Survey } from "./constructionSurvey";
 import type { ConfirmedCycleState } from "./pauseState";
 import { goneContract } from "./goneContract";
 import { SELL_PHASES } from "./contractTask";
 import type { ContractRecord, ContractRepo } from "./contractRepo";
 import { logFailure } from "./failureDetail";
 import type { Contract, GameReads, ShipSnapshot } from "./gameClients";
+import type { SiteWaitingReason } from "./constructionPlan";
 import type { MarketIntelRepo } from "./marketIntelRepo";
 import type { EvaluationCurrent, EvaluationOffOption, EvaluationOption, EvaluationProposal, Planner } from "./planner";
 import { contextOf, type DecisionContext } from "./planner";
@@ -64,6 +67,7 @@ export interface EvaluationDeps {
   contracts: ContractRepo;
   marketIntel: MarketIntelRepo;
   clock: Clock;
+  construction: ConstructionRepo;
   /** Every ship's `stamp` (confirmedCycles.ts). */
   stamps: () => Promise<(shipSymbol: string) => string>;
   /** Whether a row's task is running, interrupted or neither (`confirmedCycleOf`). */
@@ -99,11 +103,12 @@ export const heldOf = (ship: ShipSnapshot, good: string | null): number => ship.
  * can say more (a release after a failed save, a hand delivery no tick has seen), and the press judges by this. Never
  * 0 units, which would have no trip to score.
  */
-function asTheGameHasIt(record: ContractRecord, game: Contract | undefined, now: Date): ContractRecord[] {
+export function asTheGameHasIt(record: ContractRecord, game: Contract | undefined, now: Date): ContractRecord[] {
   if (goneContract(game, now) !== "live") return [];
   const delivery = game?.terms.deliver.at(0);
-  if (delivery === undefined) return [record];
-  return [{ ...record, unitsRequired: Math.min(record.unitsRequired, Math.max(delivery.unitsRequired - delivery.unitsFulfilled, 1)) }];
+  const dated = { ...record, deadline: game?.terms.deadline };
+  if (delivery === undefined) return [dated];
+  return [{ ...dated, unitsRequired: Math.min(record.unitsRequired, Math.max(delivery.unitsRequired - delivery.unitsFulfilled, 1)) }];
 }
 
 /**
@@ -128,6 +133,28 @@ async function continuable(
   if (await deps.purchaseSent(task.shipSymbol, task.cycleId)) return true; // it delivers or ends; nothing is bought
   // No room is asked for: a hold other goods fill is sold first (meta#452).
   return !breachesReserveFloor({ currentCredits: floorCredits(context), estimatedCost: 0, reserveFloor: context.knobs["credit.reserveFloor"] });
+}
+
+/** One the copy shows missing, fulfilled or past its deadline is not offered; without a copy read nothing is filtered. */
+const offeredAmong = (accepted: ContractRecord[], stored: Map<string, Contract> | null, now: Date): ContractRecord[] =>
+  stored === null ? accepted : accepted.flatMap((r) => asTheGameHasIt(r, stored.get(r.contractId), now));
+
+/** Why places of a system's site stay empty, as the evaluation of its ships sees it. */
+export async function waitingAtSite(deps: EvaluationDeps, systemSymbol: string): Promise<SiteWaitingReason | null> {
+  const { clients, planner, tasks, contracts, marketIntel, clock } = deps;
+  const fleet = await clients.getShips();
+  const rows = await tasks.listAll();
+  const [shared, accepted, intel, system] = await Promise.all([
+    planner.loadShared(fleet),
+    contracts.listAccepted(),
+    marketIntel.getAll(),
+    planner.loadSystem(systemSymbol),
+  ]);
+  const now = clock.now();
+  const offered = offeredAmong(accepted, accepted.length === 0 ? null : await storedContracts(clients), now);
+  const context = contextOf(systemSymbol, system, shared);
+  const survey = await surveySite({ clients, repo: deps.construction, planner, context, fleet, rows, accepted: offered, marketIntel: intel, now, cycleState: deps.cycleState });
+  return survey?.plan.waitingFor ?? null;
 }
 
 /** `symbols` are distinct and already validated; the answer is in their order. */
@@ -183,7 +210,15 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[], rea
   const needed = accepted.length > 0 || [...interrupted].some((s) => taskOf.get(s)?.taskKind === "contract");
   const stored = !needed ? null : reads !== undefined ? new Map(reads.contracts.map((c) => [c.id, c])) : await storedContracts(clients);
   // One the copy shows missing, fulfilled or past its deadline is not offered; a failed read filters nothing.
-  const offered = stored === null ? accepted : accepted.flatMap((r) => asTheGameHasIt(r, stored.get(r.contractId), now));
+  const offered = offeredAmong(accepted, stored, now);
+
+  // meta#589: only a system with ships set to its site is asked about.
+  const sites = new Map<string, Survey>();
+  for (const [system, context] of contexts) {
+    if ((await deps.construction.ships(system)) === 0) continue;
+    const survey = await surveySite({ clients, repo: deps.construction, planner, context, fleet: copy, rows, accepted: offered, marketIntel: intel, now, cycleState: deps.cycleState });
+    if (survey !== null) sites.set(system, survey);
+  }
 
   const out: ShipEvaluation[] = [];
   for (const symbol of symbols) {
@@ -213,6 +248,12 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[], rea
     // `evaluateShip` drops the kinds `cannotDo` refuses itself, by the rule `assignTarget` masks them with (meta#198).
     const { current, options, offOptions, proposal: planned } = planner.evaluateShip({ ship, task, taskContract, context: replacing, accepted: offered, marketIntel: intel, claimedMarkets: claimedMarkets(rows, symbol, copy), now, interrupted: interrupted.has(symbol) });
     let proposal = planned;
+    const survey = sites.get(ship.nav.systemSymbol);
+    const pick = survey?.plan.picks.find((p) => p.shipSymbol === symbol);
+    if (survey !== undefined && pick !== undefined && siteGoesBefore(planned?.kind)) {
+      const { tradeSymbol, market, units, price } = pick;
+      proposal = { kind: "construction", target: survey.waypoint, construction: { tradeSymbol, market, units, estimatedCost: units * price } };
+    }
     if (task !== null && interrupted.has(symbol)) {
       const target = task.taskKind === "contract" ? task.contractId : task.asteroidWaypoint;
       const allowed = cannotDo(ship, task.taskKind) === null && (task.pinnedKind === null || task.pinnedKind === task.taskKind);

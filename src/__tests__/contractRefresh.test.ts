@@ -34,6 +34,7 @@ describe("contract refresh from the game's unitsFulfilled (meta#279)", () => {
       destinationWaypoint: "X1-TEST-DEST",
       unitsRequired,
       totalPayment: 20000,
+      onFulfilled: 19000,
       status,
       expectedProfit: 5000,
       cycleHours: 1,
@@ -89,6 +90,18 @@ describe("contract refresh from the game's unitsFulfilled (meta#279)", () => {
     await discover([offered("C-1", 10, 2)]); // game remaining 8 > row 5
     await discover([offered("C-1", 10, 5)]); // equal
     expect(await row("C-1")).toEqual(before); // same xmin: no row version written
+  });
+
+  it("teaches a row from before meta#607 what is paid on fulfilling, once", async () => {
+    await record("C-1", "accepted", 20);
+    await pool.query("UPDATE contract SET on_fulfilled = NULL");
+    const onFulfilled = async () => (await repo.get("C-1"))?.onFulfilled;
+
+    await discover([offered("C-1", 20, 0)]);
+    expect(await onFulfilled()).toBe(19000);
+    await pool.query("UPDATE contract SET on_fulfilled = 18000");
+    await discover([offered("C-1", 20, 0)]);
+    expect(await onFulfilled()).toBe(18000);
   });
 
   it("leaves an assigned row alone even when the game shows deliveries", async () => {

@@ -135,7 +135,7 @@ describe("the construction project of a system (meta#588)", () => {
   it("says a site nobody read yet is not read, with no numbers", async () => {
     world.site = null;
 
-    expect((await read()).project).toEqual({ waypoint: GATE, type: "JUMP_GATE", readAt: null, materials: [], leastCost: null, notInCost: [] });
+    expect((await read()).project).toEqual({ waypoint: GATE, type: "JUMP_GATE", readAt: null, materials: [], leastCost: null, notInCost: [], workers: [], waitingFor: null });
   });
 
   it("has no project in a system without a site, and says when the system is not stored", async () => {
@@ -153,7 +153,11 @@ describe("the construction project of a system (meta#588)", () => {
     await read();
 
     expect(world.calls.length).toBeGreaterThan(0);
-    expect(world.calls.map((c) => [c.method, c.headers.authorization, c.url.includes("refresh")])).toEqual(world.calls.map(() => ["GET", undefined, false]));
+    // With ships set, why a place stays empty is asked of the stored copy (meta#589), with this service's own token.
+    const copy = world.calls.filter((c) => c.url.startsWith("/copy/"));
+    const stores = world.calls.filter((c) => !c.url.startsWith("/copy/"));
+    expect(stores.map((c) => [c.method, c.headers.authorization, c.url.includes("refresh")])).toEqual(stores.map(() => ["GET", undefined, false]));
+    expect(copy.map((c) => c.method)).toEqual(copy.map(() => "GET"));
   });
 
   it("answers 502 when a store it reads does not answer, and 400 for a symbol that is no system", async () => {

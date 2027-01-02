@@ -2,6 +2,7 @@ import { AnomalyChecker } from "../anomaly";
 import { AutopilotState } from "../autopilotState";
 import { UpstreamCallError } from "../gameClients";
 import { EventLog } from "../eventLog";
+import { ShipTaskRepo } from "../shipTaskRepo";
 import { KnobRepo, type KnobValues } from "../knobs";
 import { MarketIntelRepo } from "../marketIntelRepo";
 import { STALLED_REPICK_WAIT_MS } from "../scheduler";
@@ -55,7 +56,7 @@ describe("the sell market tick (meta#393)", () => {
     const state = new AutopilotState();
     state.arm("live");
     const later = new FakeClock(new Date(rig.clock.now().getTime() + HOUR));
-    const checker = new AnomalyChecker(later, state, new MarketIntelRepo(rig.pool, later), new EventLog(rig.pool, later), null);
+    const checker = new AnomalyChecker(later, state, new MarketIntelRepo(rig.pool, later), new EventLog(rig.pool, later), null, new ShipTaskRepo(rig.pool, later));
     return checker.runShipChecks(SHIP, task, knobs);
   };
   const selected = async () => (await rig.events("mining_market_selected")).at(0)?.detail;

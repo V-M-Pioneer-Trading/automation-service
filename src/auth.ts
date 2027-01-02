@@ -54,6 +54,7 @@ export const routePolicy: Policy = {
   "GET /api/automation/health": "ignore",
   "GET /api/automation/heartbeat": "ignore",
   "GET /api/automation/v1/autopilot/status": "ignore",
+  "GET /api/automation/v1/autopilot/routines": "ignore",
   "POST /api/automation/v1/autopilot/arm": SCOPE_FLEET_CONTROL,
   "POST /api/automation/v1/autopilot/pause": SCOPE_FLEET_CONTROL,
   "POST /api/automation/v1/autopilot/abort": SCOPE_FLEET_CONTROL,

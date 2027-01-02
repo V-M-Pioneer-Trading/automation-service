@@ -34,6 +34,8 @@ class Game {
   credits = 1_000_000;
   /** The market as the live read answers it, when the stored row lags behind. */
   liveVolume: number | null = null;
+  /** When the stored row says it was read; undefined: it does not say, and a contract ship reads live. */
+  readAt: string | undefined;
   /** Purchases the game takes before it refuses every further one. */
   purchasesTaken = Infinity;
   /** The next answer of `action` is lost after the game did it, and the copy never learns of it. */
@@ -60,6 +62,7 @@ class Game {
         status: 200,
         body: {
           symbol: MARKET,
+          readAt: this.readAt,
           exchange: [{ symbol: "FUEL" }],
           tradeGoods: [GOOD, ...(this.extra === null ? [] : [this.extra])].map((symbol) => ({
             symbol,
@@ -214,13 +217,18 @@ describe("trade volume (meta#472)", () => {
     expect(units("purchase")).toEqual([40]);
   });
 
-  it("reads the market anew after a refused batch, the stored row being behind", async () => {
-    game.liveVolume = 5;
+  it("learns a smaller volume at the next stop where the stored row is behind: a refusal reads nothing", async () => {
     await seedContract(20);
+    // A row that keeps the live read of the stop, so the next batch is judged by it.
+    game.readAt = "2999-01-01T00:00:00Z";
+    // The market sells less at a time from after the live read of the stop (meta#607).
+    await run(30, () => units("purchase").length === 1);
+    game.liveVolume = 5;
 
     await run(30, () => world.contract.fulfilled);
 
-    expect(units("purchase")).toEqual([10, 5, 5, 5, 5]);
+    // Refused twice on the stop's volume, then what is aboard is delivered; the next stop reads the 5.
+    expect(units("purchase")).toEqual([10, 10, 10, 5, 5]);
     expect(delivered()).toBe(20);
   });
 

@@ -1,15 +1,18 @@
 import { decideHandWork } from "./contractHandWork";
 import type { ContractRecord } from "./contractRepo";
 import { logFailure } from "./failureDetail";
-import { travelSeconds } from "./routeCost";
 import { batchUnits, tradeVolumeOf } from "./tradeBatch";
 import { goneContract } from "./goneContract";
 import { selectMarket, sellGoods, type MiningContext } from "./miningActions";
 import { UpstreamCallError, type Contract, type MarketData, type ShipSnapshot } from "./gameClients";
 import type { Outcome, Place, RoutineContext } from "./routine";
+import { deliverySeconds, isHalfBought, restFigures, resultAt, type Judging, type RestFigures } from "./contractFigures";
+import { toRouteWaypoints } from "./routeCost";
+import { storedRefuelPoints } from "./refuelPoints";
+import type { ShipTask } from "./shipTaskRepo";
 import { breachesReserveFloor, contractHold, roundTrips, tripsFor } from "./scoring";
-import type { PurchaseGuard, TickResult } from "./taskFsm";
-import { backToTravel, dockIfNeeded, hasPrices, NoRouteError, plannedTrip, refuelIfNeeded, requireTarget, travelTo, withPhase } from "./taskFsm";
+import type { PurchaseGuard, TaskContext, TickResult } from "./taskFsm";
+import { backToTravel, dockIfNeeded, NoRouteError, plannedTrip, REFUEL_WAITING, refuelIfNeeded, requireTarget, travelTo, withPhase } from "./taskFsm";
 
 /**
  * The words of the contract routine (meta#447): its places, its actions and its condition, for the interpreter in
@@ -163,21 +166,161 @@ function afterUnknownPurchase(ctx: ContractContext): Outcome {
   return goOnWithWhatIsAboard(ctx, "this cycle already sent its purchase");
 }
 
+/** The task away from a market: the next purchase starts with a fresh read and no price paid. */
+const leftTheStop = ({ paidUnitPrice: _paid, prevUnitPrice: _prev, stopReadAt: _readAt, stopReads: _reads, stopSeenAt: _seenAt, ...task }: ShipTask): ShipTask => task;
+
+/** The live reads of a market a ship makes per stop at most (meta#607): the first, and one to confirm a "no". */
+export const MAX_STOP_READS = 2;
+/** The age from which a price seen at a stop no longer counts for a purchase (meta#607): it is read again. */
+export const MAX_STOP_PRICE_AGE_MS = 5 * 60_000;
+
+interface Quote {
+  /** The task with when the stop's market was read. */
+  task: ShipTask;
+  /** What a unit is judged at; null where the market shows none for the good. */
+  price: number | null;
+  /** Not seen on the spot in this step: worked out from the stop's earlier read and what was paid since. */
+  guessed: boolean;
+  listed: number | null;
+  volume: number | null;
+  readAt?: string;
+}
+
 /**
- * The market a docked ship is about to buy at. The stored row where it shows prices, which costs no game call; else the
- * live read. After a failure the row may be behind (a trade volume that shrank), so it is read anew.
+ * The price a docked ship is about to buy at (meta#607). The first batch of a stop reads the market live, one game call,
+ * counted on the task before it is sent: a failed read, a restart or a repeated tick does not buy a further one, and no
+ * stop makes more than `MAX_STOP_READS`. This is the only place that reads it live. A later batch judges the stored row
+ * of that read at the highest of its price, the last price paid and the last one with its rise once more: a guess, and
+ * `confirm` reads live instead. A row that did not keep the stop's read (it failed, or its purchase's answer was lost)
+ * is read again within the same limit, and so is one older than `MAX_STOP_PRICE_AGE_MS`. A read that fails throws:
+ * nothing is bought unjudged. A price is as old as when it was seen (`stopSeenAt`: an answered read or purchase), not
+ * as a read that was only counted. Null where nothing that recent is left and the stop has no read left.
  */
-async function marketToBuyAt(ctx: ContractContext, waypoint: string): Promise<MarketData | null> {
-  const { task, clients } = ctx;
-  try {
-    if (task.failureCount > 0) return await clients.getFreshMarket(waypoint);
-    const stored = await clients.getStoredMarket(waypoint);
-    // Nothing stored, or a row without prices (meta#460).
-    return stored !== null && hasPrices(stored) ? stored : await clients.getFreshMarket(waypoint);
-  } catch {
-    // Unread is unknown, as with the stored copy below: the ship buys as before.
-    return null;
+export async function quoteAt(ctx: TaskContext & PurchaseGuard, waypoint: string, tradeSymbol: string, confirm = false): Promise<Quote | null> {
+  const { task, clients, clock } = ctx;
+  const goodIn = (market: MarketData | null) => market?.tradeGoods?.find((g) => g.symbol === tradeSymbol);
+  const quote = (at: ShipTask, market: MarketData | null, price: number | null, guessed = false): Quote => ({
+    task: at,
+    price,
+    guessed,
+    listed: goodIn(market)?.purchasePrice ?? null,
+    volume: tradeVolumeOf(market, tradeSymbol),
+    ...(market?.readAt === undefined ? {} : { readAt: market.readAt }),
+  });
+  const live = async (): Promise<Quote> => {
+    // The time before the read: the row it stores is not older than this.
+    const at: ShipTask = { ...task, stopReadAt: clock.now(), stopReads: (task.stopReads ?? 0) + 1 };
+    await ctx.noteStopRead?.(at);
+    const fresh = await clients.getFreshMarket(waypoint);
+    const price = goodIn(fresh)?.purchasePrice ?? null;
+    if (price === null) return quote(at, fresh, null);
+    // Kept at once: the purchase this price is for may fail, and its task is not saved then.
+    const seen: ShipTask = { ...at, stopSeenAt: at.stopReadAt };
+    await ctx.noteStopRead?.(seen);
+    return quote(seen, fresh, price);
+  };
+
+  const reads = task.stopReads ?? 0;
+  const mayRead = reads < MAX_STOP_READS;
+  if (reads === 0 || (confirm && mayRead)) return live();
+  const stored = await clients.getStoredMarket(waypoint);
+  const unknown = () => new UpstreamCallError(`the market at ${waypoint} could not be read at this stop`, "unavailable");
+  // No answer from the store says nothing about the market: wait for it.
+  if (stored === null) throw unknown();
+  const paid = task.paidUnitPrice ?? 0;
+  const readAt = task.stopReadAt;
+  const storedAt = Date.parse(stored.readAt ?? "");
+  const old = (at: number) => !(clock.now().getTime() - at <= MAX_STOP_PRICE_AGE_MS);
+  // A row older than the read did not keep it (the read failed, its purchase's answer was lost, or market-service's
+  // clock is behind): read again. With no read left, only what was paid at this stop can still stand in for it, and
+  // only while a price was seen here recently.
+  if (readAt == null || !(storedAt >= readAt.getTime()) || old(storedAt)) {
+    if (mayRead) return live();
+    if (readAt == null || old(task.stopSeenAt?.getTime() ?? NaN)) return null;
+    if (paid === 0) throw unknown();
   }
+  const good = goodIn(stored);
+  // With nothing bought since the stop's own read, its row is what was seen, not a guess.
+  if (good === undefined) return quote(task, stored, null, paid > 0);
+  const rise = paid - (task.prevUnitPrice ?? paid);
+  return quote(task, stored, Math.max(good.purchasePrice, paid, paid + rise), paid > 0);
+}
+
+/** What a purchase at `market` is judged on (`resultAt`), for this ship as it stands. */
+export async function judgingAt(ctx: ContractContext & PurchaseGuard): Promise<Judging> {
+  const { task, ship, clients, contract } = ctx;
+  const system = ship.nav.systemSymbol;
+  const waypoints = await clients.getSystemWaypoints(system);
+  // Only the fuel depends on these rows: unread, the trip is judged without their refuel stops.
+  const rows = await storedRefuelPoints(clients, system, waypoints, (err) => logFailure("contract_purchase_error", err));
+  return {
+    contract: {
+      totalPayment: contract.totalPayment,
+      goodsSpent: contract.goodsSpent ?? 0,
+      onFulfilled: contract.onFulfilled,
+      tradeSymbol: contract.tradeSymbol,
+      destinationWaypoint: contract.destinationWaypoint,
+      owed: contract.unitsRequired - task.unitsDelivered,
+      deadline: "",
+    },
+    ship,
+    routeWaypoints: toRouteWaypoints(waypoints, rows.refuelPoints, rows.unread),
+    fuelCreditsPerUnitDistance: (await ctx.fuelPrice?.()) ?? 0,
+  };
+}
+
+function judged(judging: Judging, market: string, price: number) {
+  const at = resultAt(judging, market, price);
+  if (at === null) throw new Error(`cannot judge a purchase: ${market} or ${judging.contract.destinationWaypoint} is not a known waypoint`);
+  return at;
+}
+
+/**
+ * The figures of the rest once `spent` more is paid at `market`, judged at `price` (meta#607). `bought` units are not
+ * in the ship's snapshot yet. Undefined where the rest is not what counts (`isHalfBought`).
+ */
+export function restAfter(
+  ctx: ContractContext,
+  judging: Judging,
+  market: string,
+  price: number,
+  spent: number,
+  bought = 0
+): RestFigures | undefined {
+  const { ship, contract } = ctx;
+  const good = contract.tradeSymbol;
+  const held = heldUnits(ctx, good);
+  const inventory = [...ship.cargo.inventory.filter((i) => i.symbol !== good), { symbol: good, units: held + bought }];
+  const after = {
+    ...judging,
+    contract: { ...judging.contract, goodsSpent: judging.contract.goodsSpent + spent },
+    ship: { ...ship, cargo: { ...ship.cargo, units: ship.cargo.units + bought, inventory } },
+  };
+  if (!isHalfBought(after.contract)) return undefined;
+  const at = judged(after, market, price);
+  return restFigures(at, at.unitsLeft, after.fuelCreditsPerUnitDistance);
+}
+
+/** agent-service's stored copy of the task's contract (no game call); undefined where it says nothing. */
+async function storedContract({ clients, contract }: ContractContext): Promise<Contract | undefined> {
+  try {
+    return (await clients.getContracts()).find((c) => c.id === contract.contractId);
+  } catch {
+    return undefined;
+  }
+}
+
+const deadlinePassed = ({ task, contract }: ContractContext): TickResult => ({
+  task,
+  event: "contract_deadline_passed",
+  detail: { shipSymbol: task.shipSymbol, contractId: contract.contractId },
+  giveBack: true,
+  expired: true,
+});
+
+async function pastDeadline(ctx: ContractContext): Promise<TickResult | null> {
+  const game = await storedContract(ctx);
+  return game !== undefined && goneContract(game, ctx.clock.now()) === "dead" ? deadlinePassed(ctx) : null;
 }
 
 export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Outcome> {
@@ -203,15 +346,20 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   // Only a purchase has to be made at the market; with nothing to buy the step moves on from anywhere (meta#457).
   if (units > 0) {
     const elsewhere = await backToTravel(ctx, contract.procurementMarket, "CONTRACT_TRAVEL_TO_MARKET", "contract");
-    if (elsewhere !== null) return stay(elsewhere);
+    if (elsewhere !== null) return stay({ ...elsewhere, task: leftTheStop(elsewhere.task) });
   }
   // Top up before the delivery leg, where the procurement market sells FUEL (meta#394).
-  const refuel = await refuelIfNeeded(ctx, "contract");
-  if (refuel !== null) return stay(refuel);
+  const refuel = await refuelIfNeeded(ctx, "contract", { waypoint: contract.destinationWaypoint, exit: "preferred" });
+  if (refuel === "waiting") return null;
+  if (refuel !== null) {
+    // Waiting for fuel does not hold a contract past its deadline.
+    const late = refuel.event === REFUEL_WAITING ? await pastDeadline(ctx) : null;
+    return stay(late ?? refuel);
+  }
 
   if (units <= 0) {
     return done({
-      task: { ...task, tradeSymbol },
+      task: { ...leftTheStop(task), tradeSymbol },
       event: "contract_purchase_skipped",
       detail: { shipSymbol: task.shipSymbol, reason: owed <= 0 ? "cargo already holds what's owed" : "cargo full" },
     });
@@ -228,7 +376,7 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
     // as the game allows it (the operator can change the flight mode or take the ship).
     if (heldUnits(ctx, tradeSymbol) > 0) {
       return done({
-        task: { ...task, tradeSymbol },
+        task: { ...leftTheStop(task), tradeSymbol },
         event: "contract_purchase_skipped",
         detail: { ...detail, reason: "delivery out of range; keeping the goods aboard" },
       });
@@ -238,26 +386,13 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   // The operator may have settled the contract by hand while the ship travelled (meta#353): one read of the stored
   // copy (no game call) before the only call that spends credits. An unreadable copy or a contract missing from it
   // says nothing, so the ship buys as before; only the read is guarded, so a bug in the rule stays loud.
-  let game: Contract | undefined;
-  try {
-    game = (await clients.getContracts()).find((c) => c.id === contract.contractId);
-  } catch {
-    game = undefined;
-  }
+  const game = await storedContract(ctx);
   const handWork = game === undefined ? null : decideHandWork(task, contract, game);
   if (handWork !== null) {
     return stay({ task, event: "contract_hand_work", detail: { shipSymbol: task.shipSymbol, contractId: contract.contractId, kind: handWork.kind }, handWork });
   }
   // Past its deadline nothing can be delivered any more, so nothing is bought for it (meta#452).
-  if (game !== undefined && goneContract(game, ctx.clock.now()) === "dead") {
-    return stay({
-      task,
-      event: "contract_deadline_passed",
-      detail: { shipSymbol: task.shipSymbol, contractId: contract.contractId },
-      giveBack: true,
-      expired: true,
-    });
-  }
+  if (game !== undefined && goneContract(game, ctx.clock.now()) === "dead") return stay(deadlinePassed(ctx));
   // Nor where the contract cannot be delivered in time, flown in the ship's own mode (meta#545): every load still owed,
   // this one and there and back for each further one, for a part of a contract pays nothing. An engine whose speed the
   // stored ship does not say cannot be judged, and only the deadline itself counts.
@@ -265,9 +400,7 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   if (game !== undefined && speed !== undefined && speed > 0) {
     const arrival = new Date(
       ctx.clock.now().getTime() +
-        (2 * tripsFor(contract.unitsRequired - task.unitsDelivered, contractHold(ship.cargo, tradeSymbol)) - 1) *
-          travelSeconds(ship.nav.flightMode, delivery, speed) *
-          1000
+        deliverySeconds(ship.nav.flightMode, delivery, speed, tripsFor(contract.unitsRequired - task.unitsDelivered, contractHold(ship.cargo, tradeSymbol))) * 1000
     );
     if (arrival.getTime() >= Date.parse(game.terms.deadline)) {
       return stay({
@@ -279,14 +412,48 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
       });
     }
   }
+  // Never at a loss (meta#607): judged on the price on the spot, before the first batch and between batches.
+  const waypoint = requireTarget(contract.procurementMarket, "procurementMarket");
+  // A lost answer left the price unknown and the stop has no read left: what is aboard is delivered first.
+  if (held > 0 && task.stopReadAt == null && (task.stopReads ?? 0) >= MAX_STOP_READS) {
+    return goOnWithWhatIsAboard({ ...ctx, task: leftTheStop(task) }, "price unknown");
+  }
+  const first = await quoteAt(ctx, waypoint, tradeSymbol);
+  // No read left and nothing recent: what is aboard is delivered, and with nothing aboard the stop waits for a row.
+  if (first === null) {
+    if (held > 0) return goOnWithWhatIsAboard({ ...ctx, task: leftTheStop(task) }, "price unknown");
+    throw new UpstreamCallError(`the price at ${waypoint} is too old to buy on`, "unavailable");
+  }
+  let quote: Quote = first;
+  let judging: Judging | undefined;
+  /** What finishing the contract would lose at this price, or null where it loses nothing. */
+  const lossAt = async (price: number): Promise<number | null> => {
+    judging ??= await judgingAt(ctx);
+    const at = judged(judging, waypoint, price);
+    return at.buys ? null : -at.result;
+  };
+  let loss = quote.price === null ? null : await lossAt(quote.price);
+  // A "no" that rests on a guess is confirmed on the spot first, as far as the stop's reads allow (`quoteAt`).
+  if (quote.guessed && (quote.price === null || loss !== null) && (task.stopReads ?? 0) < MAX_STOP_READS) {
+    // With a read left it always answers.
+    quote = (await quoteAt(ctx, waypoint, tradeSymbol, true)) ?? quote;
+    loss = quote.price === null ? null : await lossAt(quote.price);
+  }
+  if (quote.price === null || loss !== null) {
+    return stay({
+      task: quote.task,
+      event: "contract_too_dear",
+      detail: { shipSymbol: task.shipSymbol, contractId: contract.contractId },
+      tooDear: { market: waypoint, price: quote.price, loss, ...(quote.readAt === undefined ? {} : { readAt: quote.readAt }) },
+    });
+  }
   // At most the trade volume at once (meta#472); the step stays until the load is aboard. The market of the task.
-  const market = await marketToBuyAt(ctx, requireTarget(contract.procurementMarket, "procurementMarket"));
-  const volume = tradeVolumeOf(market, tradeSymbol);
+  const { volume } = quote;
   const batch = batchUnits(units, volume);
   /** This trip's load takes more than one purchase. */
   const split = volume !== null && volume < Math.min(contract.unitsRequired - task.unitsDelivered, contractHold(ship.cargo, tradeSymbol));
-  const listed = market?.tradeGoods?.find((g) => g.symbol === tradeSymbol)?.purchasePrice;
-  if (volume !== null && listed !== undefined && ctx.reserveFloor !== undefined) {
+  const listed = quote.listed;
+  if (volume !== null && listed !== null && ctx.reserveFloor !== undefined) {
     const floored = breachesReserveFloor({
       currentCredits: (await clients.getAgent()).credits - ((await ctx.openBuys?.()) ?? 0),
       // The stored row does not move with our own purchases: what the last one paid counts where it is more.
@@ -294,7 +461,7 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
       reserveFloor: await ctx.reserveFloor(),
     });
     if (floored) {
-      if (held > 0) return goOnWithWhatIsAboard(ctx, "reserve floor");
+      if (held > 0) return goOnWithWhatIsAboard({ ...ctx, task: leftTheStop(task) }, "reserve floor");
       return stay({
         task,
         event: "contract_reserve_floor",
@@ -312,15 +479,19 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   } catch (err) {
     // Refused a second time, halfway through the load (no money left, say): deliver what is aboard.
     const refused = err instanceof UpstreamCallError && err.kind === "rejected" && task.failureCount > 0;
-    if (refused && split && held > 0) return goOnWithWhatIsAboard(ctx, "purchase refused");
+    if (refused && split && held > 0) return goOnWithWhatIsAboard({ ...ctx, task: leftTheStop(task) }, "purchase refused");
     throw err;
   }
   const { totalPrice } = res.data.transaction;
   const more = batch < units;
+  const bought: ShipTask = { ...quote.task, stopSeenAt: ctx.clock.now(), tradeSymbol, prevUnitPrice: task.paidUnitPrice ?? null, paidUnitPrice: totalPrice / batch };
+  const rest = judging === undefined ? undefined : restAfter(ctx, judging, waypoint, quote.price, totalPrice, batch);
   const result: TickResult = {
-    task: { ...task, tradeSymbol, ...(volume === null ? {} : { paidUnitPrice: totalPrice / batch }) },
+    task: more ? bought : leftTheStop(bought),
+    ...(rest === undefined ? {} : { rest }),
     event: "contract_purchase",
     detail: { shipSymbol: task.shipSymbol, tradeSymbol, units: batch, totalPrice },
+    spent: totalPrice,
     ...(more ? { moreToBuy: true } : {}),
   };
   return more ? stay(result) : done(result);

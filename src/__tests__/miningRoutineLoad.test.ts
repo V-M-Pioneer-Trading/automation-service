@@ -22,8 +22,8 @@ describe("loading a mining routine", () => {
   });
 
   it.each([
-    ["action", scout({ call: "sellHold" }), "routine scout: SCOUT_TRAVEL: action sellHold is only for a mining routine"],
-    ["place", scout(goTo("bestMarket")), "routine scout: SCOUT_TRAVEL: place bestMarket is only for a mining routine"],
+    ["action", scout({ call: "sellHold" }), "routine scout: SCOUT_TRAVEL: action sellHold is only for a mining or siphon routine"],
+    ["place", scout(goTo("bestMarket")), "routine scout: SCOUT_TRAVEL: place bestMarket is only for a mining or siphon routine"],
   ])("refuses a mining %s in another kind's routine", (_what, document, message) => {
     expect(() => loadRoutine("scout", document)).toThrow(message);
   });

@@ -201,7 +201,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
       const a = new AnomalyScheduler({
         state,
         repo: new AnomalyRepo(pool, clock),
-        checker: new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), events, null),
+        checker: new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), events, null, new ShipTaskRepo(pool, clock)),
         webhook: { deliver } as unknown as WebhookDelivery,
         events,
         clock,
@@ -404,7 +404,7 @@ describe("stale ship_task rows and repeated denied (#40)", () => {
     it("the checker's event window closes at the cooldown: seen just inside it, gone just past it", async () => {
       const events = new EventLog(pool, clock);
       await events.append("repeated_denied_tripped", { shipSymbol: SHIP });
-      const checker = new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), events, null);
+      const checker = new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), events, null, new ShipTaskRepo(pool, clock));
       const knobs = await new KnobRepo(pool).getValues();
       const cooldownMs = knobs["anomaly.dedupeCooldownMinutes"] * 60_000;
       const types = async () => (await checker.runFleetChecks(knobs)).filter((c) => c.type === "repeated_denied");

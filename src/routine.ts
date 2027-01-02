@@ -1,7 +1,9 @@
 import { allDelivered, buyOwed, contractBuyer, contractDestination, contractMarket, deliver, fulfil, noOtherGoods, sellOthers } from "./contractActions";
 import type { ContractRecord } from "./contractRepo";
-import { assignedField, bestMarket, extract, sellHold, survey, type MiningContext } from "./miningActions";
-import type { ContractPhase, MiningPhase, ScoutPhase, ShipTask, TaskKind, TaskPhase } from "./shipTaskRepo";
+import { assignedField, bestMarket, extract, sellHold, survey, type Gathering, type MiningContext } from "./miningActions";
+import { siphon } from "./siphonActions";
+import { buyMaterial, constructionSeller, constructionSite, supplySite, type ConstructionGuard } from "./constructionActions";
+import type { ConstructionPhase, ContractPhase, MiningPhase, ScoutPhase, ShipTask, SiphonPhase, TaskKind, TaskPhase } from "./shipTaskRepo";
 import { idleTask } from "./shipTaskRepo";
 import type { PurchaseGuard, TaskContext, TickResult } from "./taskFsm";
 import { sellsFuel, storedSellsFuel } from "./refuelPoints";
@@ -18,7 +20,7 @@ import { backToTravel, dockIfNeeded, hasPrices, isAt, PHASE_AFTER_WAIT, readMark
  * and a `switch` task, decided in the tick that finished the action before it, is never stored.
  *
  * This module never imports a `<kind>Task` file (they import it), so the action bodies live here and, for mining and
- * contract work, in `miningActions.ts` and `contractActions.ts`.
+ * contract work, in `miningActions.ts` and `contractActions.ts` (construction: `constructionActions.ts`).
  */
 
 /** `continue`, `end`, or the name of a task. */
@@ -42,9 +44,11 @@ export interface Routine {
 
 export type RoutineContext<K extends TaskKind> = K extends "contract"
   ? TaskContext & PurchaseGuard & { contract: ContractRecord } & Partial<Pick<MiningContext, "sellModel">>
-  : K extends "mining"
+  : K extends Gathering
     ? MiningContext
-    : TaskContext;
+    : K extends "construction"
+      ? TaskContext & PurchaseGuard & { construction: ConstructionGuard }
+      : TaskContext;
 
 /**
  * Where a `goTo` flies, and what travel is told to plan for past it (`travelTo`). `leg` flies it in place of a plain
@@ -58,6 +62,7 @@ export interface Place {
   onward?: string[];
   needed?: string[];
   exit?: "required" | "preferred";
+  refusedExit?: "required" | "preferred";
 }
 
 /**
@@ -66,11 +71,12 @@ export interface Place {
  */
 export type Outcome = { result: TickResult; finished: boolean; uncounted?: true } | null;
 /** The context as an action gets it: a word of one kind reads more of it, and load refuses it elsewhere. */
-type ActionContext = TaskContext & PurchaseGuard & { contract?: ContractRecord; sellModel?: MiningContext["sellModel"] };
+type ActionContext = TaskContext &
+  PurchaseGuard & { contract?: ContractRecord; sellModel?: MiningContext["sellModel"]; construction?: ConstructionGuard };
 type Run = (ctx: ActionContext, kind: TaskKind, place: Place | null) => Promise<Outcome>;
-/** A word of the closed lists; `only` names the one kind whose routine may use it. */
+/** A word of the closed lists; `only` names the kinds whose routines may use it. */
 interface Word {
-  only?: TaskKind;
+  only?: readonly TaskKind[];
 }
 
 const stay = (result: TickResult): Outcome => ({ result, finished: false });
@@ -78,30 +84,43 @@ const stay = (result: TickResult): Outcome => ({ result, finished: false });
 /** For an action that takes a place: load has checked that the step names one. */
 const at = (place: Place | null): Place => requireTarget(place, "place");
 const contractWord = <T>(body: (ctx: RoutineContext<"contract">) => T) => ({
-  only: "contract" as const,
+  only: ["contract"] as const,
   of: (ctx: ActionContext): T => body(ctx as RoutineContext<"contract">),
 });
 const contractAction = (body: (ctx: RoutineContext<"contract">) => Promise<Outcome>) => ({
-  only: "contract" as const,
+  only: ["contract"] as const,
   takesPlace: false,
   run: (ctx: ActionContext) => body(ctx as RoutineContext<"contract">),
 });
 
-const miningWord = <T>(body: (ctx: RoutineContext<"mining">) => T) => ({
-  only: "mining" as const,
-  of: (ctx: ActionContext): T => body(ctx as RoutineContext<"mining">),
+const GATHERERS = ["mining", "siphon"] as const;
+const gatheringPlace = (body: (ctx: MiningContext, kind: Gathering) => Place) => ({
+  only: GATHERERS,
+  of: (ctx: ActionContext, kind: TaskKind): Place => body(ctx as MiningContext, kind as Gathering),
 });
-const miningAction = (body: (ctx: RoutineContext<"mining">) => Promise<Outcome>) => ({
-  only: "mining" as const,
+const gatheringAction = (body: (ctx: MiningContext, kind: Gathering) => Promise<Outcome>, only: readonly Gathering[] = GATHERERS) => ({
+  only,
   takesPlace: false,
-  run: (ctx: ActionContext) => body(ctx as RoutineContext<"mining">),
+  run: (ctx: ActionContext, kind: TaskKind) => body(ctx as MiningContext, kind as Gathering),
+});
+
+const constructionWord = <T>(body: (ctx: RoutineContext<"construction">) => T) => ({
+  only: ["construction"] as const,
+  of: (ctx: ActionContext): T => body(ctx as RoutineContext<"construction">),
+});
+const constructionAction = (body: (ctx: RoutineContext<"construction">) => Promise<Outcome>) => ({
+  only: ["construction"] as const,
+  takesPlace: false,
+  run: (ctx: ActionContext) => body(ctx as RoutineContext<"construction">),
 });
 
 /** The phase that flies a ship back to the market its read is for. */
 const BACK_TO_MARKET: Record<TaskKind, TaskPhase> = {
   mining: "TRAVEL_TO_MARKET",
+  siphon: "SIPHON_TRAVEL_TO_MARKET",
   contract: "CONTRACT_TRAVEL_TO_MARKET",
   scout: "SCOUT_TRAVEL",
+  construction: "CONSTRUCTION_TRAVEL_TO_MARKET",
 };
 
 const goTo: Run = async (ctx, kind, place) => {
@@ -151,28 +170,33 @@ const readMarket: Run = async (ctx, kind, target) => {
 const ACTIONS = {
   goTo: { takesPlace: true, run: goTo },
   readMarket: { takesPlace: true, run: readMarket },
-  survey: miningAction(survey),
-  extract: miningAction(extract),
-  sellHold: miningAction(sellHold),
+  survey: gatheringAction(survey, ["mining"]),
+  extract: gatheringAction(extract, ["mining"]),
+  siphon: gatheringAction(siphon, ["siphon"]),
+  sellHold: gatheringAction(sellHold),
   sellOthers: contractAction(sellOthers),
   buyOwed: contractAction(buyOwed),
   deliver: contractAction(deliver),
   fulfil: contractAction(fulfil),
+  buyMaterial: constructionAction(buyMaterial),
+  supplySite: constructionAction(supplySite),
 } satisfies Record<string, Word & { takesPlace: boolean; run: Run }>;
 
 const PLACES = {
   assignedMarket: {
-    only: "scout",
+    only: ["scout"],
     of: (ctx: ActionContext, kind: TaskKind): Place => ({
       waypoint: requireTarget(ctx.task.asteroidWaypoint, `${kind} target`),
       exit: "required",
     }),
   },
-  assignedField: miningWord(assignedField),
-  bestMarket: miningWord(bestMarket),
+  assignedField: gatheringPlace(assignedField),
+  bestMarket: gatheringPlace(bestMarket),
   contractBuyer: contractWord(contractBuyer),
   contractMarket: contractWord(contractMarket),
   contractDestination: contractWord(contractDestination),
+  constructionSeller: constructionWord(constructionSeller),
+  constructionSite: constructionWord(constructionSite),
 } satisfies Record<string, Word & { of: (ctx: ActionContext, kind: TaskKind) => Place }>;
 
 const CONDITIONS = {
@@ -185,10 +209,13 @@ const CONDITIONS = {
 /** One list per kind, checked by the compiler: the positions a routine of that kind can be in. */
 const PHASES: {
   mining: Record<MiningPhase, true>;
+  siphon: Record<SiphonPhase, true>;
   contract: Record<ContractPhase, true>;
   scout: Record<ScoutPhase, true>;
+  construction: Record<ConstructionPhase, true>;
 } = {
   mining: { TRAVEL_TO_ASTEROID: true, SURVEY: true, EXTRACT: true, TRAVEL_TO_MARKET: true, SELL: true },
+  siphon: { SIPHON_TRAVEL: true, SIPHON_EXTRACT: true, SIPHON_TRAVEL_TO_MARKET: true, SIPHON_SELL: true },
   contract: {
     CONTRACT_TRAVEL_TO_SELL: true,
     CONTRACT_SELL: true,
@@ -199,6 +226,12 @@ const PHASES: {
     CONTRACT_FULFILL: true,
   },
   scout: { SCOUT_TRAVEL: true, SCOUT_REFRESH: true },
+  construction: {
+    CONSTRUCTION_TRAVEL_TO_MARKET: true,
+    CONSTRUCTION_BUY: true,
+    CONSTRUCTION_TRAVEL_TO_SITE: true,
+    CONSTRUCTION_SUPPLY: true,
+  },
 };
 
 /**
@@ -223,6 +256,50 @@ type Step = CallStep | SwitchStep;
 
 const RESERVED_NAMES = ["continue", "end", "exit"];
 
+/** What `loadRoutine` has loaded, by kind. The public read answers from it (meta#628), so nothing describes a routine twice. */
+const loaded = new Map<TaskKind, Step[]>();
+
+/** One step of a loaded routine, as it is read from outside. `then` is the name of a step, or `end`: the cycle is over. */
+export interface RoutineActionStep {
+  /** The phase name: what a ship's task shows as its `phase`. */
+  name: string;
+  action: string;
+  place: string | null;
+  then: string;
+}
+
+/** A decision, taken right after the action before it. The first case that holds wins; `condition: null` always holds. */
+export interface RoutineDecisionStep {
+  name: string;
+  cases: { condition: string | null; then: string }[];
+}
+
+export interface LoadedRoutine {
+  /** The kind of work, as a ship's task names it. */
+  kind: string;
+  /** In the order they are run. */
+  steps: (RoutineActionStep | RoutineDecisionStep)[];
+}
+
+/** Every routine the service has loaded, as it runs it, in the order of `PHASES`. */
+export function loadedRoutines(): LoadedRoutine[] {
+  return (Object.keys(PHASES) as TaskKind[]).flatMap((kind) => {
+    const steps = loaded.get(kind);
+    if (steps === undefined) return [];
+    const target = (position: number) => steps.at(position)?.name ?? "end";
+    return [
+      {
+        kind,
+        steps: steps.map((step) =>
+          "action" in step
+            ? { name: step.name, action: step.action, place: step.place, then: target(step.then) }
+            : { name: step.name, cases: step.cases.map(({ when, then }) => ({ condition: when ?? null, then: target(then) })) }
+        ),
+      },
+    ];
+  });
+}
+
 /**
  * The one kind whose `goTo` load does not hold to `PHASE_AFTER_WAIT` (meta#447): the spin guard's test reaches its
  * loop through a scout's flight. Every other kind, and any later one, is held to it.
@@ -238,6 +315,7 @@ export function loadRoutine<K extends TaskKind>(
   document: unknown
 ): (ctx: RoutineContext<K>) => Promise<TickResult | null> {
   const steps = parse(kind, document);
+  loaded.set(kind, steps);
   const positions = new Map(steps.map((step, index) => [step.name, index]));
 
   /** Where a finished action leads: the next `call` task, walking any `switch` on the way, or the end. */
@@ -245,7 +323,9 @@ export function loadRoutine<K extends TaskKind>(
     let next = first;
     for (let passed = 0; ; passed++) {
       const step = steps.at(next);
-      if (step === undefined) return { task: idleTask(ctx.task), ended: true };
+      // The end of a cycle keeps a member of its site (meta#589); every other way to idle drops it.
+      const site = ctx.task.constructionSite;
+      if (step === undefined) return { task: { ...idleTask(ctx.task), ...(site == null ? {} : { constructionSite: site }) }, ended: true };
       if ("action" in step) return { task: withPhase(ctx.task, step.name as TaskPhase), ended: false };
       if (passed >= MAX_PASSED_SWITCHES) {
         throw new Error(`routine ${kind}: ${step.name}: passed ${String(MAX_PASSED_SWITCHES)} switches without an action`);
@@ -301,7 +381,7 @@ function parse(kind: TaskKind, document: unknown): Step[] {
   const word = <T extends object>(task: string, what: string, words: T, value: unknown): keyof T & string => {
     if (typeof value !== "string" || !Object.hasOwn(words, value)) return fail(task, `unknown ${what} ${String(value)}`);
     const { only } = (words as Record<string, Word>)[value];
-    if (only !== undefined && only !== kind) fail(task, `${what} ${value} is only for a ${only} routine`);
+    if (only !== undefined && !only.includes(kind)) fail(task, `${what} ${value} is only for a ${only.join(" or ")} routine`);
     return value as keyof T & string;
   };
 
@@ -346,6 +426,8 @@ function parse(kind: TaskKind, document: unknown): Step[] {
         const then = directive(name, index, rule.then);
         return rule.when === undefined ? { then } : { when: word(name, "condition", CONDITIONS, rule.when), then };
       });
+      // With no case that holds, the next step runs: said as a case, so that a reader need not know it.
+      if (cases.every((rule) => "when" in rule)) cases.push({ then: index + 1 });
       return { name, cases };
     }
     return fail(name, `unknown task type ${Object.keys(body).join(", ")}`);

@@ -238,8 +238,10 @@
         "type": "string",
         "enum": [
           "mining",
+          "siphon",
           "contract",
-          "scout"
+          "scout",
+          "construction"
         ]
       },
       "EvaluationCurrent": {
@@ -319,6 +321,36 @@
         "type": "object",
         "additionalProperties": true
       },
+      "ConstructionOrderView": {
+        "properties": {
+          "tradeSymbol": {
+            "type": "string"
+          },
+          "market": {
+            "type": "string",
+            "nullable": true,
+            "description": "Where it is bought; null with nothing to buy and no seller known."
+          },
+          "units": {
+            "type": "number",
+            "format": "double",
+            "description": "Units the cycle means to bring, those aboard included."
+          },
+          "estimatedCost": {
+            "type": "number",
+            "format": "double",
+            "description": "At the seller's stored price; 0 where the units are aboard."
+          }
+        },
+        "required": [
+          "tradeSymbol",
+          "market",
+          "units",
+          "estimatedCost"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
       "EvaluationProposal": {
         "description": "What the planner would assign to the ship now (meta#484), in the words of an option.",
         "properties": {
@@ -327,6 +359,10 @@
           },
           "target": {
             "type": "string"
+          },
+          "construction": {
+            "$ref": "#/components/schemas/ConstructionOrderView",
+            "description": "Set for construction (meta#589): what the cycle brings."
           }
         },
         "required": [
@@ -571,6 +607,8 @@
           "earnings_stalled",
           "repeated_denied",
           "trade_unclear",
+          "construction_leftover",
+          "refuel_refused",
           "consecutive_failures",
           "error_rate",
           "market_stale",
@@ -703,6 +741,59 @@
         "type": "object",
         "additionalProperties": true
       },
+      "ConstructionPhase": {
+        "type": "string",
+        "enum": [
+          "CONSTRUCTION_TRAVEL_TO_MARKET",
+          "CONSTRUCTION_BUY",
+          "CONSTRUCTION_TRAVEL_TO_SITE",
+          "CONSTRUCTION_SUPPLY"
+        ]
+      },
+      "ConstructionWorker": {
+        "description": "A ship of a site (meta#589). Between two cycles, waiting for the next one, the last three are null.",
+        "properties": {
+          "shipSymbol": {
+            "type": "string"
+          },
+          "phase": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ConstructionPhase"
+              }
+            ],
+            "nullable": true
+          },
+          "tradeSymbol": {
+            "type": "string",
+            "nullable": true,
+            "description": "The material it brings."
+          },
+          "units": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Units of it this cycle still means to bring, those aboard included."
+          }
+        },
+        "required": [
+          "shipSymbol",
+          "phase",
+          "tradeSymbol",
+          "units"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "SiteWaitingReason": {
+        "type": "string",
+        "enum": [
+          "site-not-read",
+          "no-seller",
+          "reserve-floor",
+          "no-ship"
+        ]
+      },
       "ConstructionSeller": {
         "properties": {
           "waypoint": {
@@ -753,6 +844,11 @@
       },
       "ConstructionMaterial": {
         "properties": {
+          "blockedSince": {
+            "type": "string",
+            "nullable": true,
+            "description": "Not bought since then, until the site is read again: the site refused it, or a supply may be missing from its count."
+          },
           "tradeSymbol": {
             "type": "string"
           },
@@ -803,6 +899,7 @@
           }
         },
         "required": [
+          "blockedSince",
           "tradeSymbol",
           "required",
           "fulfilled",
@@ -817,6 +914,22 @@
       },
       "ConstructionProject": {
         "properties": {
+          "workers": {
+            "items": {
+              "$ref": "#/components/schemas/ConstructionWorker"
+            },
+            "type": "array",
+            "description": "The ships set to it (meta#589)."
+          },
+          "waitingFor": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SiteWaitingReason"
+              }
+            ],
+            "nullable": true,
+            "description": "Why a place stays empty: the site was not read (or must be read again), no material left has a seller, the money\nabove the reserve floor does not cover a load and one batch, or no ship can take it. Null with every place taken, with all that is left\non its way, with the number at 0, or where it cannot be told."
+          },
           "waypoint": {
             "type": "string"
           },
@@ -849,6 +962,8 @@
           }
         },
         "required": [
+          "workers",
+          "waitingFor",
           "waypoint",
           "type",
           "readAt",
@@ -946,6 +1061,109 @@
         "type": "object",
         "additionalProperties": true
       },
+      "RoutineActionStep": {
+        "description": "One step of a loaded routine, as it is read from outside. `then` is the name of a step, or `end`: the cycle is over.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The phase name: what a ship's task shows as its `phase`."
+          },
+          "action": {
+            "type": "string"
+          },
+          "place": {
+            "type": "string",
+            "nullable": true
+          },
+          "then": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "action",
+          "place",
+          "then"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "RoutineDecisionStep": {
+        "description": "A decision, taken right after the action before it. The first case that holds wins; `condition: null` always holds.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "cases": {
+            "items": {
+              "properties": {
+                "then": {
+                  "type": "string"
+                },
+                "condition": {
+                  "type": "string",
+                  "nullable": true
+                }
+              },
+              "required": [
+                "then",
+                "condition"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "cases"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "LoadedRoutine": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "The kind of work, as a ship's task names it."
+          },
+          "steps": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RoutineActionStep"
+                },
+                {
+                  "$ref": "#/components/schemas/RoutineDecisionStep"
+                }
+              ]
+            },
+            "type": "array",
+            "description": "In the order they are run."
+          }
+        },
+        "required": [
+          "kind",
+          "steps"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "RoutinesAnswer": {
+        "properties": {
+          "routines": {
+            "items": {
+              "$ref": "#/components/schemas/LoadedRoutine"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "routines"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
       "EventsAnswer": {
         "properties": {
           "events": {
@@ -988,6 +1206,16 @@
           "SELL"
         ]
       },
+      "SiphonPhase": {
+        "type": "string",
+        "enum": [
+          "SIPHON_TRAVEL",
+          "SIPHON_EXTRACT",
+          "SIPHON_TRAVEL_TO_MARKET",
+          "SIPHON_SELL"
+        ],
+        "description": "meta#515."
+      },
       "ContractPhase": {
         "type": "string",
         "enum": [
@@ -1013,10 +1241,16 @@
             "$ref": "#/components/schemas/MiningPhase"
           },
           {
+            "$ref": "#/components/schemas/SiphonPhase"
+          },
+          {
             "$ref": "#/components/schemas/ContractPhase"
           },
           {
             "$ref": "#/components/schemas/ScoutPhase"
+          },
+          {
+            "$ref": "#/components/schemas/ConstructionPhase"
           }
         ]
       },
@@ -1061,6 +1295,28 @@
       },
       "ShipTask": {
         "properties": {
+          "constructionSite": {
+            "type": "string",
+            "nullable": true,
+            "description": "The construction site the ship is a member of (meta#589): set with its task, kept by the end of a cycle and by\nnothing else (`idleTask` clears it). Absent: none."
+          },
+          "constructionUnits": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Units of the material this cycle still means to bring, those aboard included: what other ships may not buy."
+          },
+          "constructionPrice": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "The last price a unit was judged at, for the money those units still cost."
+          },
+          "constructionRefusals": {
+            "type": "number",
+            "format": "double",
+            "description": "Times the site refused this load's supply: a 429 or an outage is not one."
+          },
           "shipSymbol": {
             "type": "string"
           },
@@ -1126,6 +1382,42 @@
             "format": "double",
             "nullable": true,
             "description": "Contract: what the last purchase of this task paid per unit, which the reserve floor counts for the next one (meta#472)."
+          },
+          "prevUnitPrice": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Contract: what the purchase before the last paid per unit, at the same market (meta#607)."
+          },
+          "stopReadAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "Contract: when this stop's market was read for the purchase (meta#607); null away from a market."
+          },
+          "stopReads": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Live reads of this stop's market, each counted before it is made (meta#607)."
+          },
+          "stopSeenAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When a price was last seen at this stop (meta#607): an answered read or purchase."
+          },
+          "refuelRefusedSince": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "Since when the market has refused a refuel the ship cannot go on without (meta#634); cleared by one that works."
+          },
+          "refuelRefusedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When it last refused: the next ask waits from here."
           },
           "cycleStartedAt": {
             "type": "string",
@@ -1249,6 +1541,28 @@
       },
       "ShipTaskChange": {
         "properties": {
+          "constructionSite": {
+            "type": "string",
+            "nullable": true,
+            "description": "The construction site the ship is a member of (meta#589): set with its task, kept by the end of a cycle and by\nnothing else (`idleTask` clears it). Absent: none."
+          },
+          "constructionUnits": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Units of the material this cycle still means to bring, those aboard included: what other ships may not buy."
+          },
+          "constructionPrice": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "The last price a unit was judged at, for the money those units still cost."
+          },
+          "constructionRefusals": {
+            "type": "number",
+            "format": "double",
+            "description": "Times the site refused this load's supply: a 429 or an outage is not one."
+          },
           "shipSymbol": {
             "type": "string"
           },
@@ -1314,6 +1628,42 @@
             "format": "double",
             "nullable": true,
             "description": "Contract: what the last purchase of this task paid per unit, which the reserve floor counts for the next one (meta#472)."
+          },
+          "prevUnitPrice": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Contract: what the purchase before the last paid per unit, at the same market (meta#607)."
+          },
+          "stopReadAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "Contract: when this stop's market was read for the purchase (meta#607); null away from a market."
+          },
+          "stopReads": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Live reads of this stop's market, each counted before it is made (meta#607)."
+          },
+          "stopSeenAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When a price was last seen at this stop (meta#607): an answered read or purchase."
+          },
+          "refuelRefusedSince": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "Since when the market has refused a refuel the ship cannot go on without (meta#634); cleared by one that works."
+          },
+          "refuelRefusedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When it last refused: the next ask waits from here."
           },
           "cycleStartedAt": {
             "type": "string",
@@ -1428,6 +1778,7 @@
           "not-live",
           "manual",
           "pinned-away",
+          "put-off",
           "reserve-floor"
         ]
       },
@@ -2200,6 +2551,30 @@
         "x-auth": "public"
       }
     },
+    "/api/automation/v1/autopilot/routines": {
+      "get": {
+        "operationId": "Routines",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutinesAnswer"
+                }
+              }
+            }
+          }
+        },
+        "description": "The routines the service has loaded (meta#628): what a ship of each kind of work does in one cycle. A task's\n`phase` is the name of an action step of its kind's routine. A decision whose last case leads back to an earlier\nstep is a loop, and its first case names the condition that ends it. Answers from memory: no store, no game call.",
+        "tags": [
+          "autopilot"
+        ],
+        "security": [],
+        "parameters": [],
+        "x-auth": "public"
+      }
+    },
     "/api/automation/v1/autopilot/pause": {
       "post": {
         "operationId": "Pause",
@@ -2445,7 +2820,7 @@
             }
           }
         },
-        "description": "Takes manual control of a ship (meta#191): the autopilot leaves it alone from its next tick. Operator only: the\nservice's own machine token also holds `fleet:control`. Any ship may be taken, row or not, because live mode locks\nevery ship to hand actions. A repeat take on a ship that is already manual and holds no task changes nothing and logs\nnothing; on a ship with a leftover task it drops that task and logs one `manual_task_dropped` (never a second\n`ship_manual_control_taken`). In live mode or a confirmed cycle the autopilot also takes a ship itself, after five\nrefusals (`denied`) in a row of the ship's own action: `ship_manual_control_taken` then carries\n`actor: \"system:autopilot\"` and `reason: \"repeated_denied\"`, and only an operator hands the ship back. It also takes a\nship whose purchase or sale stayed unclear for 30 minutes (meta#606): `reason: \"trade_unclear\"`.",
+        "description": "Takes manual control of a ship (meta#191): the autopilot leaves it alone from its next tick. Operator only: the\nservice's own machine token also holds `fleet:control`. Any ship may be taken, row or not, because live mode locks\nevery ship to hand actions. A repeat take on a ship that is already manual and holds no task changes nothing and logs\nnothing; on a ship with a leftover task it drops that task and logs one `manual_task_dropped` (never a second\n`ship_manual_control_taken`). In live mode or a confirmed cycle the autopilot also takes a ship itself, after five\nrefusals (`denied`) in a row of the ship's own action: `ship_manual_control_taken` then carries\n`actor: \"system:autopilot\"` and `reason: \"repeated_denied\"`, and only an operator hands the ship back. It also takes a\nship whose purchase or sale stayed unclear for 30 minutes (meta#606): `reason: \"trade_unclear\"`, and one that leaves a\nconstruction site with material aboard (meta#589): `reason: \"construction_leftover\"`; and one whose needed refuel is\nrefused (meta#634): `reason: \"refuel_refused\"`.",
         "tags": [
           "autopilot"
         ],
