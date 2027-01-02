@@ -2,6 +2,7 @@ import request from "supertest";
 import type { Express } from "express";
 import type { Pool } from "pg";
 import { ContractRepo, type ContractRecord } from "../contractRepo";
+import { ObservationRepo } from "../observations";
 import { createPool, migrate } from "../db";
 import { ShipTaskRepo } from "../shipTaskRepo";
 import { EARNS } from "../planner";
@@ -422,6 +423,47 @@ describe("the ship proposal (meta#518)", () => {
     expect(await read()).toMatchObject({ proposal: null, reason: "payback-too-long", nearest: { paybackHours: 5.56 } });
     await setKnob("ship.maxPaybackHours", 24);
     expect((await read()).proposal).toMatchObject({ creditsPerHour: 9000, paybackHours: 5.56, work: { paysAtMost: 10_000 } });
+  });
+
+  // Money no object, the ship would take this contract, which is worth nothing without its advance.
+  const advanced = () => contract({ totalPayment: 60_000, onFulfilled: 20_000, expectedProfit: 15_000 });
+
+  it("a contract the credits left cannot carry hides no free mining", async () => {
+    await new ContractRepo(pool, clock).record(advanced());
+    offeredByGame();
+    credits = 50_000; // 42 000 left, the goods cost 45 000
+    expect((await read()).proposal).toMatchObject({ shipType: "SHIP_MINING_DRONE", work: { kind: "mining" }, paybackHours: 9.6 });
+  });
+
+  it("nor does it hide the floor on a miner", async () => {
+    await new ContractRepo(pool, clock).record(advanced());
+    offeredByGame();
+    credits = 12_999;
+    expect(await read()).toEqual(none("reserve-floor", drone()));
+  });
+
+  it("a payback of exactly the knob is refused", async () => {
+    await setKnob("cycle.overheadHoursPrior", 0.8); // 1 h a cycle: 1000 an hour, 8 h
+    await setKnob("ship.maxPaybackHours", 8);
+    expect(await read()).toEqual(none("payback-too-long", drone(8)));
+  });
+
+  it("the contract weight is not counted as credits", async () => {
+    await new ContractRepo(pool, clock).record(contract());
+    offeredByGame();
+    offers = hauler;
+    await setKnob("contract.taskWeight", 3);
+    expect((await read()).proposal?.creditsPerHour).toBe(59_000);
+  });
+
+  it("a measured field is measured, and lowered for a smaller hold", async () => {
+    ships = [ship("MINER-1", { mounts: MINER, hold: 30 })];
+    await new ShipTaskRepo(pool, clock).takeManualControl("MINER-1");
+    const observations = new ObservationRepo(pool, clock);
+    await observations.recordTravel({ distance: 100, hours: 1 });
+    await observations.recordMiningCycle({ shipSymbol: "MINER-1", asteroidWaypoint: "X1-BELT", revenue: 3000, cycleHours: 1.2, travelDistance: 20, unitsExtracted: 30 });
+    // Half the hold: 1500 a cycle of 1.2 h.
+    expect((await read()).proposal).toMatchObject({ creditsPerHour: 1250, work: { basis: "measured" } });
   });
 
   it("a contract at a loss earns nothing, hand-accepted or not", async () => {
