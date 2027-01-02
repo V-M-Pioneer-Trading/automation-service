@@ -228,6 +228,35 @@ describe("knob classes", () => {
     });
   });
 
+  // meta#483, operator decision 2027-01-02: what trading may spend is the operator's alone.
+  describe.each([
+    ["trade.minMarginPercent", 10, 0, 20],
+    ["trade.maxCreditsShare", 10, 0.1, 20],
+    ["trade.maxPriceAgeMinutes", 30, 1, 60],
+  ])("the trading knob %s", (name, fallback, min, value) => {
+    const put = (authorization: string) =>
+      request(app()).put(`/api/automation/v1/planner/knobs/${name}`).set("Authorization", authorization).send({ value });
+    const listed = async (query = "") => (await request(app()).get(`/api/automation/v1/planner/knobs${query}`)).body as KnobsBody;
+
+    it("is listed with the others, policy, with its default", async () => {
+      expect(findKnob(await listed(), name)).toMatchObject({ class: "policy", value: fallback, default: fallback, min });
+    });
+
+    it("is not among the knobs the AI supervisor reads as its own", async () => {
+      expect((await listed("?class=policy")).knobs.map((k) => k.name)).not.toContain(name);
+    });
+
+    it("refuses the AI supervisor's write and takes the operator's", async () => {
+      const refused = await put(machineBearer());
+      expect(refused.status).toBe(403);
+      expect((refused.body as ErrorBody).error.message).toBe(`${name} may only be changed by the operator`);
+      expect(findKnob(await listed(), name).value).toBe(fallback);
+
+      expect((await put(bearer())).status).toBe(200);
+      expect(findKnob(await listed(), name).value).toBe(value);
+    });
+  });
+
   it("still lets an operator write a model knob directly", async () => {
     const res = await request(app())
       .put("/api/automation/v1/planner/knobs/travel.speedUnitsPerHourPrior").set("Authorization", bearer())

@@ -44,7 +44,7 @@ import { siteGoesBefore, surveySite } from "./constructionSurvey";
 import { constructionGuard } from "./constructionWork";
 import { advanceContractTask, contractCargoAtStake, SELL_PHASES, startContractTask, type PurchaseGuard } from "./contractTask";
 import { EventLog } from "./eventLog";
-import type { Contract, ShipSnapshot, UnlabelledClients, UpstreamFailureKind } from "./gameClients";
+import type { Contract, ShipSnapshot, TradeOpportunity, UnlabelledClients, UpstreamFailureKind } from "./gameClients";
 import { UNRELATED_FAILURE_KINDS, UpstreamCallError } from "./gameClients";
 import { REFUEL_REFUSED, REPEATED_DENIED_EVENT } from "./fleetEvents";
 import { IntervalLoop } from "./intervalLoop";
@@ -184,6 +184,9 @@ const stallKey = (task: ShipTask, ship: ShipSnapshot): string =>
 /** `reportedNoTarget`'s spell key for an unpinned ship (meta#198 W7). */
 const NO_PIN = "none";
 
+/** How long a read of a system's trade opportunities is kept, a failed one too (meta#483). Fixed, not a knob. */
+const OPPORTUNITIES_KEPT_MS = 30_000;
+
 /**
  * What one walk of the fleet reads once (meta#198): the copy's ship list, ordered by symbol, read at the start of the
  * tick; the charted systems and the planner's shared read, each fetched on first use (`undefined` until then, `null`
@@ -308,6 +311,10 @@ export class FleetScheduler {
   // The last decision shadow mode logged per ship (meta#305, meta#198), in memory only; cleared on every arm, switch,
   // pause and stop, so the first preview after one is logged.
   private readonly lastShadowDecision = new Map<string, string>();
+  // The best trade logged per ship (meta#483), cleared with the decisions; and each system's opportunities, a failed
+  // read included, kept for OPPORTUNITIES_KEPT_MS.
+  private readonly lastShadowTrade = new Map<string, string>();
+  private readonly opportunityReads = new Map<string, { at: number; read: Promise<TradeOpportunity[] | null> }>();
   // Stale rows already reported, so the replan logs each once, not every run.
   private readonly reportedStale = new Set<string>();
   // Ships already reported as having nothing viable, ship -> what it was reported with (meta#192,
@@ -384,6 +391,7 @@ export class FleetScheduler {
     if (lifecycle !== this.lifecycle) {
       this.lifecycle = lifecycle;
       this.lastShadowDecision.clear();
+      this.lastShadowTrade.clear();
       this.clearStreaks();
       this.dwell.clear();
     }
@@ -438,6 +446,7 @@ export class FleetScheduler {
     this.clearStreaks();
     this.lifecycle = null;
     this.lastShadowDecision.clear();
+    this.lastShadowTrade.clear();
     this.dwell.clear();
     this.startedAt = this.deps.clock.now();
     this.loop.start();
@@ -456,6 +465,7 @@ export class FleetScheduler {
     this.clearStreaks();
     this.lifecycle = null;
     this.lastShadowDecision.clear();
+    this.lastShadowTrade.clear();
     this.dwell.clear();
   }
 
@@ -1539,9 +1549,58 @@ export class FleetScheduler {
     if (state.getStatus() !== "armed" || state.getMode() !== "shadow") return;
     // Log only a change of decision (kind or target) per ship; the baseline moves once the row is written, so a failed append retries.
     const decision = shadowDecisionKey(assignment);
-    if (decision === this.lastShadowDecision.get(ship.symbol)) return;
-    await events.append("planner_shadow_assignment", assignment.detail);
-    this.lastShadowDecision.set(ship.symbol, decision);
+    if (decision !== this.lastShadowDecision.get(ship.symbol)) {
+      await events.append("planner_shadow_assignment", assignment.detail);
+      this.lastShadowDecision.set(ship.symbol, decision);
+    }
+    // A pin names another kind: a trade cannot be pinned yet.
+    if (pin === null) await this.logShadowTrade(ship, walk, plannerWalk);
+  }
+
+  /** The trade Shadow would make (meta#483), logged when the best one changes. It reads stores only and starts nothing. */
+  private async logShadowTrade(ship: ShipSnapshot, walk: Walk, plannerWalk: PlannerWalk): Promise<void> {
+    const { planner, clock, state, events } = this.deps;
+    if (ship.cargo.capacity <= 0) return;
+    const opportunities = await this.opportunitiesOf(ship.nav.systemSymbol);
+    // Unread says nothing about the trades: the last one stays the baseline.
+    if (opportunities === null) return;
+    const best = await planner.bestTrade({ ship, now: clock.now(), fleet: walk.ships, walk: plannerWalk, opportunities });
+    if (state.getStatus() !== "armed" || state.getMode() !== "shadow") return;
+    if (best === null) {
+      this.lastShadowTrade.delete(ship.symbol);
+      return;
+    }
+    const key = `${best.good}|${best.buyWaypointSymbol}|${best.sellWaypointSymbol}`;
+    if (key === this.lastShadowTrade.get(ship.symbol)) return;
+    await events.append("planner_shadow_trade", {
+      shipSymbol: ship.symbol,
+      systemSymbol: ship.nav.systemSymbol,
+      good: best.good,
+      buyWaypoint: best.buyWaypointSymbol,
+      sellWaypoint: best.sellWaypointSymbol,
+      units: best.units,
+      buyPrice: best.purchasePrice,
+      sellPrice: best.sellPrice,
+      buyReadAt: best.buyReadAt,
+      sellReadAt: best.sellReadAt,
+      expectedProfit: Math.round(best.profit),
+      hours: best.hours,
+      creditsPerHour: Math.round(best.creditsPerHour),
+    });
+    this.lastShadowTrade.set(ship.symbol, key);
+  }
+
+  /** Null where market-service did not answer: no trade options, and nothing else is touched. */
+  private opportunitiesOf(system: string): Promise<TradeOpportunity[] | null> {
+    const now = this.deps.clock.now().getTime();
+    const kept = this.opportunityReads.get(system);
+    if (kept !== undefined && now - kept.at < OPPORTUNITIES_KEPT_MS) return kept.read;
+    const read = this.deps.clients.getOpportunities(system).catch((err: unknown) => {
+      logFailure("trade_opportunities_error", err);
+      return null;
+    });
+    this.opportunityReads.set(system, { at: now, read });
+    return read;
   }
 
   /** The systems navigation-service lists as charted: a store-only read (meta#198), once per walk, on first use. */

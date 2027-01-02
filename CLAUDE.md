@@ -39,6 +39,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `constructionTask.ts`, `constructionRoutine.ts`, `constructionActions.ts`, `constructionWork.ts` | A ship's work on a site (meta#589): `releaseReason` between steps, the words `buyMaterial` and `supplySite`, and their `ConstructionGuard` (stored site, the ships at work, the units each has taken). Nothing starts it yet | construction, tradeNote, contractRepo |
 | `tradeGate.ts` | `notedTrades`: the `purchase` and `sell` the routines' words are handed, which write the note first. `StoodDown` | tradeNote, gameClients |
 | `tradeTask.ts`, `tradeRoutine.ts`, `tradeActions.ts` | Trading (meta#483): `startTradeTask` (the order), the routine, the words `buyTradeBatch` and `sellTradeBatch`, `bookUnclearTrade`. Nothing starts it yet | contractActions, taskFsm, tradeNote; routine (types only) |
+| `tradeCandidate.ts` | What one `ShipSnapshot` would get out of one market-service opportunity, or why none (meta#483). Pure; `Planner.bestTrade` ranks with it for the Shadow log | tradeBatch, scoring, taskFsm |
 | `reconcileSettle.ts` | The settle time of a reconcile, for the accept press and the trade notes | gameClients |
 | `scoring.ts` | The credits-per-hour arithmetic. Pure, no imports from the rest of `src` | nothing |
 | `routeCost.ts` | `fuelAwareRoute`: Dijkstra over waypoints with fuel constraints (a hop costs the rounded distance, at least 1), and the one fuel-free rule (tank capacity 0: no range limit, `fuelUsed` 0, meta#198). `planTrip`: a route through several targets, its next hop and the fuel needed to the next refuel point; the planner and travel both judge with it (meta#457). Pure | gameClients (types) |
@@ -159,6 +160,9 @@ for callers who look there first.
   stored row before every batch (never a game call; too old or not bought there: stop), and judges the buying price by
   `quoteAt`, so the two-reads-a-stop rule holds for it too. A trade row in a phase of `TRADE_BUYING` reserves
   `budget - spent` in `committedSpend`, and its open note is then left out of `openBuySpend`: one of the two, never both.
+  A batch is judged by `clearsMargin` over `expectedRevenue` (`tradeBatch.ts`), whose fall of the selling price by our
+  own sales is **an assumption** until `trade_sell` rows measure it. A row without `minMarginPercent` (stored before it)
+  takes the knob's default. **The change that starts trading** must also give `EARNS.trade` its function (planner.ts).
   A lost purchase is booked by the gate at the price it was judged on (`bookUnclearTrade`, `estimated`). One trade per
   good and buying market (a unique index; `asteroidWaypoint` is the buying market, so `isIdle` is unchanged). The trip
   reroutes once for a better price (`trade.rerouted`); a market that no longer buys the good does not use that up.
@@ -958,7 +962,8 @@ Both the planner's scout scoring and the `market_stale` check read
   on its Clerk M2M token) is restricted to `policy`. Written as "not an
   operator" rather than "is a machine" so an unexpected kind fails toward the
   narrower set. Key on the center's `kind`, never on the `sub` prefix or on
-  a header's presence (it used to key on `X-Service-Secret`). Never move an
+  a header's presence (it used to key on `X-Service-Secret`). A `policy` knob with `operatorOnly` (the `trade.*`
+  knobs) is refused to every other kind too and left out of `getByClass`. Never move an
   `alert` or `model` knob to `policy` casually, and never call `set` without
   `allowedClasses` on a path a non-operator can reach.
 - A default is a safety decision. `credit.reserveFloor` defaults to a real

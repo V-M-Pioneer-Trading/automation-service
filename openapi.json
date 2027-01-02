@@ -1211,10 +1211,10 @@
             "format": "double",
             "description": "The share (0 to 1) of the credits above the reserve floor the whole trip may spend, judged again at each purchase."
           },
-          "minProfit": {
+          "minMarginPercent": {
             "type": "number",
             "format": "double",
-            "description": "The least a batch must be expected to gain, the first one after fuel."
+            "description": "The least a batch must be expected to gain, in percent of its cost, the first one after fuel; a batch must gain\nsomething also at 0. Absent on a row stored before the margin, which is then judged at the knob's default."
           },
           "maxPriceAgeMs": {
             "type": "number",
@@ -1230,6 +1230,16 @@
             "type": "number",
             "format": "double"
           },
+          "firstBuyPrice": {
+            "type": "number",
+            "format": "double",
+            "description": "What a unit of the trip's first purchase cost, from which the rise of the buying price is measured."
+          },
+          "buyBatches": {
+            "type": "number",
+            "format": "double",
+            "description": "The purchases of the trip so far."
+          },
           "rerouted": {
             "type": "boolean",
             "description": "The one look for a better market has been taken."
@@ -1242,7 +1252,6 @@
         "required": [
           "budget",
           "share",
-          "minProfit",
           "maxPriceAgeMs",
           "spent",
           "unitsBought",

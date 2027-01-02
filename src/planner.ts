@@ -1,7 +1,7 @@
 import type { ContractRecord, ContractRepo } from "./contractRepo";
 import { logFailure } from "./failureDetail";
 import { deliverableRows } from "./goneContract";
-import { UpstreamCallError, type Contract, type GameReads, type MarketData, type ShipSnapshot, type WaypointSummary } from "./gameClients";
+import { UpstreamCallError, type Contract, type GameReads, type MarketData, type ShipSnapshot, type TradeOpportunity, type WaypointSummary } from "./gameClients";
 import type { KnobRepo, KnobValues } from "./knobs";
 import type { MarketIntel, MarketIntelRepo } from "./marketIntelRepo";
 import type { ObservationRepo, ScoringModel } from "./observations";
@@ -11,6 +11,7 @@ import { arrivesInTime, contractResult, fuelBurnt, isHalfBought, judgeMarkets, r
 import { exitInReach, fuelAwareRoute, hopFuel, legFuel, routeOut, straightRoute, toRouteWaypoints } from "./routeCost";
 import { breachesReserveFloor, contractBreachesReserveFloor, contractHold, cycleHours, floorCredits, contractScore, isViableCandidate, miningScore, roundTrips, scoutScore, tripsFor } from "./scoring";
 import { purchasesNeeded, tradeVolumeOf } from "./tradeBatch";
+import { tradeCandidate, tradePair, type TradeFigures } from "./tradeCandidate";
 import type { MiningDecisionRecord, PlannerCandidate } from "./plannerDecision";
 import { decisionDetail } from "./plannerDecision";
 import { miningSites, type SellLeg } from "./miningSites";
@@ -216,9 +217,15 @@ export const EARNS: Record<TaskKind, ((choice: Choice, context: DecisionContext)
   construction: "earns-nothing",
   // meta#515: nothing starts it.
   siphon: "not-started",
-  // meta#483: nothing starts it.
+  // meta#483: nothing starts it, though Shadow logs the trade it would make (`bestTrade`). **The change that starts
+  // trading** scores it in `scoreKinds` and `chooseTarget` and gives it its function here: `tradeCandidate` over the
+  // system's opportunities for the ship offered, `from` and `to` the two markets, `good`, credits per hour unweighted,
+  // `paysAtMost` null.
   trade: "not-started",
 };
+
+/** An opportunity with what one ship would get out of it. */
+export type BestTrade = TradeOpportunity & TradeFigures & { creditsPerHour: number };
 
 /** "assumed" as soon as one figure of a score is still a knob's prior. */
 const basisOf = (...figures: (string | undefined)[]): "measured" | "assumed" => (figures.includes("prior") ? "assumed" : "measured");
@@ -957,6 +964,50 @@ export class Planner {
       contract: this.scoreContracts(accepted, ship, now, context),
       scout: this.scoreScouting(ship, marketIntel, now, context, claimed),
     };
+  }
+
+  /**
+   * The trade that would earn `ship` the most per hour, of market-service's opportunities (meta#483). **Starts nothing**:
+   * Shadow logs it. No part of `scoreKinds`, so no other kind's decision depends on it.
+   */
+  async bestTrade(params: {
+    ship: ShipSnapshot;
+    now: Date;
+    fleet: readonly ShipSnapshot[];
+    walk: PlannerWalk;
+    opportunities: readonly TradeOpportunity[];
+  }): Promise<BestTrade | null> {
+    const { ship, now, fleet, walk, opportunities } = params;
+    if (opportunities.length === 0) return null;
+    const [context, tasks] = await Promise.all([this.walkContext(walk, ship.nav.systemSymbol, fleet), this.tasks.listAll()]);
+    const trading = { ...context, now, taken: await this.takenPairs(tasks, ship.symbol, fleet) };
+    let best: BestTrade | null = null;
+    for (const opportunity of opportunities) {
+      const figures = tradeCandidate(ship, opportunity, trading);
+      if ("reason" in figures) continue;
+      const creditsPerHour = figures.profit / figures.hours;
+      if (best === null || creditsPerHour > best.creditsPerHour) best = { ...opportunity, ...figures, creditsPerHour };
+    }
+    return best;
+  }
+
+  /** What no trade of `shipSymbol` may buy: another ship's trade, or what a contract ship has still to buy. */
+  private async takenPairs(tasks: readonly ShipTask[], shipSymbol: string, fleet: readonly ShipSnapshot[]): Promise<Set<string>> {
+    const taken = new Set<string>();
+    for (const task of tasks) {
+      if (task.shipSymbol === shipSymbol) continue;
+      if (task.taskKind === "trade" && task.tradeSymbol !== null && task.marketWaypoint !== null) {
+        taken.add(tradePair(task.tradeSymbol, task.marketWaypoint));
+      }
+      if (task.taskKind !== "contract" || task.contractId === null) continue;
+      const record = await this.contracts.get(task.contractId);
+      const ship = fleet.find((s) => s.symbol === task.shipSymbol);
+      if (record?.procurementMarket == null || ship === undefined) continue;
+      if (record.unitsRequired - task.unitsDelivered > heldOf(ship, record)) {
+        taken.add(tradePair(record.tradeSymbol, record.procurementMarket));
+      }
+    }
+    return taken;
   }
 
   /**

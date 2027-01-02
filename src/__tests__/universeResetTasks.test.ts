@@ -149,7 +149,7 @@ describe("the tasks of the old universe after a reset (meta#634)", () => {
     tradeSymbol: "IRON_ORE",
     marketWaypoint: "X1-MARKET",
     destinationWaypoint: "X1-SELL",
-    trade: { budget: 5000, share: 1, minProfit: 1, maxPriceAgeMs: 60_000, spent: 1000, unitsBought: 10, rerouted: false, estimated: false },
+    trade: { budget: 5000, share: 1, minMarginPercent: 0, maxPriceAgeMs: 60_000, spent: 1000, unitsBought: 10, rerouted: false, estimated: false },
   };
 
   it.each([
