@@ -118,7 +118,8 @@ ours is in, the one that pays its price back soonest. Nothing is bought without 
   biggest miner and a slower engine than its fastest ship, never raised. A contract is judged with its real hold.
 - **Work** is mining or a contract, and only free work: not the target of a ship's task, nor what an idle ship would earn
   at now. A hand-accepted contract gives the new ship no priority. Scouting and construction earn nothing. Siphoning and
-  trading are not started by the autopilot, so they propose no ship, which would stand idle.
+  trading are not started by the autopilot, so they propose no ship, which would stand idle (trading: Shadow only logs
+  the trade it would make).
 - **Rules**, for a type that would earn, in this order: the credits left are not under `credit.reserveFloor` (ending on
   it is allowed: the ship comes with a full tank, though the autopilot sends it off only once the balance also
   covers that fuel) and cover the work; payback under `ship.maxPaybackHours`; paid back before the next reset. Without a
@@ -264,7 +265,7 @@ API. Knobs come in three classes, and **the class is the point**:
 | Class | What it is | Who may write it |
 |---|---|---|
 | **model** | A claim about how the universe behaves. Calibrated from observation; the stored value is only a cold-start prior. | Operator (to test a hypothesis). **Not the AI.** |
-| **policy** | A preference with no measurable true value. | Operator **and the AI supervisor**. |
+| **policy** | A preference with no measurable true value. | Operator **and the AI supervisor**, except the `trade.*` knobs: operator only. |
 
 | **alert** | The threshold that decides when something is wrong. | Operator only. **Not the AI.** |
 
@@ -283,7 +284,9 @@ caller, inside the same row lock as the write. Both kinds of caller need
 `planner:advise` (not `fleet:control`; decision 22). A human operator may then write any class. The supervisor,
 presenting a Clerk M2M token that auth-service reports as `kind: "machine"`,
 may write `policy` only and gets `403` otherwise — so it cannot resolve "the
-error alarm fired" by making the error alarm unable to fire. Either way the
+error alarm fired" by making the error alarm unable to fire. What trading may spend is the operator's alone
+(meta#483): the `trade.*` knobs are `policy`, listed by `GET /planner/knobs` with the others, left out of
+`?class=policy`, and a machine's write answers `403`. Either way the
 change lands in the event log with the caller's verified `sub` as its actor.
 
 ### model
@@ -307,6 +310,9 @@ change lands in the event log with the caller's verified `sub` as its actor.
 | `scout.creditsPerRefresh` | `500` | What refreshing one market's prices is worth. `0` disables scouting, except the flight to a faction waypoint for a contract (meta#511). |
 | `scout.stalenessThresholdHours` | `0.5` | Staleness at which a refresh is worth its full value. |
 | `credit.reserveFloor` | `5000` | Cash floor the planner will never spend past. `0` switches the protection off. |
+| `trade.minMarginPercent` | `10` | A batch of a trade is bought only if expected revenue minus fuel is at least its cost plus this percentage, and always more than its cost (0 to 1000). Operator only. |
+| `trade.maxCreditsShare` | `10` | Percentage of the credits above the floor one trade may spend on goods (0.1 to 100). Operator only. |
+| `trade.maxPriceAgeMinutes` | `30` | A trade is only started on prices at most this old (1 to 1440). Operator only. |
 | `ship.maxPaybackHours` | `24` | A ship is proposed (meta#518) only when it pays its price back in fewer hours (1 to 336). Nothing is bought without the operator. |
 | `mine.failureRetryLimit` | `3` | Consecutive failures on a target before giving up on it. |
 | `replan.debounceSeconds` | `30` | Minimum gap between replans; bursts coalesce into one. |
@@ -647,10 +653,16 @@ shadow, a hand trade of exactly the same units without taking the ship reads as 
 ### Trading (meta#483)
 
 A `trade` task buys one good at one market and sells it at another. Nothing starts one yet: a pin or a press for it is
-refused.
+refused. What trading would do is logged in Shadow (below).
 
 - Before each batch the selling market's stored price is asked again. It must not be older than the task's limit, and the
-  batch must gain more than zero and at least the task's minimum, the fuel of the flight counted against the first batch.
+  batch is bought only if its expected revenue minus fuel is at least its cost times (1 + the task's margin / 100), and
+  more than its cost also at a margin of 0; the fuel of the flight counts against the first batch. The price on the spot
+  is the cost.
+- **An assumption, not a measurement**: our own sales lower the selling price by the share our own purchases on this
+  trip have raised the buying price so far (from the first purchase to the price asked now), compounded over the sales
+  before the batch, as many as the selling market's trade volume makes of the units. No rise yet, or no volume known, is
+  no fall. Each `trade_sell` event holds `unitPrice`, `unitsHeld`, `tradeVolume` and `cycle`, to measure it by.
   The buying price is read by the contract's rule ([Never at a loss](#never-at-a-loss-meta607)). Fuel is costed for the
   flight mode flown, here and when another market is looked for.
 - A trip spends at most its budget and its share of the money above the reserve floor. Until the purchase is over, what is
@@ -670,6 +682,13 @@ refused.
   the selling market, else it waits and is handed over. Nothing is refuelled before a sale, and a market that gives no
   fuel is not counted on when another one is looked for.
 - An unclear purchase or sale and a universe reset are handled as for every task; a reset reports no `trade_loss`.
+- **Shadow** logs `planner_shadow_trade` when the trade that would earn a ship the most per hour changes: good, both
+  markets, units, both prices and when they were read, expected profit after fuel, hours, credits per hour. It is worked
+  out from market-service's stored opportunities of the ship's system (no game call; the answer, or its failure, is kept
+  30 seconds) and the first batch only: the free hold, both trade volumes, the share of the money above the floor, both
+  prices young enough (the selling price also on arrival at the buying market), the margin, a way out of the selling
+  market, no other ship trading or a contract ship still buying that good there, none of it aboard. A ship with a pin has
+  no trade logged. Live does not read the opportunities.
 - A trip that spent more than it earned logs `trade_loss`, which raises the anomaly of that name.
 - An older release does not know a trade row: let running trades finish before rolling back a release that starts them.
 

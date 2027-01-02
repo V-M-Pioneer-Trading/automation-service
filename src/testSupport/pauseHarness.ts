@@ -155,6 +155,10 @@ export class FakeGame {
         if (this.stored === "failed") throw new UpstreamCallError("stored market unread", "unavailable");
         return this.stored;
       },
+      getOpportunities: async () => {
+        await this.record("getOpportunities");
+        return [];
+      },
       getStoredMarkets: async () => {
         await this.record("getStoredMarkets");
         if (this.stored === "failed") throw new UpstreamCallError("stored markets unread", "unavailable");

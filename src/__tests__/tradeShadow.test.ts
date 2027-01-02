@@ -166,7 +166,7 @@ describe("the trade Shadow would make (meta#483)", () => {
   });
 
   it.each([
-    ["answers", () => offering({})],
+    ["answers", () => { offering({}); }],
     ["fails", () => (reply = () => ({ status: 503, body: {} }))],
   ])("keeps the read for 30 seconds where it %s", async (_name, set) => {
     set();
@@ -189,7 +189,9 @@ describe("the trade Shadow would make (meta#483)", () => {
 
   it.each([
     ["is down", () => (reply = () => ({ status: 503, body: {} }))],
-    ["is slow", () => (reply = () => ({ status: 200, body: {}, until: new Promise<void>((done) => setTimeout(done, 3000)) }))],
+    ["is slow", () => (reply = () => ({ status: 200, body: {}, until: new Promise<void>((done) => {
+      setTimeout(done, 3000);
+    }) }))],
     ["answers nonsense", () => (reply = () => ({ status: 200, body: { opportunities: "none" } }))],
     ["answers entries that are no opportunities", () => (reply = () => ({ status: 200, body: { opportunities: [null, 7, { good: "IRON_ORE" }] } }))],
   ])("decides the other kinds the same where market-service %s", async (_name, set) => {
