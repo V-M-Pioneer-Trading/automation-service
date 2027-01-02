@@ -1003,22 +1003,48 @@ describe("never buy at a loss (meta#607)", () => {
       expect(world.freshReads).toEqual([MARKET, MARKET]);
     });
 
-    it("buys nothing near the floor on a price it can no longer read, and waits", async () => {
+    /** The estimate the planner judges the floor on: what ten units cost, which 6,050 credits carry. */
+    const estimateFits = () => pool.query("UPDATE contract SET expected_profit = total_payment - 1000");
+
+    it("gives the contract back near the floor on a price it can no longer read", async () => {
       world.credits = 6050;
       world.faults.push({ action: "purchase", nth: 1, status: 429 }, { action: "purchase", nth: 2, status: 429 });
-      await seed(40);
+      await seed(10);
+      await estimateFits();
       await tick(2);
       world.markets[0].price = 150;
 
-      expect(await lowest(20)).toBe(6050);
+      expect(await lowest(5)).toBe(6050);
       expect(purchases()).toBe(2);
       expect(world.freshReads).toEqual([MARKET, MARKET]);
-      expect(await task()).toMatchObject({ phase: "CONTRACT_PURCHASE", stopReads: 2 });
+      expect(await events("contract_reserve_floor")).toHaveLength(1);
+      expect(isIdle(await task())).toBe(true);
+      expect((await row()).status).toBe("accepted");
 
-      // Money enough for two batches again: the ship goes on without another read.
-      world.credits = 20_000;
-      await tick(2);
-      expect(purchases()).toBeGreaterThan(2);
+      // After the hour's hold a new stop reads again, and buys.
+      world.markets[0].price = 100;
+      clock.advance(3_600_000);
+      await tick(5);
+      expect(world.unitsBought).toBe(10);
+    });
+
+    it.each([429, 400])("costs two reads, two purchase calls and one event an hour while purchases are refused with %i", async (status) => {
+      world.credits = 6050;
+      world.refused.set("purchase", status);
+      await seed(10);
+      await estimateFits();
+
+      // Three hours, a tick a minute.
+      for (let minute = 0; minute < 180; minute++) {
+        await tick();
+        clock.advance(55_000);
+      }
+
+      expect(world.freshReads).toHaveLength(6);
+      expect(purchases()).toBe(6);
+      expect(await events("contract_reserve_floor")).toHaveLength(3);
+      expect(await events("mining_task_failed")).toHaveLength(0);
+      expect(world.credits).toBe(6050);
     });
 
     it("delivers what is aboard where it can no longer read the price near the floor", async () => {
