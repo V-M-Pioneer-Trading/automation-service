@@ -169,7 +169,7 @@ function afterUnknownPurchase(ctx: ContractContext): Outcome {
 /** The task away from a market: the next purchase starts with a fresh read and no price paid. */
 const leftTheStop = ({ paidUnitPrice: _paid, prevUnitPrice: _prev, stopReadAt: _readAt, stopReads: _reads, stopSeenAt: _seenAt, ...task }: ShipTask): ShipTask => task;
 
-/** The live reads of a market a ship makes per stop at most (meta#607): the first, and one to confirm a "no". */
+/** The live reads of a market a ship makes per stop at most (meta#607): the first, and one more, to confirm a "no" or near the reserve floor. */
 export const MAX_STOP_READS = 2;
 /** The age from which a price seen at a stop no longer counts for a purchase (meta#607): it is read again. */
 export const MAX_STOP_PRICE_AGE_MS = 5 * 60_000;
@@ -181,7 +181,6 @@ interface Quote {
   price: number | null;
   /** Not seen on the spot in this step: worked out from the stop's earlier read and what was paid since. */
   guessed: boolean;
-  listed: number | null;
   volume: number | null;
   readAt?: string;
 }
@@ -203,7 +202,6 @@ export async function quoteAt(ctx: TaskContext & PurchaseGuard, waypoint: string
     task: at,
     price,
     guessed,
-    listed: goodIn(market)?.purchasePrice ?? null,
     volume: tradeVolumeOf(market, tradeSymbol),
     ...(market?.readAt === undefined ? {} : { readAt: market.readAt }),
   });
@@ -439,6 +437,19 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
     quote = (await quoteAt(ctx, waypoint, tradeSymbol, true)) ?? quote;
     loss = quote.price === null ? null : await lossAt(quote.price);
   }
+  // The reserve floor (meta#638). Near it, where the money above it pays less than two batches, a batch is bought only
+  // on a price read in this step: a stored one is old, whatever was paid since, and others buy there too.
+  const funds =
+    ctx.reserveFloor === undefined || quote.price === null || loss !== null
+      ? undefined
+      : { currentCredits: (await clients.getAgent()).credits - ((await ctx.openBuys?.()) ?? 0), reserveFloor: await ctx.reserveFloor() };
+  const readNow = (): boolean => (quote.task.stopReads ?? 0) > (task.stopReads ?? 0);
+  const breaches = (price: number, batches: number): boolean =>
+    funds !== undefined && breachesReserveFloor({ ...funds, estimatedCost: batches * batchUnits(units, quote.volume) * price });
+  if (quote.price !== null && !readNow() && breaches(quote.price, 2) && (task.stopReads ?? 0) < MAX_STOP_READS) {
+    quote = (await quoteAt(ctx, waypoint, tradeSymbol, true)) ?? quote;
+    loss = quote.price === null ? null : await lossAt(quote.price);
+  }
   if (quote.price === null || loss !== null) {
     return stay({
       task: quote.task,
@@ -452,16 +463,14 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   const batch = batchUnits(units, volume);
   /** This trip's load takes more than one purchase. */
   const split = volume !== null && volume < Math.min(contract.unitsRequired - task.unitsDelivered, contractHold(ship.cargo, tradeSymbol));
-  const listed = quote.listed;
-  if (volume !== null && listed !== null && ctx.reserveFloor !== undefined) {
-    const floored = breachesReserveFloor({
-      currentCredits: (await clients.getAgent()).credits - ((await ctx.openBuys?.()) ?? 0),
-      // The stored row does not move with our own purchases: what the last one paid counts where it is more.
-      estimatedCost: batch * Math.max(listed, task.paidUnitPrice ?? 0),
-      reserveFloor: await ctx.reserveFloor(),
-    });
-    if (floored) {
-      if (held > 0) return goOnWithWhatIsAboard({ ...ctx, task: leftTheStop(task) }, "reserve floor");
+  // The higher of the price judged at (listed, or the guess from what was paid) and the last price paid: what the floor
+  // counts, and what an unclear purchase is noted at.
+  const unitPrice = Math.max(quote.price, task.paidUnitPrice ?? 0);
+  if (funds !== undefined) {
+    // Near the floor with no read left to see the price, nothing is bought either.
+    const short = breaches(unitPrice, 1);
+    if (short || (!readNow() && breaches(unitPrice, 2))) {
+      if (held > 0) return goOnWithWhatIsAboard({ ...ctx, task: leftTheStop(task) }, short ? "reserve floor" : "price unknown");
       return stay({
         task,
         event: "contract_reserve_floor",
@@ -474,8 +483,7 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   await ctx.beforePurchase?.();
   let res: Awaited<ReturnType<typeof clients.purchase>>;
   try {
-    const seen = Math.max(listed ?? 0, task.paidUnitPrice ?? 0);
-    res = await clients.purchase(task.shipSymbol, tradeSymbol, batch, { price: seen > 0 ? seen : null, more: batch < units });
+    res = await clients.purchase(task.shipSymbol, tradeSymbol, batch, { price: unitPrice > 0 ? unitPrice : null, more: batch < units });
   } catch (err) {
     // Refused a second time, halfway through the load (no money left, say): deliver what is aboard.
     const refused = err instanceof UpstreamCallError && err.kind === "rejected" && task.failureCount > 0;

@@ -11,6 +11,10 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 
 - `GET /autopilot/routines`, public: the routines the service has loaded, step by step, for the interface to show a ship's place in one.
 
+## Buying for a contract keeps the reserve floor (meta#638)
+
+- A batch was judged at the listed or last paid price and charged more, so the balance could end below `credit.reserveFloor`; a market without a trade volume skipped the check. Now the price judged at (the guess with the last rise) counts, near the floor a batch is bought only on a price read just before it (still at most twice a stop; with no read left nothing is bought), an unclear purchase is counted at the price it was judged at, and a missing trade volume skips nothing.
+
 ## A refused refuel and an unclear purchase end (meta#634)
 
 - A refused refuel no longer repeats a step for ever: the ship flies on where its fuel covers the way its work needs, way out included, else it asks again once a minute and after ten minutes of refusals goes to the operator with the anomaly `refuel_refused`. A refused flight after it ends the same way at the failure limit.
