@@ -2070,6 +2070,203 @@
         "type": "object",
         "additionalProperties": true
       },
+      "ProposedWork": {
+        "description": "The work a ship that does not exist yet would do, as a proposal shows it (meta#518).",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/TaskKind"
+          },
+          "target": {
+            "type": "string",
+            "description": "The field or the contract id."
+          },
+          "from": {
+            "type": "string",
+            "nullable": true
+          },
+          "to": {
+            "type": "string",
+            "nullable": true
+          },
+          "good": {
+            "type": "string",
+            "nullable": true
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "measured",
+              "assumed"
+            ],
+            "description": "Whether the figure rests on something the fleet has measured."
+          },
+          "paysAtMost": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "The most this work brings altogether; null where it goes on."
+          }
+        },
+        "required": [
+          "kind",
+          "target",
+          "from",
+          "to",
+          "good",
+          "basis",
+          "paysAtMost"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ShipProposal": {
+        "properties": {
+          "shipType": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "yard": {
+            "type": "string"
+          },
+          "price": {
+            "type": "number",
+            "format": "double"
+          },
+          "priceReadAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "When the price was read from the game; null where navigation-service does not say."
+          },
+          "work": {
+            "$ref": "#/components/schemas/ProposedWork"
+          },
+          "creditsPerHour": {
+            "type": "number",
+            "format": "double"
+          },
+          "paybackHours": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxPaybackHours": {
+            "type": "number",
+            "format": "double"
+          },
+          "credits": {
+            "type": "number",
+            "format": "double"
+          },
+          "creditsAfter": {
+            "type": "number",
+            "format": "double"
+          },
+          "reserveFloor": {
+            "type": "number",
+            "format": "double"
+          },
+          "resetAt": {
+            "type": "string",
+            "description": "The game's predicted next reset, before which the price is earned back."
+          }
+        },
+        "required": [
+          "shipType",
+          "name",
+          "yard",
+          "price",
+          "priceReadAt",
+          "work",
+          "creditsPerHour",
+          "paybackHours",
+          "maxPaybackHours",
+          "credits",
+          "creditsAfter",
+          "reserveFloor",
+          "resetAt"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ProposalReason": {
+        "type": "string",
+        "enum": [
+          "reset-unknown",
+          "stores-unreadable",
+          "no-yard",
+          "no-prices",
+          "no-free-work",
+          "reserve-floor",
+          "payback-too-long",
+          "reset-too-near"
+        ],
+        "description": "Why there is no proposal. Of a type that would earn, the rules are the floor, the payback and the reset, in this order."
+      },
+      "NearestShip": {
+        "description": "The type that would pay back soonest and the rule it fails (`reason`).",
+        "properties": {
+          "shipType": {
+            "type": "string"
+          },
+          "yard": {
+            "type": "string"
+          },
+          "price": {
+            "type": "number",
+            "format": "double"
+          },
+          "paybackHours": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "shipType",
+          "yard",
+          "price",
+          "paybackHours"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "ShipProposalAnswer": {
+        "properties": {
+          "proposal": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShipProposal"
+              }
+            ],
+            "nullable": true
+          },
+          "reason": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProposalReason"
+              }
+            ],
+            "nullable": true,
+            "description": "Set exactly when `proposal` is null."
+          },
+          "nearest": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/NearestShip"
+              }
+            ],
+            "nullable": true,
+            "description": "Set with `reserve-floor`, `payback-too-long` and `reset-too-near`."
+          }
+        },
+        "required": [
+          "proposal",
+          "reason",
+          "nearest"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
       "NegotiateAnswer": {
         "description": "What a press answers: the offer the game made.",
         "properties": {
@@ -3115,6 +3312,50 @@
           }
         },
         "description": "The contracts the autopilot looked at (meta#193): every declined offer still open, with the numbers behind the\ndecision (payment, expected cost, expected profit, why it was declined, the deadline to accept), and every accepted\ncontract nobody works yet, with why it waits. Joins Postgres with agent-service's stored copy and makes no game call.\n`nextContract` (meta#511) says what the autopilot is doing about the next contract; it makes no game call either,\nand is `unknown` when a store it needs does not answer.\nPublic, like every read: it reads stores only and uses this service's own machine token, never the caller's header. Served only when the service has a fleet scheduler.",
+        "tags": [
+          "autopilot"
+        ],
+        "security": [],
+        "parameters": [],
+        "x-auth": "public"
+      }
+    },
+    "/api/automation/v1/autopilot/ship-proposal": {
+      "get": {
+        "operationId": "ShipProposal",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShipProposalAnswer"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "the service has no fleet scheduler",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "too many reads are waiting: Retry-After says when to ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "description": "The ship the autopilot would have the operator buy (meta#518): of every type with a stored price at a yard in a system\nthe fleet is in, the one that pays its price back soonest by the work it would find free; or `reason` why there is\nnone, with `nearest`, the type that came closest. Worked out on each read from stores only, with no game call, and\nnothing is bought or written. A store that does not answer is the reason `stores-unreadable`.\nPublic, like every read: the caller's header goes nowhere, and reads wait their turn and share an answer. Served only\nwhen the service has a fleet scheduler.",
         "tags": [
           "autopilot"
         ],

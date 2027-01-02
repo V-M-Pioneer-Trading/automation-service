@@ -143,6 +143,8 @@ describe("openapi.json error answers", () => {
         "POST /api/automation/v1/autopilot/ships/:shipSymbol/unpin 403",
         "POST /api/automation/v1/autopilot/ships/:shipSymbol/unpin 404",
         "GET /api/automation/v1/autopilot/contracts 404",
+
+        "GET /api/automation/v1/autopilot/ship-proposal 404",
         "POST /api/automation/v1/autopilot/contracts/:contractId/accept 403",
         "POST /api/automation/v1/autopilot/contracts/:contractId/accept 404",
         "POST /api/automation/v1/autopilot/contracts/:contractId/accept 409",

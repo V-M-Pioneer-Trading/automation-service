@@ -37,6 +37,7 @@ import { EventLog } from "./eventLog";
 import { acceptByHand, listContractDecisions } from "./contractDecisions";
 import { NextContractKeeper } from "./nextContract";
 import { evaluateShips, waitingAtSite } from "./evaluation";
+import { readShipProposal } from "./shipProposal";
 import { UpstreamCallError } from "./gameClients";
 import { logFailure } from "./failureDetail";
 import { createGameClients } from "./gameClients";
@@ -357,6 +358,18 @@ export function createApp(options: AppOptions) {
     confirmed,
     readShip: gameClients !== null ? (shipSymbol: string, timeoutMs?: number) => gameClients.getShip(shipSymbol, timeoutMs) : null,
     readShips: gameClients !== null ? (timeoutMs?: number) => gameClients.getShips(timeoutMs) : null,
+    shipProposal:
+      gameClients !== null && planner !== null
+        ? () =>
+            readShipProposal({
+              clients: gameClients,
+              planner,
+              tasks,
+              contracts,
+              clock,
+              nextReset: () => universeResetWatcher?.nextReset() ?? null,
+            })
+        : null,
     contractDecisions:
       decisionDeps !== null
         ? { list: () => listContractDecisions(decisionDeps), accept: (id: string, actor: string | null) => acceptByHand(decisionDeps, id, actor) }
@@ -417,6 +430,7 @@ export function createApp(options: AppOptions) {
     omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/unpin");
     omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/cycle");
     omitted.add("GET /api/automation/v1/autopilot/contracts");
+    omitted.add("GET /api/automation/v1/autopilot/ship-proposal");
     omitted.add("POST /api/automation/v1/autopilot/contracts/:contractId/accept");
     omitted.add("POST /api/automation/v1/autopilot/contracts/negotiate");
     omitted.add("GET /api/automation/v1/autopilot/ships/:shipSymbol/hand-control");
@@ -497,6 +511,9 @@ export function createApp(options: AppOptions) {
     res.status(500).json({ error: { message: "internal error" } });
   };
   app.use(onError);
+
+  /** Test hook: resolves once the reset check's first poll, and with it the predicted next reset, is in. */
+  app.locals.firstResetPoll = () => universeResetWatcher?.firstPoll() ?? Promise.resolve();
 
   // Anomaly detection runs independent of autopilot arm/abort by
   // design, so /autopilot/abort can't stop them — tests that spin up many

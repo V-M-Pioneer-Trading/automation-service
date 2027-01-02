@@ -152,6 +152,100 @@ interface ScoredKinds {
  */
 const mayDo = (ship: ShipSnapshot, pin: TaskKind | null, kind: TaskKind): boolean => (pin === null || pin === kind) && cannotDo(ship, kind) === null;
 
+/** The work a ship that does not exist yet would do, as a proposal shows it (meta#518). */
+export interface ProposedWork {
+  kind: TaskKind;
+  /** The field or the contract id. */
+  target: string;
+  from: string | null;
+  to: string | null;
+  good: string | null;
+  /** Whether the figure rests on something the fleet has measured. */
+  basis: "measured" | "assumed";
+  /** The most this work brings altogether; null where it goes on. */
+  paysAtMost: number | null;
+}
+
+export interface NewShipWork extends ProposedWork {
+  /** In real credits: the score without the kind's task weight, which steers the planner and pays nothing. */
+  creditsPerHour: number;
+}
+
+type Choice = NonNullable<ReturnType<typeof chooseTarget>>;
+
+/**
+ * What a ship to be bought could earn with each kind of work (meta#518), one entry per kind, so that a new kind does not
+ * compile without one. A kind the autopilot does not start must not propose a ship, which would stand idle: **the change
+ * that starts a kind gives it its function here**, and scores it in `scoreKinds` and `chooseTarget`.
+ */
+export const EARNS: Record<TaskKind, ((choice: Choice, context: DecisionContext) => NewShipWork | null) | "earns-nothing" | "not-started"> = {
+  mining: (choice, { knobs, model }) => {
+    if (choice.kind !== "mine") return null;
+    const { waypoint, score, creditsPerCycleSource } = choice.mine;
+    return {
+      kind: "mining",
+      target: waypoint,
+      from: waypoint,
+      // The buyer is picked on the cargo, when the hold is full.
+      to: null,
+      good: null,
+      creditsPerHour: score / knobs["mine.taskWeight"],
+      basis: basisOf(creditsPerCycleSource === "prior" ? "prior" : "measured", model.provenance.speed, model.provenance.overhead),
+      paysAtMost: null,
+    };
+  },
+  contract: (choice, { knobs, model }) => {
+    if (choice.kind !== "contract") return null;
+    const { record, score, expectedProfit } = choice.contract;
+    // An advance paid on accepting is in the balance: the new ship earns none of it. A rest figure leaves it out already.
+    const advance = record.restUnits === undefined ? record.totalPayment - (record.onFulfilled ?? record.totalPayment) : 0;
+    return {
+      kind: "contract",
+      target: record.contractId,
+      from: record.procurementMarket,
+      to: record.destinationWaypoint,
+      good: record.tradeSymbol,
+      creditsPerHour: (score / knobs["contract.taskWeight"]) * ((expectedProfit - advance) / expectedProfit),
+      basis: basisOf(model.provenance.speed, model.provenance.transactOverhead, model.provenance.fuel),
+      // What is still to come: the advance is already in the balance.
+      paysAtMost: record.restUnits === undefined ? (record.onFulfilled ?? record.totalPayment) : expectedProfit,
+    };
+  },
+  scout: "earns-nothing",
+  // meta#589: a site takes material and pays nothing.
+  construction: "earns-nothing",
+  // meta#515: nothing starts it.
+  siphon: "not-started",
+  // meta#483: nothing starts it.
+  trade: "not-started",
+};
+
+/** "assumed" as soon as one figure of a score is still a knob's prior. */
+const basisOf = (...figures: (string | undefined)[]): "measured" | "assumed" => (figures.includes("prior") ? "assumed" : "measured");
+
+/**
+ * The model as a ship with less hold than the fleet's biggest miner, or a slower engine than its fastest ship, would get
+ * it (meta#518). The mining score knows neither, so a better ship is not credited: the factors only lower.
+ */
+function modelFor(model: ScoringModel, ship: ShipSnapshot, fleet: readonly ShipSnapshot[]): ScoringModel {
+  const miners = fleet.filter((s) => s.cargo.capacity > 0 && cannotDo(s, "mining") === null);
+  const below = (own: number | undefined, best: number[]): number => (best.length === 0 || own === undefined ? 1 : Math.min(1, own / Math.max(...best)));
+  const hold = below(ship.cargo.capacity, miners.map((s) => s.cargo.capacity));
+  const speed = below(ship.engine?.speed, fleet.flatMap((s) => (s.engine?.speed === undefined ? [] : [s.engine.speed])));
+  return {
+    ...model,
+    speedUnitsPerHour: model.speedUnitsPerHour * speed,
+    fleetCreditsPerCycle: model.fleetCreditsPerCycle * hold,
+    creditsPerCycleByWaypoint: Object.fromEntries(Object.entries(model.creditsPerCycleByWaypoint).map(([at, credits]) => [at, credits * hold])),
+  };
+}
+
+/** The targets other ships hold: no new ship is counted on for them. */
+export interface HeldTargets {
+  fields: Set<string>;
+  contracts: Set<string>;
+}
+
 /** The choice between the kinds, one rule for `assignTarget` and an evaluation's proposal (meta#484). Null: nothing. */
 function chooseTarget(scored: ScoredKinds, ship: ShipSnapshot, pin: TaskKind | null) {
   const field = mayDo(ship, pin, "mining") ? scored.mining.chosen : null;
@@ -173,7 +267,7 @@ function chooseTarget(scored: ScoredKinds, ship: ShipSnapshot, pin: TaskKind | n
   if (scout !== null && scores.scout > scores.mine && scores.scout >= scores.contract) {
     return { kind: "scout" as const, target: scout.waypoint, scout };
   }
-  return field === null ? null : { kind: "mine" as const, target: field.waypoint };
+  return field === null ? null : { kind: "mine" as const, target: field.waypoint, mine: field };
 }
 
 const round = (value: number, decimals: number): number => Math.round(value * 10 ** decimals) / 10 ** decimals;
@@ -205,6 +299,8 @@ export interface DecisionContext {
   committedCredits: number;
   knobs: KnobValues;
   model: ScoringModel;
+  /** Set for a ship not yet bought (meta#518): mining fuel is not held against the floor. */
+  fuelAboard?: boolean;
 }
 
 /**
@@ -368,7 +464,9 @@ function miningCandidate(ship: ShipSnapshot, context: DecisionContext, asteroid:
     estimatedFuelCost,
     ...cycleWorth(model, asteroid),
     score,
-    breachesReserveFloor: breachesReserveFloor({ currentCredits: floorCredits(context), estimatedCost: estimatedFuelCost, reserveFloor: knobs["credit.reserveFloor"] }),
+    breachesReserveFloor:
+      context.fuelAboard !== true &&
+      breachesReserveFloor({ currentCredits: floorCredits(context), estimatedCost: estimatedFuelCost, reserveFloor: knobs["credit.reserveFloor"] }),
   };
 }
 
@@ -668,16 +766,72 @@ export class Planner {
    * one lost tick is cheaper than a purchase for an expired one. Nothing is written, so the next tick asks again.
    */
   async stillDeliverable(accepted: ContractRecord[], now: Date): Promise<ContractRecord[]> {
-    if (accepted.length === 0) return accepted;
-    let offered: Contract[];
     try {
-      offered = await this.clients.getContracts();
+      return await this.deliverable(accepted, now);
     } catch (err) {
       logFailure("planner_assignment_contracts_error", err);
       return [];
     }
+  }
+
+  /** `stillDeliverable` for a caller that must not take a failed read for "no contract" (meta#518). */
+  async deliverable(accepted: ContractRecord[], now: Date): Promise<ContractRecord[]> {
+    if (accepted.length === 0) return accepted;
+    const offered: Contract[] = await this.clients.getContracts();
     const deadlines = new Map(offered.map((c) => [c.id, c.terms.deadline]));
     return deliverableRows(accepted, offered, now).map((r) => ({ ...r, deadline: deadlines.get(r.contractId) }));
+  }
+
+  /**
+   * What `ship` would take of the work nobody holds, by the planner's own `scoreKinds` and `chooseTarget`, scouting
+   * aside: it earns nothing, so it never stands in the way of work that does (meta#518).
+   */
+  private freeChoice(ship: ShipSnapshot, pin: TaskKind | null, context: DecisionContext, accepted: ContractRecord[], held: HeldTargets, now: Date) {
+    const free = { ...context, sites: new Map([...context.sites].filter(([waypoint]) => !held.fields.has(waypoint))) };
+    const open = accepted.filter((c) => !held.contracts.has(c.contractId));
+    const scored = this.scoreKinds(ship, now, free, open, [], new Set());
+    // Every kind by name: one added to `ScoredKinds` does not compile until it has its line here.
+    const earning: Required<ScoredKinds> = { mining: scored.mining, contract: scored.contract, scout: null };
+    return chooseTarget(earning, ship, pin);
+  }
+
+  /**
+   * The best work a ship that does not exist yet would find free (meta#518); null where that earns nothing. A
+   * hand-accepted contract gives it no priority. `context.credits` is what would be left after buying it. Pure.
+   */
+  newShipWork(params: {
+    ship: ShipSnapshot;
+    fleet: readonly ShipSnapshot[];
+    context: DecisionContext;
+    accepted: ContractRecord[];
+    held: HeldTargets;
+    now: Date;
+  }): NewShipWork | null {
+    const { ship, fleet, accepted, held, now } = params;
+    // The yard hands it over with a full tank, so its first trip costs nothing the floor has to cover.
+    const context: DecisionContext = { ...params.context, model: modelFor(params.context.model, ship, fleet), fuelAboard: true };
+    const unpressed = accepted.map((c) => ({ ...c, operatorAccepted: false }));
+    const choice = this.freeChoice(ship, null, context, unpressed, held, now);
+    if (choice === null) return null;
+    const entry = EARNS[taskKindOf(choice.kind)];
+    const work = typeof entry === "function" ? entry(choice, context) : null;
+    // A kind weighted 0 scores 0.
+    return work !== null && Number.isFinite(work.creditsPerHour) && work.creditsPerHour > 0 ? work : null;
+  }
+
+  /** Holds for `held` what an idle ship would earn at (meta#518): the next ship is counted on for something else. */
+  holdNextTarget(params: {
+    ship: ShipSnapshot;
+    pin: TaskKind | null;
+    context: DecisionContext;
+    accepted: ContractRecord[];
+    held: HeldTargets;
+    now: Date;
+  }): void {
+    const { ship, pin, context, accepted, held, now } = params;
+    const choice = this.freeChoice(ship, pin, context, accepted, held, now);
+    if (choice?.kind === "mine") held.fields.add(choice.target);
+    if (choice?.kind === "contract") held.contracts.add(choice.target);
   }
 
   /**

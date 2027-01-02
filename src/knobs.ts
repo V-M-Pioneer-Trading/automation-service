@@ -181,6 +181,16 @@ export const KNOB_DEFINITIONS = [
       "0 disables the floor entirely, which risks the unrecoverable out-of-fuel-money spiral.",
   },
   {
+    name: "ship.maxPaybackHours",
+    class: "policy",
+    default: 24,
+    min: 1,
+    max: 336,
+    description:
+      "A ship is proposed for purchase only when what it would earn pays its price back in fewer hours than this " +
+      "(meta#518). Nothing is ever bought without the operator.",
+  },
+  {
     name: "mine.failureRetryLimit",
     class: "policy",
     default: 3,

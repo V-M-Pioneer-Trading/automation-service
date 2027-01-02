@@ -10,6 +10,7 @@ import { logFailure } from "../failureDetail";
 import { handControlVerdict } from "../handControl";
 import { dropManualTask } from "../manualTaskDrop";
 import type { NegotiateAnswer, NextContract } from "../nextContract";
+import type { ShipProposalAnswer } from "../shipProposal";
 import { PressBusy, PressRefusal } from "../press";
 import { loadedRoutines, type LoadedRoutine } from "../routine";
 import { confirmedCycleOf, pauseStateOf, type ConfirmedCycleState, type PauseState } from "../pauseState";
@@ -401,6 +402,26 @@ export class AutopilotController extends Controller {
       contracts: await answering(() => decisions.list()),
       nextContract: await autopilotOf(req).nextContract?.read(),
     }));
+  }
+
+  /**
+   * The ship the autopilot would have the operator buy (meta#518): of every type with a stored price at a yard in a system
+   * the fleet is in, the one that pays its price back soonest by the work it would find free; or `reason` why there is
+   * none, with `nearest`, the type that came closest. Worked out on each read from stores only, with no game call, and
+   * nothing is bought or written. A store that does not answer is the reason `stores-unreadable`.
+   * Public, like every read: the caller's header goes nowhere, and reads wait their turn and share an answer. Served only
+   * when the service has a fleet scheduler.
+   */
+  @Extension("x-auth", "public")
+  @Get("ship-proposal")
+  @Response<ErrorBody>(404, "the service has no fleet scheduler")
+  @Response<ErrorBody>(503, "too many reads are waiting: Retry-After says when to ask again")
+  public async shipProposal(@Request() req: ExpressRequest): Promise<ShipProposalAnswer> {
+    this.setHeader("Cache-Control", "no-store");
+    // Never null here: the route is not registered without a scheduler (server.ts).
+    const proposal = autopilotOf(req).shipProposal;
+    if (proposal === null) throw new HttpError(404, "not found");
+    return await readQueuesOf(req).shipProposal.shared(goneOf(req), proposal);
   }
 
   /**

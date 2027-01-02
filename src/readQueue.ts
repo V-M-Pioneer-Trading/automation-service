@@ -86,5 +86,6 @@ export const readQueues = () => ({
   evaluation: new ReadQueue("evaluation"),
   handControl: new ReadQueue("hand-control"),
   construction: new ReadQueue("construction"),
+  shipProposal: new ReadQueue("ship proposal"),
 });
 export type ReadQueues = ReturnType<typeof readQueues>;
