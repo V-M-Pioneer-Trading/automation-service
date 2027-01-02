@@ -431,7 +431,7 @@ export class Planner {
     return !ship.cargo.inventory.some((i) => i.symbol === tradeSymbol);
   }
 
-  private isHeld(ship: ShipSnapshot, target: string, now: Date): boolean {
+  isHeld(ship: ShipSnapshot, target: string, now: Date): boolean {
     const at = this.refused.get(holdKey(ship.symbol, target));
     return at !== undefined && now.getTime() - at.getTime() < REFUSED_HOLD_MS;
   }
@@ -536,7 +536,7 @@ export class Planner {
   }
 
   /** The decision context of one ship inside a walk: the walk's shared read and system, this decision's committed spend. */
-  private async walkContext(walk: PlannerWalk, systemSymbol: string, fleet: readonly ShipSnapshot[]): Promise<DecisionContext> {
+  async walkContext(walk: PlannerWalk, systemSymbol: string, fleet: readonly ShipSnapshot[]): Promise<DecisionContext> {
     const [read, committedCredits] = await Promise.all([this.systemOf(walk.systems, systemSymbol), this.contracts.committedSpend(fleet, walk.shared.model.fuelCreditsPerUnitDistance)]);
     return contextOf(systemSymbol, read, { ...walk.shared, committedCredits });
   }
@@ -667,7 +667,7 @@ export class Planner {
    * when there is a row to judge. Without that read none is known to be deliverable, so this decision gets no contract:
    * one lost tick is cheaper than a purchase for an expired one. Nothing is written, so the next tick asks again.
    */
-  private async stillDeliverable(accepted: ContractRecord[], now: Date): Promise<ContractRecord[]> {
+  async stillDeliverable(accepted: ContractRecord[], now: Date): Promise<ContractRecord[]> {
     if (accepted.length === 0) return accepted;
     let offered: Contract[];
     try {

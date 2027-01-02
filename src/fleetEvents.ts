@@ -27,7 +27,7 @@
  * something to leave lying around.
  */
 export const TASK_EVENT_PREDICATE =
-  "(type LIKE 'mining\\_%' OR type LIKE 'contract\\_%' OR type LIKE 'scout\\_%' OR (type LIKE 'construction\\_%' AND type <> 'construction_ships_changed'))";
+  "(type LIKE 'mining\\_%' OR type LIKE 'contract\\_%' OR type LIKE 'scout\\_%' OR (type LIKE 'construction\\_%' AND type NOT IN ('construction_ships_changed', 'construction_ended')))";
 
 /**
  * A dispatched action failed.

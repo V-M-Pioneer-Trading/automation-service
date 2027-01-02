@@ -270,7 +270,7 @@ change lands in the event log with the caller's verified `sub` as its actor.
 |---|---|---|
 | `anomaly.shipIdleMinutes` | `10` | Minutes without progress (outside a known wait) before a ship is flagged idle. |
 | `anomaly.profitDropFraction` | `0.5` | Earnings stalled if the newest hour's earnings fall below this fraction of the mean of the earlier hours of the last 6. |
-| `anomaly.creditsFlatWindowHours` | `2` | Earnings also stalled if credits show no net increase across this window. |
+| `anomaly.creditsFlatWindowHours` | `2` | Earnings also stalled if credits show no net increase across this window. What was paid for construction material counts as if still there. No `earnings_stalled` at all while ships work on a construction site and nothing else earns (meta#589). |
 | `anomaly.noEarningsMinutes` | `60` | Earnings also stalled if nothing at all sells across this window while armed or paused. |
 | `anomaly.consecutiveFailureLimit` | `3` | Consecutive failures on one ship that raise an anomaly. |
 | `anomaly.errorRateThreshold` | `0.1` | Error fraction of recent ship-task events — any task kind — that flags the fleet as failing. |
@@ -887,6 +887,8 @@ armed. A broken ship stays worth reporting while an operator investigates.
 | `trade_unclear` | A purchase or sale stayed unclear for 30 minutes and the ship was taken out of autopilot ([An unclear purchase or sale](#an-unclear-purchase-or-sale-meta606)). |
 | `repeated_denied` | The fleet scheduler saw the same `denied` failure five times in a row from one source (replan or tick). One anomaly per ship per dedupe cooldown. In live mode the fifth denial of a ship's own action also takes the ship out of autopilot (see the take route, meta#137). |
 
+`earnings_stalled` is not raised while at least one ship works on a construction site and no ship has work that earns (mining, contract; a scout earns nothing), as the operator asked (meta#589). A ship with a place on the site counts as working there for 10 minutes after its last cycle.
+
 `earnings_stalled` covers three readings of one problem, reported in
 `detail.reasons` and separately tunable. `profit_drop` and `credits_flat` were
 once separate checks; a fleet that stops earning trips both, so paging twice
@@ -1139,6 +1141,8 @@ not limited.
 |---|---|
 | `GET /construction/:systemSymbol` | A system's construction site as a project (meta#588), `project: null` where there is none: the site and what it builds, per material required and supplied units, its state (`sold` with the cheapest market, the stored price, when a ship of ours read it and the least the rest costs; `no-seller`; `unknown` with the number of markets without stored prices), `supplied` in the last 6 hours, the least cost of the whole with the materials left out, and the ships set on it. Stored reads only, never a game call. |
 | `PUT /construction/:systemSymbol/ships` | `{ ships: 0..5 }` (default 0). `construction_ships_changed` with the actor, only on a change. A game reset sets it back to 0. |
+
+Ships set to a site work on it (meta#589): each buys a material the site needs at the cheapest known seller, flies there and supplies it. In armed Live they start by themselves; in Shadow each cycle is a press. The autopilot picks ships without work first, then those that earn least, never a manual or pinned one, and only where the money above the reserve floor pays the whole load and one batch more. Where the planner's pick for a ship is a contract, the ship takes it (evaluation, press and Live alike); else the site goes before its other work. `construction_ended` (`complete` or `no-seller`) says once why the ships went back. Picking reads stored data only; the site itself is read from the game by the keeper, at most every 5 minutes, with this service's own `fleet:control` token.
 
 A material is sold where a stored market row prices it; a tie goes to the first market symbol. `supplied` comes from
 changes of the stored site's counts, kept with the times of the site reads that first and last showed them. It counts up

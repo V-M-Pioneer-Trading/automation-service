@@ -59,7 +59,7 @@ describe("anomaly tick over a fleet", () => {
     const s = new AnomalyScheduler({
       state,
       repo,
-      checker: new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), new EventLog(pool, clock), null),
+      checker: new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), new EventLog(pool, clock), null, new ShipTaskRepo(pool, clock)),
       webhook,
       events: new EventLog(pool, clock),
       clock,

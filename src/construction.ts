@@ -61,7 +61,7 @@ export class ConstructionRepo {
       const { rows } = await client.query<{ ships: number }>("SELECT ships FROM construction_setting WHERE system_symbol = $1 FOR UPDATE", [systemSymbol]);
       const from = rows[0].ships;
       if (from === ships) return;
-      await client.query("UPDATE construction_setting SET ships = $2 WHERE system_symbol = $1", [systemSymbol, ships]);
+      await client.query("UPDATE construction_setting SET ships = $2, ended_reason = NULL WHERE system_symbol = $1", [systemSymbol, ships]);
       await new EventLog(client, this.clock).append("construction_ships_changed", { systemSymbol, from, to: ships, actor });
       // Members between two cycles that have no place any more leave at once: the last by symbol first.
       await client.query(
@@ -73,6 +73,26 @@ export class ConstructionRepo {
            WHERE idle AND place > $2)`,
         [`${systemSymbol}-`, ships]
       );
+    });
+  }
+
+  /**
+   * `construction_ended` (meta#589), once: again only after a new number, or once the material could be brought again
+   * (`open`). The members between two cycles go back to the planner with it.
+   */
+  async markEnded(systemSymbol: string, waypoint: string, ended: "complete" | "no-seller" | "open"): Promise<void> {
+    if (ended === "open") {
+      await this.pool.query("UPDATE construction_setting SET ended_reason = NULL WHERE system_symbol = $1 AND ended_reason IS NOT NULL", [systemSymbol]);
+      return;
+    }
+    await withTransaction(this.pool, async (client) => {
+      const { rowCount } = await client.query(
+        "UPDATE construction_setting SET ended_reason = $2 WHERE system_symbol = $1 AND ships > 0 AND ended_reason IS DISTINCT FROM $2",
+        [systemSymbol, ended]
+      );
+      if (rowCount !== 1) return;
+      await new EventLog(client, this.clock).append("construction_ended", { systemSymbol, waypoint, reason: ended });
+      await client.query("UPDATE ship_task SET construction_site = NULL WHERE construction_site = $1 AND asteroid_waypoint IS NULL AND contract_id IS NULL", [waypoint]);
     });
   }
 

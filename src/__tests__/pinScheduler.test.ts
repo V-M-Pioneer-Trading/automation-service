@@ -464,7 +464,7 @@ describe("pinned ships and the scheduler (meta#192)", () => {
 
   describe("anomaly: ship_idle", () => {
     const checks = async (task: ShipTask | null) => {
-      const checker = new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), new EventLog(pool, clock), null);
+      const checker = new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), new EventLog(pool, clock), null, new ShipTaskRepo(pool, clock));
       return task === null ? [] : checker.runShipChecks(SHIP, task, await new KnobRepo(pool).getValues());
     };
 

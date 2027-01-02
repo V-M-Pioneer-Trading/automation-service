@@ -1,6 +1,6 @@
 import type { Clock } from "./clock";
 import type { ConstructionRepo } from "./construction";
-import { surveyConstruction, type Survey } from "./constructionSurvey";
+import { siteGoesBefore, surveySite, type Survey } from "./constructionSurvey";
 import type { ConfirmedCycleState } from "./pauseState";
 import { goneContract } from "./goneContract";
 import { SELL_PHASES } from "./contractTask";
@@ -8,7 +8,7 @@ import type { ContractRecord, ContractRepo } from "./contractRepo";
 import { logFailure } from "./failureDetail";
 import type { Contract, GameReads, ShipSnapshot } from "./gameClients";
 import type { SiteWaitingReason } from "./constructionPlan";
-import type { MarketIntel, MarketIntelRepo } from "./marketIntelRepo";
+import type { MarketIntelRepo } from "./marketIntelRepo";
 import type { EvaluationCurrent, EvaluationOffOption, EvaluationOption, EvaluationProposal, Planner } from "./planner";
 import { contextOf, type DecisionContext } from "./planner";
 import { breachesReserveFloor, floorCredits } from "./scoring";
@@ -139,25 +139,6 @@ async function continuable(
 const offeredAmong = (accepted: ContractRecord[], stored: Map<string, Contract> | null, now: Date): ContractRecord[] =>
   stored === null ? accepted : accepted.flatMap((r) => asTheGameHasIt(r, stored.get(r.contractId), now));
 
-/**
- * meta#589: the one way a site is asked, for the proposals and for the construction read, so that the two cannot differ.
- * The ships are ranked by what the planner would earn with each, per hour, were it idle.
- */
-async function surveySite(
-  deps: EvaluationDeps,
-  context: DecisionContext,
-  input: { fleet: readonly ShipSnapshot[]; rows: ShipTask[]; accepted: ContractRecord[]; marketIntel: MarketIntel[]; now: Date }
-): Promise<Survey | null> {
-  const { clients, planner, construction, cycleState } = deps;
-  const { fleet, rows, accepted, marketIntel, now } = input;
-  const scoreOf = (ship: ShipSnapshot): number | null => {
-    const asIdle = planner.evaluateShip({ ship, task: null, taskContract: null, context, accepted, marketIntel, claimedMarkets: claimedMarkets(rows, ship.symbol, fleet), now });
-    const chosen = asIdle.proposal;
-    return chosen === null ? null : (asIdle.options.find((o) => o.kind === chosen.kind && o.target === chosen.target)?.creditsPerHour ?? null);
-  };
-  return surveyConstruction({ clients, repo: construction, context, fleet, rows, cycleState, scoreOf });
-}
-
 /** Why places of a system's site stay empty, as the evaluation of its ships sees it. */
 export async function waitingAtSite(deps: EvaluationDeps, systemSymbol: string): Promise<SiteWaitingReason | null> {
   const { clients, planner, tasks, contracts, marketIntel, clock } = deps;
@@ -171,7 +152,8 @@ export async function waitingAtSite(deps: EvaluationDeps, systemSymbol: string):
   ]);
   const now = clock.now();
   const offered = offeredAmong(accepted, accepted.length === 0 ? null : await storedContracts(clients), now);
-  const survey = await surveySite(deps, contextOf(systemSymbol, system, shared), { fleet, rows, accepted: offered, marketIntel: intel, now });
+  const context = contextOf(systemSymbol, system, shared);
+  const survey = await surveySite({ clients, repo: deps.construction, planner, context, fleet, rows, accepted: offered, marketIntel: intel, now, cycleState: deps.cycleState });
   return survey?.plan.waitingFor ?? null;
 }
 
@@ -234,7 +216,7 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[], rea
   const sites = new Map<string, Survey>();
   for (const [system, context] of contexts) {
     if ((await deps.construction.ships(system)) === 0) continue;
-    const survey = await surveySite(deps, context, { fleet: copy, rows, accepted: offered, marketIntel: intel, now });
+    const survey = await surveySite({ clients, repo: deps.construction, planner, context, fleet: copy, rows, accepted: offered, marketIntel: intel, now, cycleState: deps.cycleState });
     if (survey !== null) sites.set(system, survey);
   }
 
@@ -268,7 +250,7 @@ export async function evaluateShips(deps: EvaluationDeps, symbols: string[], rea
     let proposal = planned;
     const survey = sites.get(ship.nav.systemSymbol);
     const pick = survey?.plan.picks.find((p) => p.shipSymbol === symbol);
-    if (survey !== undefined && pick !== undefined) {
+    if (survey !== undefined && pick !== undefined && siteGoesBefore(planned?.kind)) {
       const { tradeSymbol, market, units, price } = pick;
       proposal = { kind: "construction", target: survey.waypoint, construction: { tradeSymbol, market, units, estimatedCost: units * price } };
     }

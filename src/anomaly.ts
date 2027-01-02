@@ -4,7 +4,7 @@ import type { Clock } from "./clock";
 import type { ShipSnapshot } from "./gameClients";
 import type { KnobValues } from "./knobs";
 import type { MarketIntelRepo } from "./marketIntelRepo";
-import type { ShipTask } from "./shipTaskRepo";
+import type { ShipTask, ShipTaskRepo } from "./shipTaskRepo";
 import { isIdle } from "./shipTaskRepo";
 import type { EventLog } from "./eventLog";
 import {
@@ -162,6 +162,12 @@ function rowToAnomaly(row: AnomalyRow): Anomaly {
 interface Reason { reason: string; detail: Record<string, unknown> }
 
 /**
+ * How long a site's member without work counts as between two cycles (meta#589): the next tick gives it the next one,
+ * and after a lost supply answer the site is read within five minutes. One that stands longer has stopped.
+ */
+const MEMBER_BETWEEN_CYCLES_MS = 10 * 60_000;
+
+/**
  * Seven health checks, each answering a different question about the fleet:
  *
  * | Check | Question |
@@ -199,7 +205,8 @@ export class AnomalyChecker {
     private marketIntel: MarketIntelRepo,
     private events: EventLog,
     /** agent-service's hourly ledger, newest hour first; null without game clients, and then `profit_drop` never fires. */
-    private readEarnings: (() => Promise<unknown>) | null
+    private readEarnings: (() => Promise<unknown>) | null,
+    private tasks: ShipTaskRepo
   ) {}
 
   /**
@@ -325,6 +332,8 @@ export class AnomalyChecker {
    *    firing for as long as the problem lasts.
    */
   private async checkEarningsStalled(now: Date, knobs: KnobValues): Promise<AnomalyCandidate | null> {
+    // meta#589: a fleet that works on a construction site and has nothing else that earns does so as the operator asked.
+    if (await this.tasks.onSiteAndNoneEarning(new Date(now.getTime() - MEMBER_BETWEEN_CYCLES_MS))) return null;
     const readings = await Promise.all([
       this.detectProfitDrop(knobs),
       this.detectCreditsFlat(now, knobs),
@@ -381,7 +390,8 @@ export class AnomalyChecker {
     const oldestCredits = baseline.credits;
     const newestCredits = current.credits;
     const netChange = newestCredits - oldestCredits;
-    if (netChange > 0) return null;
+    // meta#589: what went into a construction site is not missing income.
+    if (netChange + (await this.events.constructionSpentSince(since)) > 0) return null;
     return { reason: "credits_flat", detail: { netChange, windowHours, oldestCredits, newestCredits } };
   }
 
