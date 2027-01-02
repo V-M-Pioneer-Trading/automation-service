@@ -81,6 +81,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `shipTaskRepo.ts`, `contractRepo.ts`, `marketIntelRepo.ts` | Row ↔ object repos. Repos taking `Pool \| PoolClient` can join a transaction | clock; gameClients (types); contractRepo also scoring (`committedContractSpend`, meta#198) |
 | `autopilotState.ts` | In-memory status/mode, read synchronously by every tick. Changed only through `AutopilotLifecycle` | nothing |
 | `autopilotLifecycle.ts` | `AutopilotLifecycle`: every arm/pause/abort and the boot restore, serialized and persisted; `AutopilotStateRepo` (owns `autopilot_state`); the pure restart rule `restoredAfterRestart` | autopilotState, eventLog, anomaly (repo), transaction |
+| `shipProposal.ts` | The ship worth buying (meta#518): `readShipProposal`, a read of stores only, nothing written. Yards in the systems of the copy's ships; targets held by tasks, then by each idle ship (`Planner.holdNextTarget`); each offer scored by `Planner.newShipWork`. Which kind can justify a ship is `EARNS` in `planner.ts`: **the change that starts a kind switches it on there** and scores it in `scoreKinds`/`chooseTarget` | planner, scoring, scoutTask (`claimedMarkets`), repos, gameClients |
 | `readQueue.ts` | `ReadQueue` and `readQueues()`: the limit of the public reads of our database (meta#533), one at a time, `MAX_WAITING_READS` waiting, else 503; `shared` for the list reads | nothing |
 | `handControl.ts` | `handControlVerdict`: the one copy of the hand-control rule (meta#191). `GET .../autopilot/ships/:s/hand-control` answers it; fleet-service and agent-service refuse an operator's hand action by that answer instead of restating the rule. Pure | autopilotState (types only) |
 | `confirmedCycles.ts` | Confirmed cycles (meta#484): the in-memory register of running ones, every write of the row's three columns, `cycle_confirmed`, `cycle_ended`, the evaluation's stamp. See "Confirmed cycles" | eventLog, clock |
@@ -1141,7 +1142,7 @@ any `detail.actor` in the body.
 
 ## Upstream services and SpaceTraders facts
 
-- **auth-service `GET /auth/v1/status`** (public, no credential sent): read by `universeReset.ts` for `resetDate` only. The URL is derived in `configFromEnv` (`statusUrlFrom`) from `AUTH_INTROSPECTION_URL`, whose trailing `/introspect` becomes `/status`; a URL without it refuses startup. Contract: auth-service `src/status.ts` (`resetDate` is optional there).
+- **auth-service `GET /auth/v1/status`** (public, no credential sent): read by `universeReset.ts` for `resetDate` and `nextPredictedReset` (meta#518, kept in memory for the ship proposal). The URL is derived in `configFromEnv` (`statusUrlFrom`) from `AUTH_INTROSPECTION_URL`, whose trailing `/introspect` becomes `/status`; a URL without it refuses startup. Contract: auth-service `src/status.ts` (`resetDate` is optional there).
 - Reads come from agent-service's stored copy (`/copy/ships/:s`, `/copy/agent`,
   `/copy/contracts`; no read of ours reaches the game, meta#297) and buy/sell go
   to **agent-service** (`/ships/:s/sell|purchase`); `copyReconcile.ts` is the only

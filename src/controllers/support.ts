@@ -14,6 +14,7 @@ import type { AnomalyAcknowledgements } from "../anomalyAcknowledgement";
 import type { Clock } from "../clock";
 import type { ContractDecision, HandAcceptAnswer } from "../contractDecisions";
 import type { ShipEvaluation } from "../evaluation";
+import type { ShipProposalAnswer } from "../shipProposal";
 import type { EventLog } from "../eventLog";
 import type { ShipSnapshot } from "../gameClients";
 import type { KnobRepo } from "../knobs";
@@ -80,6 +81,8 @@ export interface AutopilotDeps {
   readShip: ((shipSymbol: string, timeoutMs?: number) => Promise<ShipSnapshot>) | null;
   /** Every ship of the stored copy, one read (meta#355): what the task reads take `unable` from. Null without mining config. */
   readShips: ((timeoutMs?: number) => Promise<ShipSnapshot[]>) | null;
+  /** The proposed ship (meta#518). Null without mining config; the route is then not registered. */
+  shipProposal: (() => Promise<ShipProposalAnswer>) | null;
   /** The Contracts read and the hand accept (meta#193). Null without mining config; the two routes are then not registered. */
   contractDecisions: { list: () => Promise<ContractDecision[]>; accept: (contractId: string, actor: string | null) => Promise<HandAcceptAnswer> } | null;
 }

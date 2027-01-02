@@ -37,6 +37,7 @@ import { EventLog } from "./eventLog";
 import { acceptByHand, listContractDecisions } from "./contractDecisions";
 import { NextContractKeeper } from "./nextContract";
 import { evaluateShips, waitingAtSite } from "./evaluation";
+import { readShipProposal } from "./shipProposal";
 import { UpstreamCallError } from "./gameClients";
 import { logFailure } from "./failureDetail";
 import { createGameClients } from "./gameClients";
@@ -357,6 +358,19 @@ export function createApp(options: AppOptions) {
     confirmed,
     readShip: gameClients !== null ? (shipSymbol: string, timeoutMs?: number) => gameClients.getShip(shipSymbol, timeoutMs) : null,
     readShips: gameClients !== null ? (timeoutMs?: number) => gameClients.getShips(timeoutMs) : null,
+    shipProposal:
+      gameClients !== null && planner !== null
+        ? () =>
+            readShipProposal({
+              clients: gameClients,
+              planner,
+              tasks,
+              contracts,
+              marketIntel,
+              clock,
+              nextReset: () => universeResetWatcher?.nextReset() ?? null,
+            })
+        : null,
     contractDecisions:
       decisionDeps !== null
         ? { list: () => listContractDecisions(decisionDeps), accept: (id: string, actor: string | null) => acceptByHand(decisionDeps, id, actor) }
@@ -417,6 +431,7 @@ export function createApp(options: AppOptions) {
     omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/unpin");
     omitted.add("POST /api/automation/v1/autopilot/ships/:shipSymbol/cycle");
     omitted.add("GET /api/automation/v1/autopilot/contracts");
+    omitted.add("GET /api/automation/v1/autopilot/ship-proposal");
     omitted.add("POST /api/automation/v1/autopilot/contracts/:contractId/accept");
     omitted.add("POST /api/automation/v1/autopilot/contracts/negotiate");
     omitted.add("GET /api/automation/v1/autopilot/ships/:shipSymbol/hand-control");
@@ -505,6 +520,8 @@ export function createApp(options: AppOptions) {
   // ticking against (and polluting) a later test's freshly-truncated tables.
   // Deliberately does NOT stop the fleet scheduler — that IS tied to
   // arm/abort, so a test that configures mining should POST /autopilot/abort.
+  /** Test hook: resolves once the reset check's first poll, and with it the predicted next reset, is in. */
+  app.locals.firstResetPoll = () => universeResetWatcher?.firstPoll() ?? Promise.resolve();
   app.locals.stopBackgroundSchedulers = async () => {
     await Promise.all([anomalyScheduler?.stop(), retentionScheduler?.stop(), copyReconciler?.stop(), universeResetWatcher?.stop(), keeper?.stop()]);
   };

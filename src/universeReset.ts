@@ -25,11 +25,11 @@ const PLAIN_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 
 /**
- * `resetDate` of an auth-service `GET /auth/v1/status` body, as an instant, or
+ * A date of an auth-service `GET /auth/v1/status` body (`resetDate` unless named), as an instant, or
  * null when it is absent, blank, null or not a date (unknown, never evidence of
  * a reset). An RFC 3339 instant with an offset, or a plain date read as midnight UTC.
  */
-export function parseResetDate(body: string): Date | null {
+export function parseResetDate(body: string, field: "resetDate" | "nextPredictedReset" = "resetDate"): Date | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
@@ -37,7 +37,7 @@ export function parseResetDate(body: string): Date | null {
     return null;
   }
   if (typeof parsed !== "object" || parsed === null) return null;
-  const raw = (parsed as { resetDate?: unknown }).resetDate;
+  const raw = (parsed as Partial<Record<typeof field, unknown>>)[field];
   if (typeof raw !== "string") return null;
   const text = raw.trim();
   let ms: number;
@@ -106,6 +106,8 @@ export class UniverseResetWatcher {
   private failing = false;
   private announced = false;
   private lastOlderLogged: number | null = null;
+  /** The predicted next reset of the last readable status (meta#518), in memory: the first poll runs at start. */
+  private next: Date | null = null;
 
   constructor(private readonly deps: UniverseResetDeps) {
     this.log =
@@ -131,6 +133,11 @@ export class UniverseResetWatcher {
 
   stop(): Promise<void> {
     return this.loop.stop();
+  }
+
+  /** When the game is expected to reset next; null while no status has said. An unreadable poll keeps the last answer. */
+  nextReset(): Date | null {
+    return this.next;
   }
 
   /** Run exactly one poll, to completion: the test seam the other loops have. */
@@ -178,7 +185,9 @@ export class UniverseResetWatcher {
         signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
       });
       const body = await readStatusBody(res);
-      return body === null ? null : parseResetDate(body);
+      if (body === null) return null;
+      this.next = parseResetDate(body, "nextPredictedReset");
+      return parseResetDate(body);
     } catch {
       return null;
     }

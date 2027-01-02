@@ -159,6 +159,24 @@ export interface ConstructionSiteAnswer {
   site: ConstructionSite | null;
 }
 
+/** A ship a yard offers, as the game lists it: only what a proposal reads (meta#518). */
+export interface ShipyardShip {
+  type: string;
+  name?: string;
+  purchasePrice: number;
+  frame?: { fuelCapacity?: number };
+  engine?: { speed?: number };
+  modules?: { symbol: string; capacity?: number }[];
+  mounts?: { symbol: string }[];
+}
+
+/** navigation-service's stored shipyard. `ships` only where one of ours was there when it was read. */
+export interface StoredShipyard {
+  ships: ShipyardShip[];
+  /** `X-Read-At`; null where the answer carries none. */
+  readAt: string | null;
+}
+
 export interface ContractDelivery {
   tradeSymbol: string;
   destinationSymbol: string;
@@ -580,6 +598,15 @@ export function createGameClients(config: {
       storedRead<{ data: WaypointSummary[] }>(`${config.navigationServiceUrl}/systems/${systemSymbol}/waypoints`, "stored waypoints unread").then(
         (answer) => answer?.data ?? null
       ),
+
+    /** The stored shipyard of a waypoint (meta#518), on the same terms: null when it is not stored (401). */
+    getStoredShipyard: (waypointSymbol: string): Promise<StoredShipyard | null> =>
+      bare(`${config.navigationServiceUrl}/waypoints/${waypointSymbol}/shipyard`, "stored shipyard unread", async (res) => {
+        if (res.status === 401) return null;
+        const { ships } = (await bodyOf(res)) as { ships?: unknown };
+        const readAt = Date.parse(res.headers.get("x-read-at") ?? "");
+        return { ships: Array.isArray(ships) ? (ships as ShipyardShip[]) : [], readAt: Number.isNaN(readAt) ? null : new Date(readAt).toISOString() };
+      }),
 
     /** The stored construction site (meta#588): public at navigation-service, from its store alone for every caller. */
     getStoredConstruction: async (waypointSymbol: string): Promise<ConstructionSiteAnswer> =>

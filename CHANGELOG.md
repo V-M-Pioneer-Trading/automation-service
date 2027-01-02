@@ -7,6 +7,12 @@ decisions were later reversed.
 
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
+## The ship worth buying (meta#518, the read)
+
+- `GET /autopilot/ship-proposal` (public): the ship type that pays its stored yard price back soonest, by the work it would find free, or why there is none. Nothing is bought: confirming comes later.
+- New knob `ship.maxPaybackHours` (24).
+- Mining and contracts propose. Scouting and construction earn nothing; siphoning and trading are not started yet, so they propose nothing until they are.
+
 ## Declined offers are judged again (meta#463)
 
 - A declined offer that is still open is evaluated again after newer stored market prices, and accepted if it now passes. Rows declined before this are judged once more.
