@@ -27,7 +27,8 @@ import {
   tripOutOf,
   withPhase,
 } from "./taskFsm";
-import { batchUnits, tradeVolumeOf } from "./tradeBatch";
+import { KNOB_DEFINITIONS_BY_NAME } from "./knobs";
+import { batchUnits, clearsMargin, expectedRevenue, tradeVolumeOf } from "./tradeBatch";
 import { heldOf } from "./tradeNote";
 
 type Ctx = RoutineContext<"trade">;
@@ -59,13 +60,16 @@ function stopBuying(ctx: Ctx, reason: string, task: ShipTask = ctx.task): Outcom
   return tripIn(task).unitsBought === 0 ? { result, finished: true, uncounted: true } : done(result);
 }
 
-/** The selling market's stored price, no older than the trip allows (0 game calls), or why there is none. */
-async function sellingPrice({ task, clients, clock }: Ctx): Promise<number | string> {
+/**
+ * The selling market's stored price and trade volume, the price no older than the trip allows (0 game calls), or why
+ * there is none.
+ */
+async function sellingPrice({ task, clients, clock }: Ctx): Promise<{ price: number; volume: number | null } | string> {
   const row = await clients.getStoredMarket(sellMarketOf(task));
   const good = row?.tradeGoods?.find((g) => g.symbol === goodOf(task));
   if (good === undefined) return "the selling market does not buy the good";
   const age = clock.now().getTime() - Date.parse(row?.readAt ?? "");
-  return age <= tripIn(task).maxPriceAgeMs ? good.sellPrice : "the selling price is too old";
+  return age <= tripIn(task).maxPriceAgeMs ? { price: good.sellPrice, volume: tradeVolumeOf(row, goodOf(task)) } : "the selling price is too old";
 }
 
 export async function buyTradeBatch(ctx: Ctx): Promise<Outcome> {
@@ -125,8 +129,13 @@ export async function buyTradeBatch(ctx: Ctx): Promise<Outcome> {
     const units = Math.min(room, Math.max(0, Math.floor(allowed / price)));
     const batch = batchUnits(units, volume);
     if (batch < 1) return "not enough credits";
-    const gain = batch * (selling - price) - fuel;
-    return gain > 0 && gain >= trip.minProfit ? { units, batch } : "the next batch does not gain enough";
+    // A first purchase booked from a lost answer left no price: what was paid on average stands in.
+    const first = trip.firstBuyPrice ?? (trip.unitsBought > 0 ? trip.spent / trip.unitsBought : price);
+    const rise = first > 0 ? price / first - 1 : 0;
+    const cost = batch * price;
+    const gain = expectedRevenue(batch, trip.unitsBought, selling.volume, selling.price, rise) - fuel - cost;
+    const margin = trip.minMarginPercent ?? KNOB_DEFINITIONS_BY_NAME.get("trade.minMarginPercent")?.default ?? 0;
+    return clearsMargin(gain, cost, margin) ? { units, batch } : "the next batch does not gain enough";
   };
   let judged = judge(quote.price, quote.volume);
   // A "no" that rests on a guess is confirmed on the spot first, as far as the stop's reads allow (`quoteAt`).
@@ -157,7 +166,12 @@ export async function buyTradeBatch(ctx: Ctx): Promise<Outcome> {
     stopSeenAt: ctx.clock.now(),
     prevUnitPrice: task.paidUnitPrice ?? null,
     paidUnitPrice: totalPrice / batch,
-    trade: { ...trip, spent: trip.spent + totalPrice, unitsBought: trip.unitsBought + batch },
+    trade: {
+      ...trip,
+      spent: trip.spent + totalPrice,
+      unitsBought: trip.unitsBought + batch,
+      ...(trip.unitsBought === 0 ? { firstBuyPrice: totalPrice / batch } : {}),
+    },
   };
   const result: TickResult = {
     task: more ? bought : leftTheStop(bought),
@@ -376,7 +390,19 @@ export async function sellTradeBatch(ctx: Ctx): Promise<Outcome> {
       cycleRevenue: task.cycleRevenue + totalPrice,
     },
     event: "trade_sell",
-    detail: { shipSymbol: task.shipSymbol, tradeSymbol: good, waypoint, units, totalPrice },
+    // The price of every sale of a trip in order (`cycle`, `unitsHeld` before it): what the assumed fall of
+    // `expectedRevenue` is measured against later.
+    detail: {
+      shipSymbol: task.shipSymbol,
+      tradeSymbol: good,
+      waypoint,
+      units,
+      totalPrice,
+      unitPrice: totalPrice / units,
+      unitsHeld: held,
+      tradeVolume: tradeVolumeOf(market, good),
+      cycle: task.cycleId,
+    },
     observations,
   });
 }

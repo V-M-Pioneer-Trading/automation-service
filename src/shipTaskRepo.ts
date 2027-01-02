@@ -32,13 +32,18 @@ export interface TradeTrip {
   budget: number;
   /** The share (0 to 1) of the credits above the reserve floor the whole trip may spend, judged again at each purchase. */
   share: number;
-  /** The least a batch must be expected to gain, the first one after fuel. */
-  minProfit: number;
+  /**
+   * The least a batch must be expected to gain, in percent of its cost, the first one after fuel; a batch must gain
+   * something also at 0. Absent on a row stored before the margin, which is then judged at the knob's default.
+   */
+  minMarginPercent?: number;
   /** How old the selling market's stored price may be for a purchase, and another market's for a reroute. */
   maxPriceAgeMs: number;
   /** Credits paid for goods. */
   spent: number;
   unitsBought: number;
+  /** What a unit of the trip's first purchase cost, from which the rise of the buying price is measured. */
+  firstBuyPrice?: number;
   /** The one look for a better market has been taken. */
   rerouted: boolean;
   /** An amount was booked at the price seen before a call whose answer was lost. */

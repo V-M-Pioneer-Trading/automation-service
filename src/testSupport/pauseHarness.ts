@@ -32,7 +32,7 @@ export const T0 = new Date("2026-01-01T00:00:00Z");
 export const BASE = "/api/automation/v1/autopilot";
 
 /** Every GameClients method that reads and nothing else; the rest of a call log is a dispatch. */
-const READS = new Set(["getFreshShipyard", "getShip", "getShips", "getKnownSystems", "getContracts", "getFreshMarket", "getStoredMarket", "getStoredMarkets", "getStoredWaypoints", "getStoredShipyard", "getStoredConstruction", "getSystemWaypoints", "getAgent", "getCopyStatus", "getCopyDifferences", "getEarnings"]);
+const READS = new Set(["getFreshShipyard", "getShip", "getShips", "getKnownSystems", "getContracts", "getFreshMarket", "getStoredMarket", "getStoredMarkets", "getStoredWaypoints", "getStoredShipyard", "getStoredConstruction", "getOpportunities", "getSystemWaypoints", "getAgent", "getCopyStatus", "getCopyDifferences", "getEarnings"]);
 
 export const contractOf = (id: string): Contract => ({
   id,

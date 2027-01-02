@@ -15,6 +15,28 @@ export function tradeVolumeOf(market: MarketData | null, good: string): number |
 /** The units of the next trade. */
 export const batchUnits = (units: number, volume: number | null): number => (volume === null ? units : Math.min(units, volume));
 
+/**
+ * What `units` of a trip are expected to bring at `price`, sold after the `before` units it holds already, in sales of
+ * `volume` (meta#483). **An assumption, not a measurement**: each sale lowers the selling price by `rise`, the share our
+ * own purchases of this trip have raised the buying price so far, compounded over the sales before it. No rise is no
+ * fall, and with no volume known everything goes in one sale.
+ */
+export function expectedRevenue(units: number, before: number, volume: number | null, price: number, rise: number): number {
+  if (volume === null || rise <= 0) return units * price;
+  const left = Math.max(0, 1 - rise);
+  let revenue = 0;
+  for (let at = before; at < before + units; ) {
+    const sale = Math.floor(at / volume);
+    const sold = Math.min(before + units, (sale + 1) * volume) - at;
+    revenue += sold * price * left ** sale;
+    at += sold;
+  }
+  return revenue;
+}
+
+/** Does a batch of `cost` that gains `gain` clear the margin? It must gain something also at a margin of 0. */
+export const clearsMargin = (gain: number, cost: number, marginPercent: number): boolean => gain > 0 && gain * 100 >= cost * marginPercent;
+
 /** The purchases that bring `units` in loads of at most `hold`. */
 export function purchasesNeeded(units: number, hold: number, volume: number): number {
   const load = hold > 0 ? Math.min(hold, units) : units;

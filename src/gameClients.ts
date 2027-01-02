@@ -103,6 +103,29 @@ const workHeaders = ({ kind, cycle, contract, from, to, good }: WorkLabel): Reco
     )
   );
 
+/** One pair of markets market-service offers for a good (meta#482): it sells there for more than it costs here. */
+export interface TradeOpportunity {
+  good: string;
+  buyWaypointSymbol: string;
+  sellWaypointSymbol: string;
+  purchasePrice: number;
+  sellPrice: number;
+  buyTradeVolume: number;
+  sellTradeVolume: number;
+  /** ISO times the two prices were read from the game. */
+  buyReadAt: string;
+  sellReadAt: string;
+}
+
+/** An entry with every field in its type: anything else in the answer is not an opportunity. */
+const isOpportunity = (value: unknown): value is TradeOpportunity => {
+  const o = (value ?? {}) as Record<string, unknown>;
+  return (
+    ["good", "buyWaypointSymbol", "sellWaypointSymbol", "buyReadAt", "sellReadAt"].every((k) => typeof o[k] === "string" && o[k] !== "") &&
+    ["purchasePrice", "sellPrice", "buyTradeVolume", "sellTradeVolume"].every((k) => Number.isInteger(o[k]) && (o[k] as number) > 0)
+  );
+};
+
 export interface AgentSnapshot {
   credits: number;
 }
@@ -595,6 +618,17 @@ export function createGameClients(config: {
         const { markets } = (await bodyOf(res)) as { markets?: unknown };
         if (!Array.isArray(markets)) throw new Error("answered no list");
         return markets as MarketData[];
+      }),
+
+    /**
+     * The trade opportunities of a system (meta#482), stored only and public: sent without `Authorization`, no game call.
+     * Entries that are not opportunities are left out.
+     */
+    getOpportunities: (systemSymbol: string): Promise<TradeOpportunity[]> =>
+      bare(`${config.marketServiceUrl}/systems/${systemSymbol}/opportunities?limit=1000`, "opportunities unread", async (res) => {
+        const { opportunities } = (await bodyOf(res)) as { opportunities?: unknown };
+        if (!Array.isArray(opportunities)) throw new Error("answered no list");
+        return opportunities.filter(isOpportunity);
       }),
 
     /** The stored waypoints of a system, on the same terms (meta#511): null when it is not stored (401). */

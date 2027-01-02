@@ -39,6 +39,8 @@ export interface KnobDefinition {
   min: number;
   max: number;
   description: string;
+  /** A `policy` knob only the operator may write, never the AI supervisor (meta#483: what trading may spend). */
+  operatorOnly?: boolean;
 }
 
 /**
@@ -208,6 +210,37 @@ export const KNOB_DEFINITIONS = [
       "Minimum seconds between fleet replans. A burst of triggers inside this window coalesces into one replan.",
   },
 
+  // Trading (meta#483). Its weight comes with the change that lets the planner assign it.
+  {
+    name: "trade.minMarginPercent",
+    class: "policy",
+    operatorOnly: true,
+    default: 10,
+    min: 0,
+    max: 1000,
+    description:
+      "A batch of a trade is bought only if it is expected to gain at least this percentage of its cost, after fuel, " +
+      "and always something. Only the operator changes it.",
+  },
+  {
+    name: "trade.maxCreditsShare",
+    class: "policy",
+    operatorOnly: true,
+    default: 10,
+    min: 0.1,
+    max: 100,
+    description: "The most of the credits above the cash floor, in percent, that one trade may spend on goods. Only the operator changes it.",
+  },
+  {
+    name: "trade.maxPriceAgeMinutes",
+    class: "policy",
+    operatorOnly: true,
+    default: 30,
+    min: 1,
+    max: 1440,
+    description: "A trade is only started on prices read at most this many minutes ago. Only the operator changes it.",
+  },
+
   // --- Alert: what counts as "something is wrong". Operator-only, never AI ---
   {
     name: "anomaly.shipIdleMinutes",
@@ -369,6 +402,16 @@ export class KnobClassForbiddenError extends Error {
   }
 }
 
+/** A machine tried to write a knob that is the operator's alone; a {@link KnobClassForbiddenError} to its route. */
+export class KnobOperatorOnlyError extends KnobClassForbiddenError {
+  constructor(name: string, knobClass: KnobClass) {
+    super(name, knobClass, []);
+    this.message = `${name} may only be changed by the operator`;
+  }
+}
+
+const isOperatorOnly = (name: string): boolean => KNOB_DEFINITIONS_BY_NAME.get(name)?.operatorOnly === true;
+
 export class KnobOutOfRangeError extends Error {
   constructor(name: string, value: number, min: number, max: number) {
     super(`${name} must be between ${String(min)} and ${String(max)}, got ${String(value)}`);
@@ -451,10 +494,13 @@ export class KnobRepo {
     return rows.map(rowToKnob);
   }
 
-  /** Just the knobs of one class — how the AI supervisor's tool surface is narrowed to `policy`. */
+  /**
+   * The knobs of one class, without the operator's alone — how the AI supervisor's tool surface is narrowed to what it
+   * may write (`?class=policy`). {@link getAll} lists every knob.
+   */
   async getByClass(knobClass: KnobClass): Promise<Knob[]> {
     const { rows } = await this.pool.query<KnobRow>(`${KNOB_SELECT} WHERE knob_class = $1 ORDER BY name`, [knobClass]);
-    return rows.map(rowToKnob);
+    return rows.map(rowToKnob).filter((knob) => !isOperatorOnly(knob.name));
   }
 
   async get(name: KnobName): Promise<number> {
@@ -498,6 +544,8 @@ export class KnobRepo {
       if (allowedClasses !== undefined && !allowedClasses.includes(knob.class)) {
         throw new KnobClassForbiddenError(name, knob.class, allowedClasses);
       }
+      // Restricted classes mean "not the operator".
+      if (allowedClasses !== undefined && isOperatorOnly(name)) throw new KnobOperatorOnlyError(name, knob.class);
       if (WHOLE_NUMBER_KNOBS.has(name) && !Number.isInteger(value)) throw new KnobNotWholeError(name, value);
       if (value < knob.min || value > knob.max) {
         throw new KnobOutOfRangeError(name, value, knob.min, knob.max);

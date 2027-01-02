@@ -148,7 +148,7 @@ describe("trading (meta#483)", () => {
     sellWaypoint: SELL,
     budget: 50_000,
     share: 1,
-    minProfit: 1,
+    minMarginPercent: 0,
     maxPriceAgeMs: 30 * 60_000,
     ...fields,
   });
@@ -195,6 +195,16 @@ describe("trading (meta#483)", () => {
         { shipSymbol: SHIP, good: "IRON_ORE", buyWaypoint: MARKET, sellWaypoint: SELL, units: 40, spent: 4000, revenue: 6000, rerouted: false },
       ]);
       expect(await events("trade_loss")).toEqual([]);
+      // What the real fall of the price is measured from later: each sale of the trip, in order, with its price.
+      const sales = await events("trade_sell");
+      expect(sales.map((d) => [d.unitsHeld, d.units, d.unitPrice, d.tradeVolume])).toEqual([
+        [40, 10, 150, 10],
+        [30, 10, 150, 10],
+        [20, 10, 150, 10],
+        [10, 10, 150, 10],
+      ]);
+      expect(new Set(sales.map((d) => d.cycle)).size).toBe(1);
+      expect(sales[0].cycle).toBe(posts("sell")[0].headers["x-work-cycle"]);
       const done = await row();
       expect(done.asteroidWaypoint).toBeNull();
       expect(done.trade).toBeUndefined();
@@ -234,27 +244,55 @@ describe("trading (meta#483)", () => {
 
     it("buys nothing at exactly the selling price, though no minimum is asked", async () => {
       world.markets[0].price = 150;
-      await run({ minProfit: 0 });
+      await run({ minMarginPercent: 0 });
       await nothingBought();
     });
 
-    it("buys nothing below the minimum per batch", async () => {
-      await run({ minProfit: 501 });
+    // 10 units cost 1,000 and bring 1,500, less 100 of fuel: a margin of 40 %.
+    it("buys nothing below the margin", async () => {
+      await run({ minMarginPercent: 41 });
       await nothingBought();
+    });
+
+    it("buys at exactly the margin", async () => {
+      await run({ minMarginPercent: 40 });
+      expect(world.unitsBought).toBe(40);
+    });
+
+    // A row stored before meta#483's margin: 200 gained on 1,200 is 16 %, 100 on 1,300 is under the default of 10 %.
+    it.each([
+      [120, 10],
+      [130, 0],
+    ])("takes the default margin for a row that names a minimum profit, price %i", async (price, units) => {
+      world.markets[0].price = world.markets[0].stored = price;
+      const app = await newApp();
+      await seed();
+      await pool.query(`UPDATE ship_task SET trade = (trade - 'minMarginPercent') || '{"minProfit": 1}' WHERE ship_symbol = $1`, [SHIP]);
+      await until(app, over);
+      expect(world.unitsBought > 0 ? 10 : 0).toBe(units);
+    });
+
+    // meta#483, an assumption: our purchases raised the price by 20 % before the third batch, so the third sale of ten
+    // units is expected at 0.8 * 0.8 of the selling price, which no longer pays for it. Without the fall it would: 25 %.
+    it("expects our own sales to lower the selling price by what our purchases raised the buying price", async () => {
+      world.markets[0].rise = 10;
+      await run({ minMarginPercent: 10 });
+      expect(world.unitsBought).toBe(20);
+      expect(await reasons()).toEqual(["the next batch does not gain enough"]);
     });
 
     it("counts the fuel to the selling market against the first batch", async () => {
       // A batch of one unit gains 1 and the flight of 20 costs more.
       world.markets[0].price = 149;
       world.volume = 1;
-      await run({ minProfit: 0 });
+      await run({ minMarginPercent: 0 });
       await nothingBought();
     });
 
     it("buys nothing where the first batch only earns its fuel back", async () => {
       // 10 units gain 10 each and the flight of 20 costs 100: nothing is left, and nothing is not a gain.
       world.markets[0].price = world.markets[0].stored = 140;
-      await run({ minProfit: 0 });
+      await run({ minMarginPercent: 0 });
       await nothingBought();
     });
 
@@ -995,7 +1033,7 @@ describe("trading (meta#483)", () => {
       world.markets[0].rise = 10;
       Object.assign(sellMarket(), { sell: 115, sellStored: 115 });
       const app = await newApp();
-      await seed({ minProfit: 0 });
+      await seed({ minMarginPercent: 0 });
       await until(app, () => posts("purchase").length === 2);
       Object.assign(world.markets[0], { price: 100, rise: 0 });
       await until(app, over);

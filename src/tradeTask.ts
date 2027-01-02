@@ -13,7 +13,8 @@ import { tradeRoutine } from "./tradeRoutine";
 /** Loaded once, at import: a bad routine refuses startup. */
 export const advanceTradeTask = loadRoutine("trade", tradeRoutine);
 
-export type TradeOrder = Pick<TradeTrip, "budget" | "share" | "minProfit" | "maxPriceAgeMs"> & {
+export type TradeOrder = Pick<TradeTrip, "budget" | "share" | "maxPriceAgeMs"> & {
+  minMarginPercent: number;
   good: string;
   buyWaypoint: string;
   sellWaypoint: string;
