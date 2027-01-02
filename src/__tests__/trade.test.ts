@@ -732,6 +732,64 @@ describe("trading (meta#483)", () => {
       expect(readsAt(SELL)).toBe(2);
     });
 
+    describe("a selling market that cannot be read", () => {
+      /** Live reads of the selling market fail; the stored row stays as it is. */
+      const unreadable = () => {
+        const answering = world.answer;
+        world.answer = (req) =>
+          req.url.startsWith(`/waypoints/${SELL}`) && req.url.includes("forceRefresh=true") ? { status: 503, body: {} } : answering(req);
+        return () => (world.answer = answering);
+      };
+      const stale = () => {
+        Object.assign(sellMarket(), { sell: 60, sellStored: 150 });
+        sellMarket().readAt = new Date(0).toISOString();
+      };
+
+      it("is not sold to on an old stored price, however often the read failed", async () => {
+        addThird({ sell: 140, sellStored: 140 });
+        const app = await holding();
+        stale();
+        readNow(2);
+        const readable = unreadable();
+        for (let i = 0; i < 6; i++) await tick(app);
+
+        expect(posts("sell")).toHaveLength(0);
+        expect(await events("trade_rerouted")).toEqual([]);
+        expect(await row()).toMatchObject({ phase: "TRADE_SELL" });
+        const { failureCount, unrelatedFailureCount } = await row();
+        expect(failureCount + unrelatedFailureCount).toBeGreaterThan(2);
+
+        // Read at last: 60 is below what was paid, so the third market is looked at.
+        readable();
+        readNow(2);
+        await until(app, async () => (await events("trade_rerouted")).length === 1);
+        expect(posts("sell")).toHaveLength(0);
+      });
+
+      it("is sold to on a stored price no older than five minutes", async () => {
+        const app = await holding();
+        sellMarket().readAt = new Date(clock.now().getTime() - 2 * 60_000).toISOString();
+        unreadable();
+        await until(app, over);
+
+        expect(world.unitsSold).toBe(40);
+      });
+
+      it("is not sold to on a live answer that brought no prices", async () => {
+        const app = await holding();
+        stale();
+        const answering = world.answer;
+        world.answer = (req) =>
+          req.url.startsWith(`/waypoints/${SELL}`) && req.url.includes("forceRefresh=true")
+            ? { status: 200, body: { symbol: SELL, readAt: new Date(0).toISOString(), exchange: [], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 150, purchasePrice: 150 }] } }
+            : answering(req);
+        for (let i = 0; i < 6; i++) await tick(app);
+
+        expect(posts("sell")).toHaveLength(0);
+        world.answer = answering;
+      });
+    });
+
     it("does not decide the next batch on the price of a sale whose answer was lost", async () => {
       addThird({ sell: 140, sellStored: 140 });
       const app = await holding();

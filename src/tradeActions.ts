@@ -4,7 +4,7 @@
  * every batch.
  */
 
-import { leftTheStop, MAX_STOP_READS, quoteAt } from "./contractActions";
+import { leftTheStop, MAX_STOP_PRICE_AGE_MS, MAX_STOP_READS, quoteAt } from "./contractActions";
 import { fuelBurnt } from "./contractFigures";
 import { UpstreamCallError, type MarketData } from "./gameClients";
 import { listsGood } from "./miningSites";
@@ -247,15 +247,18 @@ function finishTrade(ctx: Ctx): Outcome {
 
 /**
  * The market the goods are about to be sold at, and the price the batch is decided on. The stored row serves where it is
- * fresh and was read after our last sale here, else the market is read live, counted on the task before it is sent, at
- * most `MAX_STOP_READS` times a stop. Then the price is worked out from what our own sales got: the last one with its
- * fall once more. Past the limit a market is still read where nothing shows the good there: the goods have to go.
+ * fresh and was read after our last sale here, else the market is read live. A live read counts towards the
+ * `MAX_STOP_READS` of a stop only where it brought prices no older than `MAX_STOP_PRICE_AGE_MS`. Past the limit the
+ * price is worked out from what our own sales got: the last one with its fall once more. No price older than that age
+ * decides a sale: the market is read again, also past the limit, and without an answer the step fails and the ship
+ * waits. Past the limit a market is read too where nothing shows the good there: the goods have to go.
  */
 async function saleQuote(ctx: Ctx): Promise<{ task: ShipTask; market: MarketData; price: number | null }> {
   const { task, clients, clock } = ctx;
   const good = goodOf(task);
   const waypoint = sellMarketOf(task);
   const listed = (market: MarketData) => market.tradeGoods?.find((g) => g.symbol === good)?.sellPrice ?? null;
+  const recent = (at: number) => clock.now().getTime() - at <= MAX_STOP_PRICE_AGE_MS;
   let stored: MarketData | null = null;
   try {
     stored = await clients.getStoredMarket(waypoint);
@@ -263,16 +266,31 @@ async function saleQuote(ctx: Ctx): Promise<{ task: ShipTask; market: MarketData
     if (!(err instanceof UpstreamCallError)) throw err;
   }
   const last = task.paidUnitPrice ?? null;
-  const sinceOurSale = stored !== null && (last === null || Date.parse(stored.readAt ?? "") > (task.stopSeenAt?.getTime() ?? NaN));
+  const readAt = Date.parse(stored?.readAt ?? "");
+  const sinceOurSale = stored !== null && (last === null || readAt > (task.stopSeenAt?.getTime() ?? NaN));
   if (stored !== null && sinceOurSale && hasPrices(stored) && isFresh(stored, clock.now())) {
     return { task, market: stored, price: listed(stored) };
   }
+  // When what the stored row or our own sales say of the price was seen.
+  const usable = stored !== null && listed(stored) !== null && recent(sinceOurSale ? readAt : (task.stopSeenAt?.getTime() ?? NaN));
   const reads = task.stopReads ?? 0;
-  if (reads < MAX_STOP_READS || stored === null || listed(stored) === null) {
-    const at: ShipTask = { ...task, stopReads: reads + 1 };
-    await ctx.noteStopRead?.(at);
-    const market = await clients.getFreshMarket(waypoint);
-    return { task: at, market, price: listed(market) };
+  let failed: UpstreamCallError | undefined;
+  if (reads < MAX_STOP_READS || !usable) {
+    try {
+      const market = await clients.getFreshMarket(waypoint);
+      // An answer without prices leaves the old ones and their `readAt` (meta#480): it brought none.
+      if (hasPrices(market) && recent(Date.parse(market.readAt ?? ""))) {
+        const at: ShipTask = { ...task, stopReads: reads + 1 };
+        await ctx.noteStopRead?.(at);
+        return { task: at, market, price: listed(market) };
+      }
+    } catch (err) {
+      if (!(err instanceof UpstreamCallError)) throw err;
+      failed = err;
+    }
+  }
+  if (stored === null || !usable) {
+    throw failed ?? new UpstreamCallError(`the market at ${waypoint} shows no recent price to sell on`, "unavailable");
   }
   const row = listed(stored) ?? 0;
   if (last === null || sinceOurSale) return { task, market: stored, price: row };
@@ -304,7 +322,6 @@ export async function sellTradeBatch(ctx: Ctx): Promise<Outcome> {
     });
   const quote = await saleQuote(ctx);
   const { market, price } = quote;
-  if (!hasPrices(market)) return stalled();
   const observations = { marketsRefreshed: [waypoint] };
   const fuelPrice = (await ctx.fuelPrice?.()) ?? 0;
   // Another market is looked for with a full tank, where FUEL is sold here.

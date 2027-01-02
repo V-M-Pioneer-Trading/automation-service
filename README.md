@@ -602,9 +602,12 @@ refused.
 - Where the selling price on arrival is below what was paid, the ship looks once for a market that brings more, after
   fuel, and flies there. Else it sells where it is. Where the market no longer buys the good, it looks for another buyer,
   and waits with the goods where there is none (`trade_no_market_found`). Finding a buyer at all is not the one look.
-- A batch is not decided on a price from before the ship's own last sale at that market. At most two live reads per stop;
-  after them the price is worked out from what the last sales got, so a fall that speeds up, or another ship trading
-  there, is seen one batch late. A market that shows no price for the good is read again at every retry.
+- A batch is not decided on a price from before the ship's own last sale at that market. A live read counts only
+  where it brought prices no older than five minutes, at most two per stop; after them the price is worked out from what
+  the last sales got, so a fall that speeds up, or another ship trading there, is seen one batch late.
+- Nothing is sold on a price older than five minutes. Where the market cannot be read and nothing newer is known, the ship
+  waits with the goods and reads again; each such step is a failure, so `consecutive_failures` names the ship. A market
+  that shows no price for the good is read again at every retry.
 - A refused refuel works as for every ship (meta#634): it flies on, and buys, only where the fuel aboard covers the way to
   the selling market, else it waits and is handed over. Nothing is refuelled before a sale, and a market that gives no
   fuel is not counted on when another one is looked for.
