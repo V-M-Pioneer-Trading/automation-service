@@ -536,11 +536,14 @@ the game since) is judged on the whole contract.
   batch, or a retry of a failed purchase.
 - **The reserve floor.** Before each batch of a contract, also a half bought one, the balance (less purchases whose
   answer is not known) minus the units of the batch at the higher of the price judged at and the price last paid must
-  keep `credit.reserveFloor`. The price judged at is the listed one on a live read, else the guess above. Where it is a
-  guess, the money above the floor pays less than two batches and the stop has a read left, the market is read live
-  first (one of the two reads, so none may be left to confirm a later "no"). The check cannot close every gap: a price
-  that jumps between the check and the purchase, by another ship or anyone else, or that rose unseen once both reads
-  are used, can take the balance below the floor by one batch times that rise.
+  keep `credit.reserveFloor`. The price judged at is the listed one on a live read or a stored row, else the guess
+  above; a purchase whose answer is not known is counted at it too. Where the money above the floor pays less than two
+  batches, a batch is bought only on a price read live just before it, also on the retry of a refused purchase (one of
+  the two reads, so none may be left to confirm a later "no"). With no read left, goods aboard are delivered, and with
+  nothing aboard the ship buys nothing and waits until the money pays two batches (or the task is given up like any
+  other that cannot go on). The check cannot close every gap: a price that jumps between the read and the purchase, by
+  another ship or anyone else, or that rose unseen where the money paid two batches, can take the balance below the
+  floor by one batch times that rise.
 - **Another market.** The price seen is kept on the contract and stands in for the stored row until that market is read
   anew. The ship goes to the market with the best result among those it can fly and deliver from before the deadline,
   judged on stored rows: `contract_market_changed`. Each visit rules its market out, so there is no circle.

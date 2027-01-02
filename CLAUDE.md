@@ -577,9 +577,12 @@ for callers who look there first.
   contract purchase, volume known or not, credits (less unclear purchases) minus
   `units x max(price judged at, price the last batch paid)` must keep `credit.reserveFloor` (meta#638); else the ship
   delivers what is aboard, or gives the contract back with nothing aboard. The price judged at is `quoteAt`'s: the
-  listed one on a live read, its guess otherwise. A guess is read live first where the money above the floor pays less
-  than two batches and the stop has a read left. A price that jumps between the check and the purchase can still go
-  below the floor. Construction has its own check (`constructionActions.ts`).
+  listed one on a live read or a stored row, its guess after a purchase. Where the money above the floor pays less than
+  two batches, a batch is bought only on a price read live in that step, also after a refused purchase with nothing paid
+  yet; with no read left the ship delivers what is aboard, else waits (`unavailable`, the slow budget) until the money
+  above the floor pays two batches. An unclear purchase is noted at the same price the floor counted. A price that jumps
+  between the read and the purchase can still go below the floor, as can one that rose unseen where the money above it
+  paid two batches. Construction has its own check (`constructionActions.ts`).
 - **Stamp** = `confirm_stamp`, plus `r` while running. The evaluation reads it first.
 - **The press** (`press.ts`) has no offer rules of its own: it compares with `evaluateShips`, so change the
   evaluation and the press follows. It reads the contracts itself, because the evaluation swallows that failure. Its

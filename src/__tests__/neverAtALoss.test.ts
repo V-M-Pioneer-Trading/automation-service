@@ -962,8 +962,8 @@ describe("never buy at a loss (meta#607)", () => {
       expect(await lowest(8)).toBe(6000);
     });
 
-    it.each([8250, 9450, 10_800, 10_950])("keeps two ships at one market above it, from %i", async (credits) => {
-      world.credits = credits;
+    /** A second ship with its own contract, docked at the same market. */
+    const secondShip = async () => {
       world.addShip("MINING-2");
       const other = "cmcontract0000000000000002";
       world.offers.push({ ...structuredClone(world.contract), id: other });
@@ -972,10 +972,84 @@ describe("never buy at a loss (meta#607)", () => {
       if (claimed === null) throw new Error("not claimed");
       const tasks = new ShipTaskRepo(pool, clock);
       await tasks.save({ ...startContractTask(await tasks.getOrCreate("MINING-2"), claimed), phase: "CONTRACT_PURCHASE" });
+    };
+
+    it.each([8250, 9450, 10_800, 10_950])("keeps two ships at one market above it, from %i", async (credits) => {
+      world.credits = credits;
+      await secondShip();
       await seed(40);
 
       expect(await lowest(12)).toBeGreaterThanOrEqual(FLOOR);
       expect(purchases()).toBeGreaterThan(0);
+    });
+
+    it.each([429, 400])("reads again for the retry of a purchase refused with %i: another ship raised the price", async (status) => {
+      world.credits = 7050;
+      await secondShip();
+      world.faults.push({ action: "purchase", nth: 1, ship: SHIP, status });
+      await seed(40);
+
+      expect(await lowest(12)).toBeGreaterThanOrEqual(FLOOR);
+    });
+
+    it.each([429, 400])("reads again for the retry of a purchase refused with %i: anyone raised the price", async (status) => {
+      world.credits = 6050;
+      world.faults.push({ action: "purchase", nth: 1, status });
+      await seed(40);
+      await tick();
+      world.markets[0].price = 150;
+
+      expect(await lowest(6)).toBe(6050);
+      expect(world.freshReads).toEqual([MARKET, MARKET]);
+    });
+
+    it("buys nothing near the floor on a price it can no longer read, and waits", async () => {
+      world.credits = 6050;
+      world.faults.push({ action: "purchase", nth: 1, status: 429 }, { action: "purchase", nth: 2, status: 429 });
+      await seed(40);
+      await tick(2);
+      world.markets[0].price = 150;
+
+      expect(await lowest(20)).toBe(6050);
+      expect(purchases()).toBe(2);
+      expect(world.freshReads).toEqual([MARKET, MARKET]);
+      expect(await task()).toMatchObject({ phase: "CONTRACT_PURCHASE", stopReads: 2 });
+
+      // Money enough for two batches again: the ship goes on without another read.
+      world.credits = 20_000;
+      await tick(2);
+      expect(purchases()).toBeGreaterThan(2);
+    });
+
+    it("delivers what is aboard where it can no longer read the price near the floor", async () => {
+      world.credits = 6050;
+      world.ship.cargo = { ...world.ship.cargo, units: 10, inventory: [{ symbol: "IRON_ORE", units: 10 }] };
+      await seed(40, { task: { stopReads: 2, stopReadAt: T0, stopSeenAt: T0, prevUnitPrice: 100, paidUnitPrice: 100 } });
+
+      await tick();
+
+      expect(purchases()).toBe(0);
+      expect(await events("contract_purchase_skipped")).toEqual([expect.objectContaining({ reason: "price unknown" })]);
+    });
+
+    it("counts a purchase whose answer was lost at the price it was judged at", async () => {
+      world.credits = 7400;
+      Object.assign(world.markets[0], { price: 120, readAt: T0.toISOString() });
+      await secondShip();
+      await seed(40, { task: { stopReads: 1, stopReadAt: T0, stopSeenAt: T0, prevUnitPrice: 100, paidUnitPrice: 110 } });
+      // The stored balance has not paid the lost purchase yet.
+      const answer = world.answer;
+      const before = world.credits;
+      let unpaid = 0;
+      world.answer = (req) => {
+        const res = answer(req);
+        if (req.url.endsWith(`/${SHIP}/purchase`) && unpaid === 0) unpaid = before - world.credits;
+        return req.url.startsWith("/copy/agent") ? { status: 200, body: { credits: world.credits + unpaid } } : res;
+      };
+      world.faults.push({ action: "purchase", nth: 1, ship: SHIP, carried: true, late: true });
+
+      expect(await lowest(3)).toBeGreaterThanOrEqual(FLOOR);
+      expect(unpaid).toBe(1200);
     });
   });
 

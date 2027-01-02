@@ -13,7 +13,7 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 
 ## Buying for a contract keeps the reserve floor (meta#638)
 
-- A batch was judged at the listed or last paid price and charged more, so the balance could end below `credit.reserveFloor`; a market without a trade volume skipped the check. Now the price judged at (the guess with the last rise) counts, near the floor the price is read again before the batch (still at most twice a stop), and a missing trade volume skips nothing.
+- A batch was judged at the listed or last paid price and charged more, so the balance could end below `credit.reserveFloor`; a market without a trade volume skipped the check. Now the price judged at (the guess with the last rise) counts, near the floor a batch is bought only on a price read just before it (still at most twice a stop; with no read left nothing is bought), an unclear purchase is counted at the price it was judged at, and a missing trade volume skips nothing.
 
 ## A refused refuel and an unclear purchase end (meta#634)
 
