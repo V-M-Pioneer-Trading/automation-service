@@ -142,12 +142,23 @@ describe("the tasks of the old universe after a reset (meta#634)", () => {
   const construction: Partial<ShipTask> = { taskKind: "construction", phase: "CONSTRUCTION_TRAVEL_TO_SITE", asteroidWaypoint: "X1-GATE", tradeSymbol: "IRON_ORE", marketWaypoint: "X1-MARKET", destinationWaypoint: "X1-GATE" };
   const scout: Partial<ShipTask> = { taskKind: "scout", phase: "SCOUT_TRAVEL", asteroidWaypoint: "X1-MARKET" };
 
+  const trade: Partial<ShipTask> = {
+    taskKind: "trade",
+    phase: "TRADE_TRAVEL_TO_SELL",
+    asteroidWaypoint: "X1-MARKET",
+    tradeSymbol: "IRON_ORE",
+    marketWaypoint: "X1-MARKET",
+    destinationWaypoint: "X1-SELL",
+    trade: { budget: 5000, share: 1, minProfit: 1, maxPriceAgeMs: 60_000, spent: 1000, unitsBought: 10, rerouted: false, estimated: false },
+  };
+
   it.each([
     ["mining", mining],
     ["contract", contract],
     ["scout", scout],
     ["siphon", siphon],
     ["construction", construction],
+    ["trade", trade],
   ])("ends a %s task, sends nothing for it and reports no failure", async (kind, fields) => {
     state.arm("live");
     const s = build();
@@ -160,6 +171,8 @@ describe("the tasks of the old universe after a reset (meta#634)", () => {
     expect(await tasks().get(SHIP)).toMatchObject({ asteroidWaypoint: null, marketWaypoint: null, contractId: null, tradeSymbol: null });
     expect(await events("universe_reset_task_dropped")).toMatchObject([{ detail: { shipSymbol: SHIP, taskKind: kind } }]);
     expect(await events("mining_tick_error")).toEqual([]);
+    // meta#483: what a trade of the old universe spent is no loss to report.
+    expect(await events("trade_loss")).toEqual([]);
     expect(sent).toEqual([]);
   });
 

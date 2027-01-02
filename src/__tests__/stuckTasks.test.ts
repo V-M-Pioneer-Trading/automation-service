@@ -260,6 +260,48 @@ describe("tasks that did not end (meta#634)", () => {
       expect(await takenFor()).toEqual(["refuel_refused"]);
     });
 
+    it("starts over after a pause as long as the patience", async () => {
+      await waiting();
+      await minutes(8);
+      await request(app).post(`${BASE}/pause`).set("Authorization", bearer()).expect(200);
+      clock.advance(11 * 60_000);
+      world.reconcile();
+      await request(app).post(`${BASE}/arm`).set("Authorization", bearer()).send({ mode: "live" }).expect(200);
+      await minutes(5);
+
+      expect(await takenFor()).toEqual([]);
+    });
+
+    it("keeps the failures counted before while it waits", async () => {
+      await waiting();
+      await tasks().save({ ...(await row()), failureCount: 2 });
+      await ticks(3);
+
+      expect(await row()).toMatchObject({ failureCount: 2 });
+      expect((await row()).refuelRefusedSince).toBeInstanceOf(Date);
+    });
+
+    it("forgets the refusal with a refuel that works, before the ship flies", async () => {
+      await waiting();
+      await minutes(2);
+      world.refused.delete("refuel");
+      for (let i = 0; i < 24 && sent("refuel").length < 3; i++) await ticks(1);
+
+      expect(sent("navigate")).toHaveLength(0);
+      expect(await row()).not.toHaveProperty("refuelRefusedSince");
+    });
+
+    it("forgets the refusal with a flight that needed no refuel", async () => {
+      await waiting();
+      await minutes(2);
+      world.ship.fuel.current = world.ship.fuel.capacity;
+      world.reconcile();
+      for (let i = 0; i < 24 && sent("navigate").length === 0; i++) await ticks(1);
+
+      expect(sent("navigate")).toHaveLength(1);
+      expect(await row()).not.toHaveProperty("refuelRefusedSince");
+    });
+
     it("starts over after a take by hand", async () => {
       await waiting();
       await minutes(8);

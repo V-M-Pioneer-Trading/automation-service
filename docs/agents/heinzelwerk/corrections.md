@@ -178,3 +178,17 @@ Append-only history of in-place fixes to this repo's original docs; the docs the
 - 2027-01-02 CLAUDE.md:1183: was "the step fails once and the next refusal is `RefuelRefused`" → now the ship waits, asking once a minute, and is taken after ten minutes, see src/taskFsm.ts; why: meta#634 fix round 2
 - 2027-01-02 README.md:888: was "on its second counted failure" → now after ten minutes of refusals, see src/taskFsm.ts; why: meta#634 fix round 2
 - 2027-01-02 CHANGELOG.md:12: was "else it goes to the operator" → now after ten minutes of refusals, see src/taskFsm.ts; why: meta#634 fix round 2
+- 2027-01-01 CLAUDE.md:41: was (no row) → now the row "`tradeTask.ts`, `tradeRoutine.ts`, `tradeActions.ts`", see src/tradeTask.ts:1; why: the module map lists every module (meta#483)
+- 2027-01-01 CLAUDE.md:154: was (no bullet) → now "A trade buys only against a selling price it just asked for", see src/tradeActions.ts:1; why: new invariant (meta#483)
+- 2027-01-01 CHANGELOG.md:10: was (no entry) → now the entry "Trading, the routine (meta#483)", see src/tradeTask.ts:1; why: CLAUDE.md Conventions ask for an entry
+- 2027-01-01 README.md:590: was (no section) → now "Trading (meta#483)" and the `trade_loss` anomaly row, see src/anomaly.ts:1; why: CLAUDE.md Conventions ask for the README with the code
+- 2027-01-01 CLAUDE.md:160: was (no text on sales or drops) → now "A sale is not decided on a price from before the ship's own last sale at the stop" and (until the shared rule of meta#634) "A trade task with an open note is never dropped", see src/tradeActions.ts:1; why: review of automation-service#173
+- 2027-01-01 README.md:595: was the "Trading (meta#483)" section without flight mode, own sales, refused refuel, unclear trade and reset → now those lines, see src/tradeActions.ts:1; why: review of automation-service#173
+- 2027-01-01 README.md:908: was "(mining, siphoning, contract; a scout earns nothing)" → now "(mining, siphoning, contract, trading; a scout earns nothing)", see src/shipTaskRepo.ts:282; why: a trading ship counts as earning (meta#483)
+- 2027-01-01 CHANGELOG.md:10: was the "Trading, the routine" entry → now with the review's behaviour, see src/tradeActions.ts:1; why: review of automation-service#173
+- 2027-01-02 README.md:600: was "A refused refuel at the selling market does not hold the sale up" and the trade section's own rule for unclear trades and resets → now the shared rules of meta#634, see src/tradeActions.ts:1; why: merge of automation-service#176
+- 2027-01-02 README.md:605: was "At most two live reads per stop", any read counted → now only a read that brought a price counts, and no price older than five minutes decides a sale, see src/tradeActions.ts:1; why: fix round 2 of automation-service#173
+- 2027-01-02 CHANGELOG.md:12: was "(at most two live reads a stop)" → now "that brought a price", with the five minutes, see src/tradeActions.ts:1; why: fix round 2 of automation-service#173
+- 2027-01-02 CLAUDE.md:161: was "at most `MAX_STOP_READS` live reads" → now those that brought a price, and the age limit, see src/tradeActions.ts:1; why: fix round 2 of automation-service#173
+- 2027-01-02 README.md:605: was "the ship waits with the goods and reads again", with no rate, and a priceless answer as a failed step → now once in ten minutes, a priceless answer as `trade_no_market_found`, see src/tradeActions.ts:1; why: fix round 3 of automation-service#173
+- 2027-01-02 CLAUDE.md:161: was the price age rule without the wait → now with it, see src/tradeActions.ts:1; why: fix round 3 of automation-service#173

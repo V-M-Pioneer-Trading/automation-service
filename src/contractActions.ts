@@ -167,7 +167,7 @@ function afterUnknownPurchase(ctx: ContractContext): Outcome {
 }
 
 /** The task away from a market: the next purchase starts with a fresh read and no price paid. */
-const leftTheStop = ({ paidUnitPrice: _paid, prevUnitPrice: _prev, stopReadAt: _readAt, stopReads: _reads, stopSeenAt: _seenAt, ...task }: ShipTask): ShipTask => task;
+export const leftTheStop = ({ paidUnitPrice: _paid, prevUnitPrice: _prev, stopReadAt: _readAt, stopReads: _reads, stopSeenAt: _seenAt, ...task }: ShipTask): ShipTask => task;
 
 /** The live reads of a market a ship makes per stop at most (meta#607): the first, and one more, to confirm a "no" or near the reserve floor. */
 export const MAX_STOP_READS = 2;

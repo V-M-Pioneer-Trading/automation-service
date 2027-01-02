@@ -21,8 +21,29 @@ export type ConstructionPhase =
   | "CONSTRUCTION_SUPPLY";
 /** meta#515. */
 export type SiphonPhase = "SIPHON_TRAVEL" | "SIPHON_EXTRACT" | "SIPHON_TRAVEL_TO_MARKET" | "SIPHON_SELL";
-export type TaskPhase = MiningPhase | SiphonPhase | ContractPhase | ScoutPhase | ConstructionPhase;
-export type TaskKind = "mining" | "siphon" | "contract" | "scout" | "construction";
+/** meta#483. */
+export type TradePhase = "TRADE_TRAVEL_TO_BUY" | "TRADE_BUY" | "TRADE_TRAVEL_TO_SELL" | "TRADE_SELL";
+export type TaskPhase = MiningPhase | SiphonPhase | ContractPhase | ScoutPhase | ConstructionPhase | TradePhase;
+export type TaskKind = "mining" | "siphon" | "contract" | "scout" | "construction" | "trade";
+
+/** What a trading task was given and what it has done so far (meta#483). The revenue is `cycleRevenue`. */
+export interface TradeTrip {
+  /** Credits the whole trip may spend on goods, fixed at the start. */
+  budget: number;
+  /** The share (0 to 1) of the credits above the reserve floor the whole trip may spend, judged again at each purchase. */
+  share: number;
+  /** The least a batch must be expected to gain, the first one after fuel. */
+  minProfit: number;
+  /** How old the selling market's stored price may be for a purchase, and another market's for a reroute. */
+  maxPriceAgeMs: number;
+  /** Credits paid for goods. */
+  spent: number;
+  unitsBought: number;
+  /** The one look for a better market has been taken. */
+  rerouted: boolean;
+  /** An amount was booked at the price seen before a call whose answer was lost. */
+  estimated: boolean;
+}
 
 export interface ShipTask {
   /**
@@ -36,6 +57,11 @@ export interface ShipTask {
   constructionPrice?: number | null;
   /** Times the site refused this load's supply: a 429 or an outage is not one. */
   constructionRefusals?: number;
+  /**
+   * Trading (meta#483): the good is `tradeSymbol`, `marketWaypoint` the buying market (also the task's target,
+   * `asteroidWaypoint`), `destinationWaypoint` the selling market. Absent for any other kind.
+   */
+  trade?: TradeTrip | null;
   shipSymbol: string;
   taskKind: TaskKind;
   phase: TaskPhase;
@@ -149,6 +175,7 @@ export const idleTask = ({
   constructionUnits: _units,
   constructionPrice: _price,
   constructionRefusals: _refusals,
+  trade: _trade,
   ...task
 }: ShipTask): ShipTask => ({
   ...task,
@@ -175,7 +202,7 @@ export const idleTask = ({
 const TASK_COLUMNS = `ship_symbol, task_kind, phase, waiting_until, survey, trade_symbol, market_waypoint,
        asteroid_waypoint, failure_count, unrelated_failure_count, contract_id, destination_waypoint, units_delivered,
        cycle_started_at, cycle_revenue, cycle_travel_distance, cycle_units_extracted, updated_at, manual, pinned_kind, cycle_id, cycle_began_at, paid_unit_price, prev_unit_price, stop_read_at, stop_reads, stop_seen_at,
-       refuel_refused_since, refuel_refused_at, construction_site, construction_units, construction_price, construction_refusals`;
+       refuel_refused_since, refuel_refused_at, construction_site, construction_units, construction_price, construction_refusals, trade`;
 
 interface TaskRow extends QueryResultRow {
   ship_symbol: string;
@@ -211,6 +238,7 @@ interface TaskRow extends QueryResultRow {
   construction_units: number | null;
   construction_price: number | null;
   construction_refusals: number;
+  trade: TradeTrip | null;
 }
 
 function rowToTask(row: TaskRow): ShipTask {
@@ -240,6 +268,7 @@ function rowToTask(row: TaskRow): ShipTask {
     ...(row.construction_units === null ? {} : { constructionUnits: row.construction_units }),
     ...(row.construction_price === null ? {} : { constructionPrice: row.construction_price }),
     ...(row.construction_refusals === 0 ? {} : { constructionRefusals: row.construction_refusals }),
+    ...(row.trade === null ? {} : { trade: row.trade }),
     cycleStartedAt: row.cycle_started_at,
     cycleRevenue: Number(row.cycle_revenue),
     cycleTravelDistance: Number(row.cycle_travel_distance),
@@ -260,13 +289,13 @@ export class ShipTaskRepo {
 
   /**
    * Whether at least one ship the autopilot drives works on a construction site and none has work that earns (meta#589):
-   * mining, siphoning (meta#515) or a contract. A scout earns nothing either. A member without work, between two cycles, counts as on the site
+   * mining, siphoning (meta#515), trading (meta#483) or a contract. A scout earns nothing either. A member without work, between two cycles, counts as on the site
    * while its row changed after `memberSince`.
    */
   async onSiteAndNoneEarning(memberSince: Date): Promise<boolean> {
     const { rows } = await this.pool.query<{ quiet: boolean | null }>(
       `SELECT bool_or(CASE WHEN working THEN task_kind = 'construction' ELSE construction_site IS NOT NULL AND updated_at > $1 END)
-          AND NOT bool_or(working AND task_kind IN ('mining', 'siphon', 'contract')) AS quiet
+          AND NOT bool_or(working AND task_kind IN ('mining', 'siphon', 'contract', 'trade')) AS quiet
          FROM (SELECT *, asteroid_waypoint IS NOT NULL OR contract_id IS NOT NULL AS working FROM ship_task WHERE NOT manual) driven`,
       [memberSince]
     );
@@ -361,8 +390,8 @@ export class ShipTaskRepo {
            prev_unit_price = $22, stop_read_at = $23, stop_reads = $24, stop_seen_at = $25, construction_site = CASE
              WHEN $8::text IS NULL AND $10::text IS NULL THEN CASE WHEN manual OR pinned_kind IS NOT NULL THEN NULL ELSE $26::text END
              WHEN $2 = 'construction' THEN $26::text
-           END, construction_units = $27, construction_price = $28, construction_refusals = $29,
-           refuel_refused_since = $30, refuel_refused_at = $31
+           END, construction_units = $27, construction_price = $28, construction_refusals = $29, trade = $30,
+           refuel_refused_since = $31, refuel_refused_at = $32
        WHERE ship_symbol = $1`,
       [
         task.shipSymbol,
@@ -394,6 +423,7 @@ export class ShipTaskRepo {
         task.constructionUnits ?? null,
         task.constructionPrice ?? null,
         task.constructionRefusals ?? 0,
+        task.trade ?? null,
         task.refuelRefusedSince ?? null,
         task.refuelRefusedAt ?? null,
       ]

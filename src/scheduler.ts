@@ -55,9 +55,11 @@ import { priorsFromKnobs, type ObservationRepo } from "./observations";
 import type { Planner, PlannerWalk, TargetAssignment } from "./planner";
 import { taskKindOf } from "./planner";
 import { advanceSiphonTask, siphonCargoAtStake } from "./siphonTask";
+import { unreadSales } from "./tradeActions";
+import { advanceTradeTask, bookUnclearTrade, tradeCargoAtStake } from "./tradeTask";
 import { advanceScoutTask, scoutCargoAtStake, startScoutTask } from "./scoutTask";
 import { isHalfBought, type RestFigures, type SeenPrice } from "./contractFigures";
-import { judgingAt, restAfter } from "./contractActions";
+import { judgingAt, leftTheStop, restAfter } from "./contractActions";
 import type { SellModel } from "./scoring";
 import { cannotDo } from "./shipCapability";
 import type { ShipTask, TaskKind } from "./shipTaskRepo";
@@ -739,11 +741,17 @@ export class FleetScheduler {
         if (row.cycleId === open.cycleId) await repo.save({ ...row, constructionUnits: Math.max(0, (row.constructionUnits ?? 0) - settled.units) });
       }
       if (settled.happened && row.cycleId !== null && row.cycleId === open.cycleId) {
+        // meta#483: a trading task also counts what it spent and bought.
+        const trade = bookUnclearTrade(row, open, settled.units);
         // meta#607: nobody knows what a lost purchase paid, so the next batch reads the price on the spot again.
         if (open.action === "buy") {
           const paid = open.price === null ? {} : { prevUnitPrice: row.paidUnitPrice ?? null, paidUnitPrice: open.price };
-          await repo.save({ ...row, ...paid, stopReadAt: null });
-        } else if (open.price !== null) await repo.save({ ...row, cycleRevenue: row.cycleRevenue + settled.units * open.price });
+          await repo.save({ ...row, ...paid, ...trade, stopReadAt: null });
+        } else if (open.price !== null) {
+          // meta#483: a trade's next batch is not decided on a price from before this sale.
+          const sale = row.taskKind === "trade" ? { prevUnitPrice: row.paidUnitPrice ?? null, paidUnitPrice: open.price, stopSeenAt: clock.now() } : {};
+          await repo.save({ ...row, ...sale, ...trade, cycleRevenue: row.cycleRevenue + settled.units * open.price });
+        }
       }
       // Nothing bought, or another batch to come: the next purchase may be sent.
       if (open.action === "buy" && (!settled.happened || open.more)) await clearPurchaseMark(client, shipSymbol);
@@ -908,7 +916,7 @@ export class FleetScheduler {
 
     // meta#484: a confirmed cycle buys at most once, also when the answer was lost.
     const alreadySent =
-      (task.phase === "CONTRACT_PURCHASE" || task.phase === "CONSTRUCTION_BUY") &&
+      (task.phase === "CONTRACT_PURCHASE" || task.phase === "CONSTRUCTION_BUY" || task.phase === "TRADE_BUY") &&
       this.deps.confirmed.runs(shipSymbol, task.cycleId) &&
       (await purchaseWasSent(this.deps.pool, shipSymbol, task.cycleId));
 
@@ -922,9 +930,11 @@ export class FleetScheduler {
     const sellLeg =
       task.phase === "SELL" ||
       task.phase === "SIPHON_SELL" ||
+      // meta#483: a market that shows no prices, or a good no market buys.
+      task.phase === "TRADE_SELL" ||
       ((task.phase === "TRAVEL_TO_MARKET" || task.phase === "SIPHON_TRAVEL_TO_MARKET") && task.marketWaypoint === null);
     // A contract's selling leg stalls only at its sale (meta#452): a pick without a buyer goes on or gives up.
-    if (!((task.taskKind === "mining" || task.taskKind === "siphon") && sellLeg) && task.phase !== "CONTRACT_SELL") {
+    if (!((task.taskKind === "mining" || task.taskKind === "siphon" || task.taskKind === "trade") && sellLeg) && task.phase !== "CONTRACT_SELL") {
       this.stalls.delete(shipSymbol);
     }
     const stall = this.stalls.get(shipSymbol);
@@ -956,6 +966,11 @@ export class FleetScheduler {
           beforePurchase,
           reserveFloor: () => this.deps.knobs.get("credit.reserveFloor"),
           openBuys: () => openBuySpend(this.deps.pool),
+          committedByOthers: async () =>
+            this.deps.contracts.committedSpend(
+              walk.ships.filter((s) => s.symbol !== shipSymbol),
+              (await this.sellModel(ship)).fuelCreditsPerUnitDistance
+            ),
           fuelPrice: async () => (await this.sellModel(ship)).fuelCreditsPerUnitDistance,
           noteStopRead: (at) => tasks.noteStopRead(at),
         },
@@ -996,6 +1011,8 @@ export class FleetScheduler {
         await this.handleTickFailure(task, flight, ship);
         return;
       }
+      // meta#483: counted like any failure, and the next read of the market waits.
+      if (unreadSales.has(err as object)) this.stalls.set(shipSymbol, { key: stallKey(task, ship), triedAt: this.deps.clock.now().getTime() });
       // A refusal the stored copy explains (meta#304) is applied, not counted.
       if (await this.reconcileHandWork(task, ship, err)) return;
       await this.handleTickFailure(task, err, ship);
@@ -1075,13 +1092,18 @@ export class FleetScheduler {
       });
     }
     noteDelivered(walk, task, result.task);
+    // meta#483: a trade's reservation falls with the purchase, so the walk's balance must too.
+    if (result.paid !== undefined && walk.planner != null) {
+      walk.planner = { ...walk.planner, shared: { ...walk.planner.shared, credits: walk.planner.shared.credits - result.paid } };
+    }
     // Observations and the event land after the task write, so anything
     // reading them can trust the state they describe is already visible.
     await this.recordObservations(result.observations, shipSymbol);
     if (!isIdle(task) && isIdle(result.task)) await this.recordDwell(task);
     // A hand-over wrote its event already, in its own transaction.
     if (result.handOver === undefined) await events.append(result.event, result.detail);
-    if (result.also !== undefined) await events.append(result.also.event, result.also.detail);
+    const { also } = result;
+    if (also !== undefined && !(also.withSave === true && saved.cycleId === null)) await events.append(also.event, also.detail);
     // Last, after the save and the event (meta#492), with the task as it was before the step.
     if (result.finished === true) await this.reportFinished(task);
   }
@@ -1113,12 +1135,13 @@ export class FleetScheduler {
    * goes back owing what was not delivered (a fulfilled one is no longer `assigned`) and the ship is free. Not
    * confirmed any more (Live took the task over meanwhile), it is the plain save.
    */
-  private async saveCycleEnd(task: ShipTask, fulfilled: string | null, traded: boolean, { supplied, handOver, event, detail }: TickResult): Promise<void> {
+  private async saveCycleEnd(task: ShipTask, fulfilled: string | null, traded: boolean, { supplied, handOver, event, detail, also }: TickResult): Promise<void> {
     const { pool, clock } = this.deps;
     await withTransaction(pool, async (client) => {
       const repo = new ShipTaskRepo(client, clock);
       await repo.getForUpdate(task.shipSymbol);
       if (traded) await answerTradeNote(client, task.shipSymbol);
+      if (also?.withSave === true) await new EventLog(client, clock).append(also.event, also.detail);
       // With the end of the task or not at all (meta#484): a fulfilled row under a task that still fulfils never ends.
       if (fulfilled !== null) await new ContractRepo(client, clock).setStatus(fulfilled, "fulfilled");
       const confirmed = (await confirmedShips(client)).includes(task.shipSymbol);
@@ -1267,6 +1290,8 @@ export class FleetScheduler {
         return scoutCargoAtStake(task);
       case "construction":
         return constructionCargoAtStake(task);
+      case "trade":
+        return tradeCargoAtStake(task);
     }
   }
 
@@ -1291,6 +1316,8 @@ export class FleetScheduler {
         return advanceSiphonTask({ ...ctx, sellModel: (s) => this.sellModel(s) });
       case "scout":
         return advanceScoutTask(ctx);
+      case "trade":
+        return advanceTradeTask({ ...ctx, ...purchase });
       case "construction": {
         const construction = constructionGuard({ pool, clock, clients: labelled, contracts, task, ship, fleet, fuelPrice: purchase.fuelPrice });
         return advanceConstructionTask({ ...ctx, ...purchase, construction });
@@ -1952,6 +1979,12 @@ export class FleetScheduler {
     if (ship !== undefined && task.taskKind === "contract" && task.tradeSymbol !== null && heldOf(ship, task.tradeSymbol) > 0 && LOADING_PHASES.has(task.phase)) {
       await tasks.save(toDelivery(task));
       await events.append("contract_purchase_skipped", { shipSymbol, contractId: task.contractId, reason: FAILING_DELIVERS });
+      return deniedCount;
+    }
+    // meta#483: goods bought for a trade are sold; buying that keeps failing does not strand them.
+    if (task.taskKind === "trade" && (task.trade?.unitsBought ?? 0) > 0) {
+      await tasks.save({ ...leftTheStop(task), phase: "TRADE_TRAVEL_TO_SELL", waitingUntil: null, failureCount: 0, unrelatedFailureCount: 0 });
+      await events.append("trade_buy_stopped", { shipSymbol, tradeSymbol: task.tradeSymbol, reason: "buying keeps failing" });
       return deniedCount;
     }
     // Release an abandoned contract back to the pool rather than leaving it

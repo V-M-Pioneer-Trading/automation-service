@@ -159,6 +159,16 @@ const SUMMARIES: Record<string, (d: Record<string, unknown>) => string> = {
       "check the ship and hand it back"
     );
   },
+  trade_loss: (d) => {
+    const ship = token(d.shipSymbol);
+    const good = token(d.good);
+    const amount = num(d.amount);
+    return parts(
+      when(`ship ${String(ship)}`, ship),
+      when(`lost ${String(amount)} credits on ${String(good)}`, amount, good),
+      d.estimated === true && "estimated"
+    );
+  },
   refuel_refused: (d) => {
     const ship = token(d.shipSymbol);
     const waypoint = token(d.waypoint);

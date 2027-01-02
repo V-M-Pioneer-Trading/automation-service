@@ -98,6 +98,9 @@ export async function listTradeNotes(db: Db): Promise<{ shipSymbol: string; note
 /** The phases in which a construction task's units are still to be paid. */
 export const CONSTRUCTION_BUYING: readonly string[] = ["CONSTRUCTION_TRAVEL_TO_MARKET", "CONSTRUCTION_BUY"];
 
+/** The phases in which a trading task may still buy (meta#483): the rest of its budget is held back. */
+export const TRADE_BUYING: readonly string[] = ["TRADE_TRAVEL_TO_BUY", "TRADE_BUY"];
+
 /**
  * The money of the unclear purchases, for the reserve floor: the stored balance may not have paid them yet. An answered
  * purchase is paid from the balance already, though its note stays open until the ship's next step. A purchase with
@@ -116,8 +119,9 @@ export async function openBuySpend(db: Db, reserved: readonly string[] = []): Pr
         AND NOT (t.trade_note->>'answered')::boolean
         AND NOT (t.ship_symbol = ANY($1) AND t.task_kind = 'contract' AND t.phase <> 'CONTRACT_FULFILL'
                  AND c.status IS NOT DISTINCT FROM 'assigned' AND t.contract_id IS NOT DISTINCT FROM c.contract_id)
-        AND NOT (t.ship_symbol = ANY($1) AND t.task_kind = 'construction' AND t.phase = ANY($2))`,
-    [[...reserved], CONSTRUCTION_BUYING]
+        AND NOT (t.ship_symbol = ANY($1) AND t.task_kind = 'construction' AND t.phase = ANY($2))
+        AND NOT (t.ship_symbol = ANY($1) AND t.task_kind = 'trade' AND t.phase = ANY($3))`,
+    [[...reserved], CONSTRUCTION_BUYING, TRADE_BUYING]
   );
   return Number(rows[0].spend);
 }

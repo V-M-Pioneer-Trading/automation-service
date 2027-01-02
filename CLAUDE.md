@@ -38,6 +38,7 @@ the tsoa routes are generated at build time and a Dockerfile that misses an inpu
 | `tradeNote.ts` | The note of a trade (meta#606): the only writer of `ship_task.trade_note`, the money and contracts it holds back, the two rules that settle it, `isSurelyRefused` | gameClients, reconcileSettle |
 | `constructionTask.ts`, `constructionRoutine.ts`, `constructionActions.ts`, `constructionWork.ts` | A ship's work on a site (meta#589): `releaseReason` between steps, the words `buyMaterial` and `supplySite`, and their `ConstructionGuard` (stored site, the ships at work, the units each has taken). Nothing starts it yet | construction, tradeNote, contractRepo |
 | `tradeGate.ts` | `notedTrades`: the `purchase` and `sell` the routines' words are handed, which write the note first. `StoodDown` | tradeNote, gameClients |
+| `tradeTask.ts`, `tradeRoutine.ts`, `tradeActions.ts` | Trading (meta#483): `startTradeTask` (the order), the routine, the words `buyTradeBatch` and `sellTradeBatch`, `bookUnclearTrade`. Nothing starts it yet | contractActions, taskFsm, tradeNote; routine (types only) |
 | `reconcileSettle.ts` | The settle time of a reconcile, for the accept press and the trade notes | gameClients |
 | `scoring.ts` | The credits-per-hour arithmetic. Pure, no imports from the rest of `src` | nothing |
 | `routeCost.ts` | `fuelAwareRoute`: Dijkstra over waypoints with fuel constraints (a hop costs the rounded distance, at least 1), and the one fuel-free rule (tank capacity 0: no range limit, `fuelUsed` 0, meta#198). `planTrip`: a route through several targets, its next hop and the fuel needed to the next refuel point; the planner and travel both judge with it (meta#457). Pure | gameClients (types) |
@@ -150,6 +151,17 @@ for callers who look there first.
   belong to one market stop and are dropped on leaving it; the gate clears `stop_read_at` when it books a lost
   purchase. `contract.goods_spent` is written by `ContractRepo.addGoodsSpent` in two
   places only, once per purchase: the transaction that saves an answered one, and the gate's booking of an unanswered one.
+- **A trade buys only against a selling price it just asked for** (meta#483). `buyTradeBatch` reads the selling market's
+  stored row before every batch (never a game call; too old or not bought there: stop), and judges the buying price by
+  `quoteAt`, so the two-reads-a-stop rule holds for it too. A trade row in a phase of `TRADE_BUYING` reserves
+  `budget - spent` in `committedSpend`, and its open note is then left out of `openBuySpend`: one of the two, never both.
+  A lost purchase is booked by the gate at the price it was judged on (`bookUnclearTrade`, `estimated`). One trade per
+  good and buying market (a unique index; `asteroidWaypoint` is the buying market, so `isIdle` is unchanged). The trip
+  reroutes once for a better price (`trade.rerouted`); a market that no longer buys the good does not use that up.
+  A sale is not decided on a price from before the ship's own last sale at the stop (`saleQuote`: `stopSeenAt`,
+  `paidUnitPrice`, at most `MAX_STOP_READS` live reads that brought a price; none older than `MAX_STOP_PRICE_AGE_MS`
+  decides a sale). A priceless answer stalls; a failed read (`unreadSales`) waits the same ten minutes, counted. A refused refuel follows meta#634: the buy step gives
+  `refuelIfNeeded` the selling market as its goal, and `bestBuyer` counts no fuel here while the tank is short.
 - **The tick walks every ship of the stored copy** (meta#198). One `getShips()` (agent-service's copy, no game call)
   per tick is the fleet: ships walked in turn, ordered by symbol, each step on that list's snapshot (no per-ship
   `getShip`). A ship new in the copy is walked from the next tick on, no restart; rows of ships not in the copy are

@@ -597,6 +597,35 @@ still unclear then, the ship is taken and alerted once more. Nothing is sent mea
 Known limits: a hand dock or flight while a reconcile runs can leave the copy with an older hold than its time says; in
 shadow, a hand trade of exactly the same units without taking the ship reads as the autopilot's own.
 
+### Trading (meta#483)
+
+A `trade` task buys one good at one market and sells it at another. Nothing starts one yet: a pin or a press for it is
+refused.
+
+- Before each batch the selling market's stored price is asked again. It must not be older than the task's limit, and the
+  batch must gain more than zero and at least the task's minimum, the fuel of the flight counted against the first batch.
+  The buying price is read by the contract's rule ([Never at a loss](#never-at-a-loss-meta607)). Fuel is costed for the
+  flight mode flown, here and when another market is looked for.
+- A trip spends at most its budget and its share of the money above the reserve floor. Until the purchase is over, what is
+  left of the budget is held back from other spending.
+- Where buying stops with goods aboard, the ship goes on to sell them.
+- Where the selling price on arrival is below what was paid, the ship looks once for a market that brings more, after
+  fuel, and flies there. Else it sells where it is. Where the market no longer buys the good, it looks for another buyer,
+  and waits with the goods where there is none (`trade_no_market_found`). Finding a buyer at all is not the one look.
+- A batch is not decided on a price from before the ship's own last sale at that market. A live read counts only
+  where it brought prices no older than five minutes, at most two per stop; after them the price is worked out from what
+  the last sales got, so a fall that speeds up, or another ship trading there, is seen one batch late.
+- Nothing is sold on a price older than five minutes. Where the read of the market fails and nothing newer is known, the
+  ship waits with the goods and reads again after ten minutes; each such attempt is a failure, so `consecutive_failures`
+  names the ship. Where the market answers without any prices, the ship waits the same ten minutes
+  (`trade_no_market_found`) and sells nothing on the old prices.
+- A refused refuel works as for every ship (meta#634): it flies on, and buys, only where the fuel aboard covers the way to
+  the selling market, else it waits and is handed over. Nothing is refuelled before a sale, and a market that gives no
+  fuel is not counted on when another one is looked for.
+- An unclear purchase or sale and a universe reset are handled as for every task; a reset reports no `trade_loss`.
+- A trip that spent more than it earned logs `trade_loss`, which raises the anomaly of that name.
+- An older release does not know a trade row: let running trades finish before rolling back a release that starts them.
+
 ### Asking for the next contract
 
 The game holds at most one contract at a time, offered or running. When it holds none, and `contract.taskWeight` is
@@ -895,10 +924,11 @@ armed. A broken ship stays worth reporting while an operator investigates.
 | `market_stale` | A market the sell leg priced in the last 24h hasn't been read in person by a ship within N minutes (or ever). |
 | `ship_condition_low` | The stored copy shows a ship's frame, reactor or engine under `anomaly.shipConditionPercent` (meta#527). Every ship of the copy, manual or idle too, one problem per ship naming the worst part. Exactly at the threshold is not under it. A part without a condition is not judged, and an unreadable copy raises nothing. Nothing is repaired, no ship changes its work and it asks for no replan. |
 | `trade_unclear` | A purchase or sale stayed unclear for 30 minutes and the ship was taken out of autopilot ([An unclear purchase or sale](#an-unclear-purchase-or-sale-meta606)). |
+| `trade_loss` | A trading trip sold for less than it paid ([Trading](#trading-meta483)). |
 | `refuel_refused` | The game refused a refuel a ship cannot go on without, and the ship was taken out of autopilot (meta#634): after ten minutes of refusals, asked once a minute, where the fuel aboard does not cover the way its work needs (way out included); or at the usual failure limit where it does but the flight is refused too. A refused refuel the ship can do without is passed over. |
 | `repeated_denied` | The fleet scheduler saw the same `denied` failure five times in a row from one source (replan or tick). One anomaly per ship per dedupe cooldown. In live mode the fifth denial of a ship's own action also takes the ship out of autopilot (see the take route, meta#137). |
 
-`earnings_stalled` is not raised while at least one ship works on a construction site and no ship has work that earns (mining, siphoning, contract; a scout earns nothing), as the operator asked (meta#589). A ship with a place on the site counts as working there for 10 minutes after its last cycle.
+`earnings_stalled` is not raised while at least one ship works on a construction site and no ship has work that earns (mining, siphoning, contract, trading; a scout earns nothing), as the operator asked (meta#589). A ship with a place on the site counts as working there for 10 minutes after its last cycle.
 
 `earnings_stalled` covers three readings of one problem, reported in
 `detail.reasons` and separately tunable. `profit_drop` and `credits_flat` were

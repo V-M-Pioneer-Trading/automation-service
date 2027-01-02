@@ -27,7 +27,8 @@
  * something to leave lying around.
  */
 export const TASK_EVENT_PREDICATE =
-  "(type LIKE 'mining\\_%' OR type LIKE 'contract\\_%' OR type LIKE 'scout\\_%' OR (type LIKE 'construction\\_%' AND type NOT IN ('construction_ships_changed', 'construction_ended')))";
+  "(type LIKE 'mining\\_%' OR type LIKE 'contract\\_%' OR type LIKE 'scout\\_%' OR (type LIKE 'construction\\_%' AND type NOT IN ('construction_ships_changed', 'construction_ended')) "
+  + "OR (type LIKE 'trade\\_%' AND type NOT LIKE 'trade\\_unclear\\_%' AND type <> 'trade_loss'))";
 
 /**
  * A dispatched action failed.
@@ -49,7 +50,7 @@ export const ACTION_ERROR_PREDICATE = "type IN ('mining_tick_error', 'mining_tas
  * is why a fleet running contracts profitably used to read as "no earnings".
  */
 export const EARNING_EVENT_PREDICATE =
-  "type IN ('mining_sell', 'siphon_sell', 'contract_sell', 'contract_accepted', 'contract_fulfilled')";
+  "type IN ('mining_sell', 'siphon_sell', 'trade_sell', 'contract_sell', 'contract_accepted', 'contract_fulfilled')";
 
 /**
  * What the operator last said they wanted. Not a thing the fleet did — a thing
@@ -88,6 +89,9 @@ export const REPEATED_DENIED_ANOMALY = "repeated_denied";
 /** What the fleet scheduler logs when an unclear trade is still open after its limit (meta#606), and the anomaly from it. */
 export const TRADE_UNCLEAR_EVENT = "trade_unclear_limit";
 export const TRADE_UNCLEAR_ANOMALY = "trade_unclear";
+
+/** A finished trade that brought less than its goods cost (meta#483): the event and its anomaly share the word. */
+export const TRADE_LOSS = "trade_loss";
 
 /** A ship handed to the operator because a refuel it needs is refused (meta#634): event and anomaly share the word. */
 export const REFUEL_REFUSED = "refuel_refused";

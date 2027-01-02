@@ -124,6 +124,8 @@ async function continuable(
   context: DecisionContext,
   stored: Map<string, Contract> | null
 ): Promise<boolean> {
+  // meta#483: a press cannot name a trade yet.
+  if (task.taskKind === "trade") return false;
   if (task.taskKind !== "contract") return context.routeWaypoints.some((w) => w.symbol === task.asteroidWaypoint);
   const game = task.contractId === null ? undefined : stored?.get(task.contractId);
   if (contract?.status !== "assigned" || stored === null || goneContract(game, deps.clock.now()) !== "live") return false;

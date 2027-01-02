@@ -747,6 +747,8 @@ export class Planner {
       // meta#515: nothing scores siphoning yet, so a running cycle has no figure.
       case "siphon":
       case "construction":
+      // meta#483: nothing scores trading yet.
+      case "trade":
         target = task.asteroidWaypoint ?? "";
         break;
       case "contract":

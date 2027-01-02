@@ -36,6 +36,8 @@ export function cannotDo(ship: ShipSnapshot, kind: TaskKind): string | null {
       return ship.cargo.capacity === 0 ? "cannot do contracts: no cargo hold" : null;
     case "construction":
       return ship.cargo.capacity === 0 ? "cannot work on construction: no cargo hold" : null;
+    case "trade":
+      return ship.cargo.capacity === 0 ? "cannot trade: no cargo hold" : null;
     case "scout":
       return null;
   }

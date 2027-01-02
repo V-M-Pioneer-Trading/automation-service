@@ -187,7 +187,8 @@ export class ObservationRepo {
   /** One scout or contract task, assigned to finished, timed by the scheduler (meta#132). */
   async recordDwell(params: { shipSymbol: string; taskKind: TaskKind; taskHours: number; travelDistance: number }): Promise<void> {
     // meta#515: a siphon cycle is mostly waiting for the siphon, and is measured whole in `mining_observation`.
-    if (params.taskKind === "siphon") return;
+    // meta#483: a trade trip is no dock time either.
+    if (params.taskKind === "siphon" || params.taskKind === "trade") return;
     await this.pool.query(
       `INSERT INTO dwell_observation (observed_at, ship_symbol, task_kind, task_hours, travel_distance)
        VALUES ($1, $2, $3, $4, $5)`,

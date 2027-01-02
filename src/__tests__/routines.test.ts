@@ -25,7 +25,7 @@ interface Answer {
 }
 
 /** Every kind of work. A new `TaskKind` does not compile until it is named here, and then the read has to list it. */
-const KINDS: Record<TaskKind, true> = { mining: true, siphon: true, contract: true, scout: true, construction: true };
+const KINDS: Record<TaskKind, true> = { mining: true, siphon: true, contract: true, scout: true, construction: true, trade: true };
 
 /** Every built-in routine of `src/`, found by file name, so that a new one is held to the answer without an edit here. */
 function builtIns(): Map<string, Routine> {

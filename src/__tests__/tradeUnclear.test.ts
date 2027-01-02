@@ -661,9 +661,9 @@ describe("an unclear purchase or sale (meta#606)", () => {
     const using = (pattern: RegExp) => sources.filter((f) => pattern.test(readFileSync(`${dir}/${f}`, "utf8"))).sort();
 
     // Only the routines' words call them, on the clients the scheduler hands over, which write the note first.
-    expect(using(/\.(purchase|sell)\(/)).toEqual(["constructionActions.ts", "contractActions.ts", "miningActions.ts", "tradeGate.ts"]);
+    expect(using(/\.(purchase|sell)\(/)).toEqual(["constructionActions.ts", "contractActions.ts", "miningActions.ts", "tradeActions.ts", "tradeGate.ts"]);
     // meta#589: a supply is noted the same way.
     expect(using(/\.supplyConstruction\(/)).toEqual(["constructionActions.ts", "tradeGate.ts"]);
-    expect(using(/advance(Construction|Contract|Mining|Scout)Task\(/)).toEqual(["constructionTask.ts", "scheduler.ts"]);
+    expect(using(/advance(Construction|Contract|Mining|Scout|Trade)Task\(/)).toEqual(["constructionTask.ts", "scheduler.ts"]);
   });
 });

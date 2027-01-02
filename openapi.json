@@ -241,7 +241,8 @@
           "siphon",
           "contract",
           "scout",
-          "construction"
+          "construction",
+          "trade"
         ]
       },
       "EvaluationCurrent": {
@@ -607,6 +608,7 @@
           "earnings_stalled",
           "repeated_denied",
           "trade_unclear",
+          "trade_loss",
           "construction_leftover",
           "refuel_refused",
           "consecutive_failures",
@@ -1196,6 +1198,60 @@
         ],
         "description": "A task in shadow: `running` in a confirmed cycle, `interrupted` (kept, nothing is sent until a new press), or neither."
       },
+      "TradeTrip": {
+        "description": "What a trading task was given and what it has done so far (meta#483). The revenue is `cycleRevenue`.",
+        "properties": {
+          "budget": {
+            "type": "number",
+            "format": "double",
+            "description": "Credits the whole trip may spend on goods, fixed at the start."
+          },
+          "share": {
+            "type": "number",
+            "format": "double",
+            "description": "The share (0 to 1) of the credits above the reserve floor the whole trip may spend, judged again at each purchase."
+          },
+          "minProfit": {
+            "type": "number",
+            "format": "double",
+            "description": "The least a batch must be expected to gain, the first one after fuel."
+          },
+          "maxPriceAgeMs": {
+            "type": "number",
+            "format": "double",
+            "description": "How old the selling market's stored price may be for a purchase, and another market's for a reroute."
+          },
+          "spent": {
+            "type": "number",
+            "format": "double",
+            "description": "Credits paid for goods."
+          },
+          "unitsBought": {
+            "type": "number",
+            "format": "double"
+          },
+          "rerouted": {
+            "type": "boolean",
+            "description": "The one look for a better market has been taken."
+          },
+          "estimated": {
+            "type": "boolean",
+            "description": "An amount was booked at the price seen before a call whose answer was lost."
+          }
+        },
+        "required": [
+          "budget",
+          "share",
+          "minProfit",
+          "maxPriceAgeMs",
+          "spent",
+          "unitsBought",
+          "rerouted",
+          "estimated"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
       "MiningPhase": {
         "type": "string",
         "enum": [
@@ -1235,6 +1291,16 @@
           "SCOUT_REFRESH"
         ]
       },
+      "TradePhase": {
+        "type": "string",
+        "enum": [
+          "TRADE_TRAVEL_TO_BUY",
+          "TRADE_BUY",
+          "TRADE_TRAVEL_TO_SELL",
+          "TRADE_SELL"
+        ],
+        "description": "meta#483."
+      },
       "TaskPhase": {
         "anyOf": [
           {
@@ -1251,6 +1317,9 @@
           },
           {
             "$ref": "#/components/schemas/ConstructionPhase"
+          },
+          {
+            "$ref": "#/components/schemas/TradePhase"
           }
         ]
       },
@@ -1316,6 +1385,15 @@
             "type": "number",
             "format": "double",
             "description": "Times the site refused this load's supply: a 429 or an outage is not one."
+          },
+          "trade": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TradeTrip"
+              }
+            ],
+            "nullable": true,
+            "description": "Trading (meta#483): the good is `tradeSymbol`, `marketWaypoint` the buying market (also the task's target,\n`asteroidWaypoint`), `destinationWaypoint` the selling market. Absent for any other kind."
           },
           "shipSymbol": {
             "type": "string"
@@ -1562,6 +1640,15 @@
             "type": "number",
             "format": "double",
             "description": "Times the site refused this load's supply: a 429 or an outage is not one."
+          },
+          "trade": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TradeTrip"
+              }
+            ],
+            "nullable": true,
+            "description": "Trading (meta#483): the good is `tradeSymbol`, `marketWaypoint` the buying market (also the task's target,\n`asteroidWaypoint`), `destinationWaypoint` the selling market. Absent for any other kind."
           },
           "shipSymbol": {
             "type": "string"
