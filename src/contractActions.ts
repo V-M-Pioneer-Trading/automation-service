@@ -439,6 +439,18 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
     quote = (await quoteAt(ctx, waypoint, tradeSymbol, true)) ?? quote;
     loss = quote.price === null ? null : await lossAt(quote.price);
   }
+  // Near the floor a guess is read on the spot too (meta#638): the money above it pays less than two batches.
+  const floorFunds = async (floor: () => Promise<number>) => ({
+    currentCredits: (await clients.getAgent()).credits - ((await ctx.openBuys?.()) ?? 0),
+    reserveFloor: await floor(),
+  });
+  if (quote.guessed && quote.price !== null && loss === null && ctx.reserveFloor !== undefined && (task.stopReads ?? 0) < MAX_STOP_READS) {
+    const twoBatches = 2 * batchUnits(units, quote.volume) * quote.price;
+    if (breachesReserveFloor({ ...(await floorFunds(ctx.reserveFloor)), estimatedCost: twoBatches })) {
+      quote = (await quoteAt(ctx, waypoint, tradeSymbol, true)) ?? quote;
+      loss = quote.price === null ? null : await lossAt(quote.price);
+    }
+  }
   if (quote.price === null || loss !== null) {
     return stay({
       task: quote.task,
@@ -453,12 +465,11 @@ export async function buyOwed(ctx: ContractContext & PurchaseGuard): Promise<Out
   /** This trip's load takes more than one purchase. */
   const split = volume !== null && volume < Math.min(contract.unitsRequired - task.unitsDelivered, contractHold(ship.cargo, tradeSymbol));
   const listed = quote.listed;
-  if (volume !== null && listed !== null && ctx.reserveFloor !== undefined) {
+  if (ctx.reserveFloor !== undefined) {
     const floored = breachesReserveFloor({
-      currentCredits: (await clients.getAgent()).credits - ((await ctx.openBuys?.()) ?? 0),
-      // The stored row does not move with our own purchases: what the last one paid counts where it is more.
-      estimatedCost: batch * Math.max(listed, task.paidUnitPrice ?? 0),
-      reserveFloor: await ctx.reserveFloor(),
+      ...(await floorFunds(ctx.reserveFloor)),
+      // The higher of the price judged (listed, or the guess from what was paid) and the last price paid.
+      estimatedCost: batch * Math.max(quote.price, task.paidUnitPrice ?? 0),
     });
     if (floored) {
       if (held > 0) return goOnWithWhatIsAboard({ ...ctx, task: leftTheStop(task) }, "reserve floor");

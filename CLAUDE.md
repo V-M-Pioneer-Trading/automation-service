@@ -574,8 +574,12 @@ for callers who look there first.
 - **No trade is larger than the trade volume** (meta#472), and `tradeBatch.ts` is the one place that splits: one batch a
   tick, the step stays. Purchases read the stored market row (no game call), the live one where that shows no prices or
   after a failure; sales use the live read they already make. No volume known: one trade, as before. Before each
-  purchase of a known price, credits minus `units x max(listed price, price the last batch paid)` must keep
-  `credit.reserveFloor`; else the ship delivers what is aboard, or gives the contract back with nothing aboard.
+  contract purchase, volume known or not, credits (less unclear purchases) minus
+  `units x max(price judged at, price the last batch paid)` must keep `credit.reserveFloor` (meta#638); else the ship
+  delivers what is aboard, or gives the contract back with nothing aboard. The price judged at is `quoteAt`'s: the
+  listed one on a live read, its guess otherwise. A guess is read live first where the money above the floor pays less
+  than two batches and the stop has a read left. A price that jumps between the check and the purchase can still go
+  below the floor. Construction has its own check (`constructionActions.ts`).
 - **Stamp** = `confirm_stamp`, plus `r` while running. The evaluation reads it first.
 - **The press** (`press.ts`) has no offer rules of its own: it compares with `evaluateShips`, so change the
   evaluation and the press follows. It reads the contracts itself, because the evaluation swallows that failure. Its
