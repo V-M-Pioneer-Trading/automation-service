@@ -745,19 +745,23 @@ describe("trading (meta#483)", () => {
         sellMarket().readAt = new Date(0).toISOString();
       };
 
+      /** Steps of the selling stop that failed, past the two reads of a stop. */
+      const failedThrice = async () => {
+        const { failureCount, unrelatedFailureCount } = await row();
+        return failureCount + unrelatedFailureCount > 2;
+      };
+
       it("is not sold to on an old stored price, however often the read failed", async () => {
         addThird({ sell: 140, sellStored: 140 });
         const app = await holding();
         stale();
         readNow(2);
         const readable = unreadable();
-        for (let i = 0; i < 6; i++) await tick(app);
+        await until(app, failedThrice);
 
         expect(posts("sell")).toHaveLength(0);
         expect(await events("trade_rerouted")).toEqual([]);
         expect(await row()).toMatchObject({ phase: "TRADE_SELL" });
-        const { failureCount, unrelatedFailureCount } = await row();
-        expect(failureCount + unrelatedFailureCount).toBeGreaterThan(2);
 
         // Read at last: 60 is below what was paid, so the third market is looked at.
         readable();
@@ -783,7 +787,7 @@ describe("trading (meta#483)", () => {
           req.url.startsWith(`/waypoints/${SELL}`) && req.url.includes("forceRefresh=true")
             ? { status: 200, body: { symbol: SELL, readAt: new Date(0).toISOString(), exchange: [], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 150, purchasePrice: 150 }] } }
             : answering(req);
-        for (let i = 0; i < 6; i++) await tick(app);
+        await until(app, failedThrice);
 
         expect(posts("sell")).toHaveLength(0);
         world.answer = answering;
