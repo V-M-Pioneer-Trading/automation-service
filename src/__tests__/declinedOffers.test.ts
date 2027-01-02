@@ -65,11 +65,13 @@ describe("declined offers judged again (meta#463)", () => {
   let accepted: string[];
   let refuses: boolean;
   let armed: boolean;
+  /** Null: a live market read fails the test. */
+  let liveReads: string[] | null;
   let ship: ShipSnapshot;
   let extraRows: MarketData[];
   let fuelAtMarket: boolean;
   let reconciledAt: string | null;
-  let shipsRead: () => void;
+  let shipsRead: () => unknown;
   let passedOn: number;
   let liveAnswers: boolean[];
   /** The timeout of each accept call, and whether the marker stood when it was made. */
@@ -82,15 +84,20 @@ describe("declined offers judged again (meta#463)", () => {
     tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 1, purchasePrice: price }],
   });
 
-  // getFreshMarket is not stubbed, so a live read fails the test; X1-OTHER is never stored.
+  // X1-OTHER is never stored.
   const clients = fakeGameClients({
     getSystemWaypoints: () => Promise.resolve(WAYPOINTS),
     getStoredMarkets: () => Promise.resolve([market(), ...extraRows]),
+    getFreshMarket: (symbol: string) => {
+      if (liveReads === null) return Promise.reject(new Error(`unexpected live read of ${symbol}`));
+      liveReads.push(symbol);
+      return Promise.resolve({ symbol });
+    },
     getAgent: () => Promise.resolve({ credits }),
     getContracts: () => Promise.resolve(offered),
-    getShips: () => {
-      shipsRead();
-      return Promise.resolve([ship]);
+    getShips: async () => {
+      await shipsRead();
+      return [ship];
     },
     getCopyStatus: () => Promise.resolve({ lastReconciledAt: reconciledAt, reconciling: false, startedAt: NOW.toISOString(), latestDifferenceId: 0 }),
     acceptContract: async (id: string, timeoutMs?: number) => {
@@ -121,6 +128,7 @@ describe("declined offers judged again (meta#463)", () => {
     accepted = [];
     refuses = false;
     armed = true;
+    liveReads = null;
     ship = SHIP;
     extraRows = [];
     fuelAtMarket = true;
@@ -413,6 +421,64 @@ describe("declined offers judged again (meta#463)", () => {
     await discover();
 
     expect((await pool.query("SELECT evaluated_at FROM contract")).rows).toEqual(judged.rows);
+  });
+
+  /** meta#639: `contract.taskWeight` 0 switches contracts off. */
+  describe("contracts switched off", () => {
+    const weight = (value: number) => pool.query("UPDATE knob SET value = $1 WHERE name = 'contract.taskWeight'", [value]);
+
+    it("neither judges nor accepts a new offer, and does both once the weight is back", async () => {
+      await weight(0);
+      price = 10;
+      liveReads = [];
+
+      await discover();
+
+      expect(accepted).toEqual([]);
+      expect(await contracts.get("C-1")).toBeNull();
+      expect(await types()).toEqual([]);
+
+      await weight(1);
+      await discover();
+
+      expect(accepted).toEqual(["C-1"]);
+    });
+
+    it("accepts nothing when switched off during the pass's reads", async () => {
+      price = 10;
+      liveReads = [];
+      shipsRead = () => weight(0);
+
+      await discover();
+
+      expect(accepted).toEqual([]);
+      expect(await contracts.get("C-1")).toBeNull();
+    });
+
+    it("reads no market for a new offer", async () => {
+      await weight(0);
+      liveReads = [];
+
+      await discover();
+
+      expect(liveReads).toEqual([]);
+    });
+
+    it("still takes over and refreshes a contract the game shows accepted", async () => {
+      await weight(0);
+      liveReads = [];
+      offered = [offer({ accepted: true })];
+
+      await discover();
+
+      expect(await row()).toMatchObject({ status: "accepted", unitsRequired: 100 });
+
+      const terms = offer().terms;
+      offered = [offer({ accepted: true, terms: { ...terms, deliver: [{ ...terms.deliver[0], unitsFulfilled: 40 }] } })];
+      await discover();
+
+      expect((await row()).unitsRequired).toBe(60);
+    });
   });
 
   describe("fuel price prior", () => {
