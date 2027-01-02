@@ -123,13 +123,34 @@ export function resultAt({ contract, ship, routeWaypoints, fuelCreditsPerUnitDis
 }
 
 /**
+ * Seconds until the last load is delivered, bought at `market`: the planned ways, refuel stops and all, as the check
+ * before a purchase at that market will have them. 0 without an engine speed; null where the ship has no way.
+ */
+export function secondsToDeliver({ contract, ship, routeWaypoints }: Judging, market: string, trips: number): number | null {
+  const speed = ship.engine?.speed;
+  if (speed === undefined || speed <= 0) return 0;
+  const plan = (targets: string[]) => tripOf(ship)(routeWaypoints, ship.nav.waypointSymbol, targets, ship.fuel.current, ship.fuel.capacity);
+  const there = plan([market]);
+  const through = plan([market, contract.destinationWaypoint]);
+  if (there === null || through === null) return null;
+  const toMarket = market === ship.nav.waypointSymbol ? 0 : travelSeconds(ship.nav.flightMode, there.distance, speed);
+  return toMarket + deliverySeconds(ship.nav.flightMode, through.distance - there.distance, speed, trips);
+}
+
+/** An unreadable deadline compares as passed, as in `goneContract`. */
+export const arrivesInTime = (now: Date, seconds: number | null, deadline: string): boolean =>
+  seconds !== null && now.getTime() + seconds * 1000 < Date.parse(deadline);
+
+/**
  * The markets worth buying the rest of a contract at, best first: the good is sold there, `ship` can fly every load
  * still owed from where it is and arrive before the deadline, and the result is above 0. A price seen on the spot
- * stands in for the stored one until the market's row is read later than it was seen.
+ * stands in for the stored one until the market's row is read later than it was seen. `losing` lists those at 0 or
+ * below too, for a caller that shows the figure and buys nothing.
  */
-export function judgeMarkets(input: Judging & { markets: Iterable<MarketData>; seen: Readonly<Record<string, SeenPrice>>; now: Date }): JudgedMarket[] {
-  const { contract, ship, markets, seen, now } = input;
-  const speed = ship.engine?.speed;
+export function judgeMarkets(
+  input: Judging & { markets: Iterable<MarketData>; seen: Readonly<Record<string, SeenPrice>>; now: Date; losing?: boolean }
+): JudgedMarket[] {
+  const { contract, markets, seen, now } = input;
 
   const judged: JudgedMarket[] = [];
   for (const market of markets) {
@@ -148,21 +169,10 @@ export function judgeMarkets(input: Judging & { markets: Iterable<MarketData>; s
 
     const at = resultAt(input, market.symbol, price);
     if (!at?.flyable) continue;
-    let seconds = 0;
-    if (speed !== undefined && speed > 0) {
-      // The planned ways, refuel stops and all, as the check before a purchase at that market will have them.
-      const plan = (targets: string[]) => tripOf(ship)(input.routeWaypoints, ship.nav.waypointSymbol, targets, ship.fuel.current, ship.fuel.capacity);
-      const there = plan([market.symbol]);
-      const through = plan([market.symbol, contract.destinationWaypoint]);
-      if (there === null || through === null) continue;
-      const toMarket = market.symbol === ship.nav.waypointSymbol ? 0 : travelSeconds(ship.nav.flightMode, there.distance, speed);
-      seconds = toMarket + deliverySeconds(ship.nav.flightMode, through.distance - there.distance, speed, at.trips);
-    }
-    // An unreadable deadline compares as passed, as in `goneContract`.
-    if (!(now.getTime() + seconds * 1000 < Date.parse(contract.deadline))) continue;
+    if (!arrivesInTime(now, secondsToDeliver(input, market.symbol, at.trips), contract.deadline)) continue;
 
     // No ship goes to a market for a contract that only breaks even.
-    if (at.buys && at.result !== 0) judged.push({ waypoint: market.symbol, price, result: at.result, distance: at.distance, fuelCredits: at.fuelCredits });
+    if (input.losing === true || (at.buys && at.result !== 0)) judged.push({ waypoint: market.symbol, price, result: at.result, distance: at.distance, fuelCredits: at.fuelCredits });
   }
   return judged.sort((a, b) => b.result - a.result);
 }

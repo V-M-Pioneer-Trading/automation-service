@@ -7,7 +7,7 @@ import type { MarketIntel, MarketIntelRepo } from "./marketIntelRepo";
 import type { ObservationRepo, ScoringModel } from "./observations";
 import { priorsFromKnobs } from "./observations";
 import type { NoRoute, RouteResult, RouteWaypoint } from "./routeCost";
-import { contractResult, fuelBurnt, isHalfBought, judgeMarkets, restFigures } from "./contractFigures";
+import { arrivesInTime, contractResult, fuelBurnt, isHalfBought, judgeMarkets, restFigures, secondsToDeliver } from "./contractFigures";
 import { exitInReach, fuelAwareRoute, hopFuel, legFuel, routeOut, straightRoute, toRouteWaypoints } from "./routeCost";
 import { breachesReserveFloor, contractBreachesReserveFloor, contractHold, cycleHours, floorCredits, contractScore, isViableCandidate, miningScore, roundTrips, scoutScore, tripsFor } from "./scoring";
 import { purchasesNeeded, tradeVolumeOf } from "./tradeBatch";
@@ -325,6 +325,10 @@ function cycleScore({ model, knobs, sites }: DecisionContext, asteroid: string, 
 const isViableMining = (c: PlannerCandidate): c is ScoredCandidate =>
   isViableCandidate({ reachable: c.reachable, breachesReserveFloor: c.breachesReserveFloor ?? true, score: c.score ?? 0 });
 
+/** The contract's good aboard. */
+const heldOf = (ship: ShipSnapshot, record: ContractRecord): number =>
+  ship.cargo.inventory.find((i) => i.symbol === record.tradeSymbol)?.units ?? 0;
+
 /** One asteroid for one ship, with no viability rule applied. */
 function miningCandidate(ship: ShipSnapshot, context: DecisionContext, asteroid: string): PlannerCandidate {
   const { model, knobs, sites } = context;
@@ -504,14 +508,17 @@ export class Planner {
     }
   }
 
-  /** One system of a walk, read on first use. */
+  /** The fuel price every figure is judged at: the calibration's, on the knobs' priors. */
+  async fuelPrice(knobs: Parameters<typeof priorsFromKnobs>[0]): Promise<number> {
+    return (await this.observations.calibrate(priorsFromKnobs(knobs))).fuelCreditsPerUnitDistance;
+  }
+
+  /** One system of a walk, read on first use. A failed read is kept too: the walk reads no system twice (meta#607). */
   private systemOf(systems: PlannerWalk["systems"], systemSymbol: string): Promise<SystemMap> {
     let system = systems.get(systemSymbol);
     if (system === undefined) {
       system = this.loadSystem(systemSymbol);
       systems.set(systemSymbol, system);
-      // A failed read is not kept: the next decision of the walk may try once more.
-      system.catch(() => systems.delete(systemSymbol));
     }
     return system;
   }
@@ -848,7 +855,8 @@ export class Planner {
       // A put-off or half-bought contract (meta#607) is judged anew on the prices stored and seen. None above 0 in time:
       // a put-off one waits; a half-bought one goes as its row stands, and the price on the spot judges it.
       const anew = row.putOffAt !== undefined || isHalfBought(row) ? this.takenUp(row, ship, now, context) : null;
-      const record = anew ?? (row.putOffAt === undefined ? row : null);
+      // With everything owed aboard only the flight decides, so one that arrives too late does not go as it stands.
+      const record = anew ?? (row.putOffAt === undefined && !(isHalfBought(row) && heldOf(ship, row) >= row.unitsRequired) ? row : null);
       if (!record?.procurementMarket) continue; // evaluated as unworkable — nowhere to buy the good
       if (this.isHeld(ship, record.contractId, now) || this.barsContracts(ship, now, record.tradeSymbol)) continue;
       // The one floor rule, shared with the contracts read's `waiting: reserve-floor`. A hand-accepted contract waits here too.
@@ -873,30 +881,29 @@ export class Planner {
    * `expectedProfit` and `travelDistance` are the row's baseline for this ship's trip: every unit owed at that price,
    * or, half-bought, the rest (`restFigures`). Without a deadline nothing can be judged.
    */
-  takenUp(record: ContractRecord, ship: ShipSnapshot, now: Date, context: DecisionContext, delivered = 0): ContractRecord | null {
+  takenUp(record: ContractRecord, ship: ShipSnapshot, now: Date, context: DecisionContext, delivered = 0, losing = false): ContractRecord | null {
     if (record.deadline === undefined) return null;
     const { model, routeWaypoints } = context;
     const owed = record.unitsRequired - delivered;
-    // Half-bought with everything owed aboard: nothing is left to buy, and no market decides.
-    const held = ship.cargo.inventory.find((i) => i.symbol === record.tradeSymbol)?.units ?? 0;
-    if (isHalfBought(record) && held >= owed) return { ...record, expectedProfit: record.onFulfilled ?? 0, restUnits: 0 };
-    const best = judgeMarkets({
-      contract: {
-        totalPayment: record.totalPayment,
-        goodsSpent: record.goodsSpent ?? 0,
-        onFulfilled: record.onFulfilled,
-        tradeSymbol: record.tradeSymbol,
-        destinationWaypoint: record.destinationWaypoint,
-        owed,
-        deadline: record.deadline,
-      },
-      ship,
-      markets: context.rows.values(),
-      seen: record.seenPrices ?? {},
-      routeWaypoints,
-      fuelCreditsPerUnitDistance: model.fuelCreditsPerUnitDistance,
-      now,
-    }).at(0);
+    const contract = {
+      totalPayment: record.totalPayment,
+      goodsSpent: record.goodsSpent ?? 0,
+      onFulfilled: record.onFulfilled,
+      tradeSymbol: record.tradeSymbol,
+      destinationWaypoint: record.destinationWaypoint,
+      owed,
+      deadline: record.deadline,
+    };
+    const judging = { contract, ship, routeWaypoints, fuelCreditsPerUnitDistance: model.fuelCreditsPerUnitDistance };
+    // Half-bought with everything owed aboard: nothing is left to buy and no market decides, only the flight, which
+    // goes by the market as the task does (meta#607).
+    const held = heldOf(ship, record);
+    if (isHalfBought(record) && held >= owed) {
+      const via = record.procurementMarket;
+      if (via !== null && !arrivesInTime(now, secondsToDeliver(judging, via, 1), record.deadline)) return null;
+      return { ...record, expectedProfit: record.onFulfilled ?? 0, restUnits: 0 };
+    }
+    const best = judgeMarkets({ ...judging, markets: context.rows.values(), seen: record.seenPrices ?? {}, now, losing }).at(0);
     if (best === undefined) return null;
     const fuelCredits = best.distance * model.fuelCreditsPerUnitDistance;
     return {

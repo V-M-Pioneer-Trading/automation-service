@@ -182,6 +182,16 @@ interface Walk {
   discovered: boolean;
   /** The systems read so far (meta#456): the discovery taker's and the planner's. */
   systems: PlannerWalk["systems"];
+  /** The failures that have their error line: a system's failed read is kept, so each ship throws the same one (meta#607). */
+  recorded: WeakSet<object>;
+}
+
+/** True where this walk wrote the line for this very failure before (meta#607); notes it otherwise. */
+function alreadyRecorded(err: unknown, walk: Walk): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const known = walk.recorded.has(err);
+  walk.recorded.add(err);
+  return known;
 }
 
 /**
@@ -215,20 +225,6 @@ function shadowDecisionKey(assignment: TargetAssignment): string {
   }
 }
 
-/**
- * Drives every ship of agent-service's stored copy (meta#198) — mining, contract or scout, whichever the planner
- * assigned — on a fixed interval.
- *
- * Runs while armed (full progression) or paused (only finishes an
- * already-dispatched wait, never starts a new action — that's what makes pause
- * take effect between steps instead of aborting mid-cycle). Stops entirely on
- * abort, and picks up again on re-arm.
- *
- * Each tick reads the copy's ship list once (`getShips`, no game call) and walks the ships in symbol order. Every ship
- * gets at most one atomic action per tick: a planner assignment, one dispatched command, or one elapsed wait resolved.
- * A ship with no target gets one as its own action, so a task whose cycle just completed is re-targeted on its very
- * next tick with no separate sweep. One ship's failure is that ship's: the walk goes on.
- */
 const NO_MARKET_DELIVERS = "no market pays in time; delivering what is aboard";
 const FAILING_DELIVERS = "buying keeps failing; delivering what is aboard";
 /** The phases in which a contract's goods may be aboard while the ship still works at buying them. */
@@ -243,10 +239,25 @@ const toDelivery = (task: ShipTask): ShipTask => ({
   prevUnitPrice: null,
   stopReadAt: null,
   stopReads: null,
+  stopSeenAt: null,
   failureCount: 0,
   unrelatedFailureCount: 0,
 });
 
+/**
+ * Drives every ship of agent-service's stored copy (meta#198) — mining, contract or scout, whichever the planner
+ * assigned — on a fixed interval.
+ *
+ * Runs while armed (full progression) or paused (only finishes an
+ * already-dispatched wait, never starts a new action — that's what makes pause
+ * take effect between steps instead of aborting mid-cycle). Stops entirely on
+ * abort, and picks up again on re-arm.
+ *
+ * Each tick reads the copy's ship list once (`getShips`, no game call) and walks the ships in symbol order. Every ship
+ * gets at most one atomic action per tick: a planner assignment, one dispatched command, or one elapsed wait resolved.
+ * A ship with no target gets one as its own action, so a task whose cycle just completed is re-targeted on its very
+ * next tick with no separate sweep. One ship's failure is that ship's: the walk goes on.
+ */
 export class FleetScheduler {
   private readonly loop: IntervalLoop;
   // Fleet-wide replan (meta#13) state: lastReplanAt gates every trigger source
@@ -538,7 +549,7 @@ export class FleetScheduler {
     const ships = [...(await clients.getShips())].sort((a, b) => (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0));
     this.fleetRead = new Set(ships.map((ship) => ship.symbol));
     this.dwell.keepOnly(this.fleetRead);
-    const walk: Walk = { ships, mode: state.getMode(), discovered: false, systems: new Map() };
+    const walk: Walk = { ships, mode: state.getMode(), discovered: false, systems: new Map(), recorded: new WeakSet() };
 
     // Before the replan, so it and the walk already see a released contract. Paused too: it writes our own rows only.
     // An empty list releases nothing: nobody could take a contract, and a bad copy would release the whole fleet.
@@ -786,6 +797,7 @@ export class FleetScheduler {
     } catch (err) {
       this.failedThisTick.add(ship.symbol);
       this.dwell.drop(ship.symbol);
+      if (alreadyRecorded(err, walk)) return;
       try {
         await this.recordStepFailure(err, "tick", ship.symbol);
       } catch (logErr) {
@@ -1113,6 +1125,7 @@ export class FleetScheduler {
           prevUnitPrice: null,
           stopReadAt: null,
           stopReads: null,
+          stopSeenAt: null,
           failureCount: 0,
           unrelatedFailureCount: 0,
         });
@@ -1359,6 +1372,7 @@ export class FleetScheduler {
       await this.assignTarget(task, ship, walk, plannerWalk);
     } catch (err) {
       this.failedThisTick.add(REPLAN_STREAK); // a replan with a failed assignment keeps the replan's run
+      if (alreadyRecorded(err, walk)) return;
       try {
         await this.recordStepFailure(err, "replan", ship.symbol);
       } catch (logErr) {
