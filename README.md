@@ -1019,6 +1019,10 @@ refill by the normal path (scouting, mining, flying) and the planner scores on
 its cold-start priors until they have. The check makes **no SpaceTraders
 request**, asks for no replan and no reconcile; it sends no credential.
 
+A drop for a date seen to change (not the first run) also ends every ship task of the old universe (meta#634): the next tick
+while armed or paused, in Live or Shadow, idles each one (`universe_reset_task_dropped`),
+ends its confirmed cycle and forgets an unclear trade. The contract of an ended task is freed, or ended, once agent-service has reconciled since the reset was seen.
+
 - The status URL is `AUTH_INTROSPECTION_URL` with its trailing `/introspect`
   replaced by `/status`; a URL not ending in `/introspect` refuses to start.
 - An answer that is not a readable date (any non-200, a slow or oversized body,
