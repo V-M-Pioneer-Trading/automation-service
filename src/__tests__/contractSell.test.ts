@@ -480,7 +480,10 @@ describe("a contract ship with other goods aboard (meta#452)", () => {
     await arm();
     await seed();
 
-    await expectFulfilled();
+    // Nothing is bought at a market that shows no price (meta#607), so it prices again once the cargo is kept.
+    await expectFulfilled(async () => {
+      if ((await events()).includes("cargo_kept")) game.blind = false;
+    });
 
     expect(sales()).toEqual([]);
   });

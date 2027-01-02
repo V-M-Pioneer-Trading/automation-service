@@ -324,6 +324,7 @@ describe("planner and purchase check agree for every flight mode (meta#490)", ()
           waypoint("X1-DEST", "PLANET", destination, ["MARKETPLACE"]),
         ]),
       getAgent: () => Promise.resolve({ credits: 1_000_000 }),
+      getFreshMarket: (symbol: string) => Promise.resolve({ symbol, tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 1, purchasePrice: 10 }] }),
       purchase: () => {
         bought++;
         return Promise.resolve({ data: { transaction: { totalPrice: 100 } } });

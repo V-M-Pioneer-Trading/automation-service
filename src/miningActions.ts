@@ -28,6 +28,16 @@ import {
  * one of them needs the task's field.
  */
 
+/**
+ * The kinds that gather at one waypoint, fill the hold and sell it (meta#515), and the phases their words hand over to.
+ * The waypoint, mined or siphoned, is the task's `asteroidWaypoint`.
+ */
+export const GATHERING = {
+  mining: { travel: "TRAVEL_TO_ASTEROID", work: "SURVEY", market: "TRAVEL_TO_MARKET" },
+  siphon: { travel: "SIPHON_TRAVEL", work: "SIPHON_EXTRACT", market: "SIPHON_TRAVEL_TO_MARKET" },
+} as const;
+export type Gathering = keyof typeof GATHERING;
+
 /** What the mining words need beyond the other kinds: the figures the sell ranking uses, read only when it ranks. */
 export type MiningContext = TaskContext & { sellModel: (ship: ShipSnapshot) => Promise<SellModel> };
 
@@ -41,35 +51,35 @@ const fieldOf = (ctx: TaskContext): string => requireTarget(ctx.task.asteroidWay
  * `travelTo` calls a ship that is already at the field arrived whatever its status. A ship the operator left docked
  * there orbits first (meta#191).
  */
-async function toField(ctx: TaskContext, asteroid: string, arrivedPhase: TaskPhase): Promise<TickResult | null> {
+async function toField(ctx: TaskContext, kind: Gathering, asteroid: string, arrivedPhase: TaskPhase): Promise<TickResult | null> {
   const { task, ship, clients } = ctx;
   if (ship.nav.waypointSymbol === asteroid && ship.nav.status === "DOCKED") {
     await clients.orbit(task.shipSymbol);
-    return { task, event: "mining_orbit", detail: { shipSymbol: task.shipSymbol } };
+    return { task, event: `${kind}_orbit`, detail: { shipSymbol: task.shipSymbol } };
   }
   try {
-    return await travelTo(ctx, asteroid, arrivedPhase, "mining", { exit: "required" });
+    return await travelTo(ctx, asteroid, arrivedPhase, kind, { exit: "required" });
   } catch (err) {
     // meta#456: the field cannot be left from here. Ore aboard is sold instead. With the hold emptied by hand there is
     // nothing at stake any more, so the mark of it goes and the next failure counts.
     if (!(err instanceof NoWayOutError) || task.tradeSymbol === null) throw err;
     const next: ShipTask =
       ship.cargo.inventory.length > 0
-        ? { ...withPhase(task, "TRAVEL_TO_MARKET"), survey: null, marketWaypoint: null }
+        ? { ...withPhase(task, GATHERING[kind].market), survey: null, marketWaypoint: null }
         : { ...task, tradeSymbol: null };
-    return { task: next, event: "mining_no_way_out", detail: { shipSymbol: task.shipSymbol, asteroidWaypoint: asteroid } };
+    return { task: next, event: `${kind}_no_way_out`, detail: { shipSymbol: task.shipSymbol, asteroidWaypoint: asteroid } };
   }
 }
 
-export function assignedField(ctx: MiningContext): Place {
+export function assignedField(ctx: MiningContext, kind: Gathering): Place {
   const asteroid = fieldOf(ctx);
   // Docked at the field it has still to orbit (`toField`).
   const there = isAt(ctx.ship, asteroid) && ctx.ship.nav.status !== "DOCKED";
-  return { waypoint: asteroid, there, leg: (arrivedPhase) => toField(ctx, asteroid, arrivedPhase) };
+  return { waypoint: asteroid, there, leg: (arrivedPhase) => toField(ctx, kind, asteroid, arrivedPhase) };
 }
 
 /** The sell market of the task, or, while it has none, a tick that picks one. */
-export function bestMarket(ctx: MiningContext): Place {
+export function bestMarket(ctx: MiningContext, kind: Gathering): Place {
   fieldOf(ctx);
   const { marketWaypoint } = ctx.task;
   if (marketWaypoint !== null) return { waypoint: marketWaypoint };
@@ -79,28 +89,29 @@ export function bestMarket(ctx: MiningContext): Place {
   // marketWaypoint reset) for each distinct good the chosen market doesn't
   // buy, so every stop picks the best market for whatever's left.
   const remaining = ctx.ship.cargo.inventory.at(0)?.symbol ?? ctx.task.tradeSymbol ?? "";
-  return { waypoint: null, leg: () => selectMarket(ctx, [remaining], "mining") };
+  return { waypoint: null, leg: () => selectMarket(ctx, [remaining], kind) };
 }
 
-const inOrbitAt = (ctx: TaskContext, asteroid: string): boolean =>
+export const inOrbitAt = (ctx: TaskContext, asteroid: string): boolean =>
   ctx.ship.nav.waypointSymbol === asteroid && ctx.ship.nav.status === "IN_ORBIT";
 
 /**
  * The operator can dock or fly the ship while the autopilot is off, and the stored phase stays (meta#453). The travel
  * step gets it back into orbit at the field: it orbits, flies or waits, and hands over to SURVEY again.
  */
-const returnToField = async (ctx: TaskContext, asteroid: string): Promise<Outcome> => {
-  const result = await toField({ ...ctx, task: withPhase(ctx.task, "TRAVEL_TO_ASTEROID") }, asteroid, "SURVEY");
+export const returnToField = async (ctx: TaskContext, kind: Gathering, asteroid: string): Promise<Outcome> => {
+  const { travel, work } = GATHERING[kind];
+  const result = await toField({ ...ctx, task: withPhase(ctx.task, travel) }, kind, asteroid, work);
   return result === null ? null : stay(result);
 };
 
-const cooldownWait = (ctx: TaskContext, phase: "SURVEY" | "EXTRACT"): TickResult | null => {
+export const cooldownWait = (ctx: TaskContext, kind: Gathering, phase: TaskPhase): TickResult | null => {
   const { task, ship, clock } = ctx;
   const expiration = ship.cooldown.expiration;
   if (expiration === null || new Date(expiration) <= clock.now()) return null;
   return {
     task: withWait(task, new Date(expiration)),
-    event: "mining_cooldown_wait",
+    event: `${kind}_cooldown_wait`,
     detail: { shipSymbol: task.shipSymbol, phase },
   };
 };
@@ -108,8 +119,8 @@ const cooldownWait = (ctx: TaskContext, phase: "SURVEY" | "EXTRACT"): TickResult
 export async function survey(ctx: MiningContext): Promise<Outcome> {
   const asteroid = fieldOf(ctx);
   const { task, clients } = ctx;
-  if (!inOrbitAt(ctx, asteroid)) return returnToField(ctx, asteroid);
-  const cooldown = cooldownWait(ctx, "SURVEY");
+  if (!inOrbitAt(ctx, asteroid)) return returnToField(ctx, "mining", asteroid);
+  const cooldown = cooldownWait(ctx, "mining", "SURVEY");
   if (cooldown !== null) return stay(cooldown);
   if (task.survey !== null) {
     return done({ task, event: "mining_survey_ready", detail: { shipSymbol: task.shipSymbol } });
@@ -134,8 +145,8 @@ export async function extract(ctx: MiningContext): Promise<Outcome> {
       detail: { shipSymbol: task.shipSymbol, units: ship.cargo.units },
     });
   }
-  if (!inOrbitAt(ctx, asteroid)) return returnToField(ctx, asteroid);
-  const cooldown = cooldownWait(ctx, "EXTRACT");
+  if (!inOrbitAt(ctx, asteroid)) return returnToField(ctx, "mining", asteroid);
+  const cooldown = cooldownWait(ctx, "mining", "EXTRACT");
   if (cooldown !== null) return stay(cooldown);
   if (task.survey === null || new Date(task.survey.expiration) <= clock.now()) {
     return done({ task: { ...task, survey: null }, event: "mining_survey_expired", detail: { shipSymbol: task.shipSymbol } });
@@ -144,7 +155,7 @@ export async function extract(ctx: MiningContext): Promise<Outcome> {
   try {
     res = await clients.extractWithSurvey(task.shipSymbol, task.survey);
   } catch (err) {
-    const next = afterRefusedExtraction(ctx, err);
+    const next = afterRefusedExtraction(ctx, "mining", err);
     if (next === null) throw err;
     return stay(next);
   }
@@ -164,14 +175,14 @@ export async function extract(ctx: MiningContext): Promise<Outcome> {
  * the retry budget never abandons (meta#532). The game's code does not reach us, so the second refusal in a row
  * decides; null leaves it to that budget. An outage is no refusal.
  */
-function afterRefusedExtraction({ task, ship }: TaskContext, err: unknown): TickResult | null {
+export function afterRefusedExtraction({ task, ship }: TaskContext, kind: Gathering, err: unknown): TickResult | null {
   if (!(err instanceof UpstreamCallError) || err.kind !== "rejected" || task.failureCount === 0) return null;
   const detail = { shipSymbol: task.shipSymbol };
   if (ship.cargo.inventory.length > 0) {
-    return { task: { ...withPhase(task, "TRAVEL_TO_MARKET"), survey: null, marketWaypoint: null }, event: "mining_extract_refused", detail };
+    return { task: { ...withPhase(task, GATHERING[kind].market), survey: null, marketWaypoint: null }, event: `${kind}_extract_refused`, detail };
   }
   // The hold was emptied by hand: nothing is at stake any more, so the mark of it goes and the next refusals count.
-  return task.tradeSymbol === null ? null : { task: { ...task, tradeSymbol: null }, event: "mining_extract_refused", detail };
+  return task.tradeSymbol === null ? null : { task: { ...task, tradeSymbol: null }, event: `${kind}_extract_refused`, detail };
 }
 
 /**
@@ -385,15 +396,15 @@ export async function sellGoods(
  * Sells one good a tick. With the hold empty it tops up, then ends the cycle. A sale stays on the step: the routine's
  * switch is passed only where nothing was sent to the game.
  */
-export async function sellHold(ctx: MiningContext): Promise<Outcome> {
+export async function sellHold(ctx: MiningContext, kind: Gathering): Promise<Outcome> {
   fieldOf(ctx);
   const { task, ship, clock } = ctx;
-  const docking = await dockIfNeeded(ctx, "mining");
+  const docking = await dockIfNeeded(ctx, kind);
   if (docking !== null) return stay(docking);
 
-  if (ship.cargo.inventory.length > 0) return sellGoods(ctx, "mining", ship.cargo.inventory, "TRAVEL_TO_MARKET");
+  if (ship.cargo.inventory.length > 0) return sellGoods(ctx, kind, ship.cargo.inventory, GATHERING[kind].market);
 
-  const refuel = await refuelIfNeeded(ctx, "mining");
+  const refuel = await refuelIfNeeded(ctx, kind);
   if (refuel !== null) return stay(refuel);
 
   // Cycle complete. Everything tallied along the way becomes one observation,
@@ -415,9 +426,9 @@ export async function sellHold(ctx: MiningContext): Promise<Outcome> {
     ...(task.cycleRevenue > 0 ? {} : { uncounted: true }),
     result: {
       task,
-      event: "mining_cycle_complete",
+      event: `${kind}_cycle_complete`,
       detail: { shipSymbol: task.shipSymbol, ...summary },
-      ...(cycleHours > 0 ? { observations: { miningCycle: summary } } : {}),
+      ...(cycleHours > 0 ? { observations: { miningCycle: { ...summary, workKind: kind } } } : {}),
     },
   };
 }

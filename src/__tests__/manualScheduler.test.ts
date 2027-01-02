@@ -491,7 +491,7 @@ describe("manual ships and the scheduler (meta#191)", () => {
 
   describe("anomaly checks", () => {
     const checks = async (task: ShipTask | null) => {
-      const checker = new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), new EventLog(pool, clock), null);
+      const checker = new AnomalyChecker(clock, state, new MarketIntelRepo(pool, clock), new EventLog(pool, clock), null, new ShipTaskRepo(pool, clock));
       const types = (task === null ? [] : checker.runShipChecks(SHIP, task, await new KnobRepo(pool).getValues())).map((c) => c.type);
       return types;
     };

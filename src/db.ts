@@ -106,12 +106,36 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS cycle_began_at TIMESTAMPTZ`);
   // meta#472: what the last purchase paid per unit; NULL until one did.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS paid_unit_price DOUBLE PRECISION`);
+  // meta#607: the price paid before the last one, and when this stop's market was read.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS prev_unit_price DOUBLE PRECISION`);
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS stop_read_at TIMESTAMPTZ`);
+  // meta#607: the live reads of this stop's market, counted before each is made; never above 2.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS stop_reads INTEGER`);
+  // meta#607: when a price was last seen at this stop: an answered read or purchase. A read only counted is none.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS stop_seen_at TIMESTAMPTZ`);
+  // meta#634: since when the market has refused a refuel the ship cannot go on without, and when it last did.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS refuel_refused_since TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS refuel_refused_at TIMESTAMPTZ`);
   // meta#484: a confirmed cycle (confirmedCycles.ts, the only writer). Nothing here says a cycle runs: that is memory.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirmed_cycle TEXT`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS confirm_stamp INTEGER NOT NULL DEFAULT 0`);
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS bought_cycle TEXT`);
   // meta#606: the note of a purchase or sale whose outcome is not known yet. Written by tradeNote.ts only.
   await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS trade_note JSONB`);
+  // meta#589: a member of a construction site, and what its cycle still means to bring at what price.
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS construction_site TEXT`);
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS construction_units INTEGER`);
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS construction_price DOUBLE PRECISION`);
+  await pool.query(`ALTER TABLE ship_task ADD COLUMN IF NOT EXISTS construction_refusals INTEGER NOT NULL DEFAULT 0`);
+  // A material not bought again until the site is read after this time (meta#589).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS construction_block (
+      waypoint TEXT NOT NULL,
+      trade_symbol TEXT NOT NULL,
+      refused_at TIMESTAMPTZ NOT NULL,
+      PRIMARY KEY (waypoint, trade_symbol)
+    )
+  `);
 
   // The autopilot's lifecycle (owner decision Q29): one row, the last status
   // and mode an operator (or a restart) set. A boot restores it, except that
@@ -208,6 +232,8 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
       units_extracted DOUBLE PRECISION NOT NULL DEFAULT 0
     )
   `);
+  // meta#515: a siphon cycle is a row here too. The mining figures read only their own kind.
+  await pool.query(`ALTER TABLE mining_observation ADD COLUMN IF NOT EXISTS work_kind TEXT NOT NULL DEFAULT 'mining'`);
   // Calibration always reads "recent observations, newest first" — for one
   // waypoint when scoring a known field, across all of them for the fleet-wide
   // fallback. Both are served by this index.
@@ -303,6 +329,16 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS operator_accepted BOOLEAN NOT NULL DEFAULT FALSE`);
   // meta#472: `reserve-floor` for a contract declined for that alone. Rows from before say nothing.
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS decline_reason TEXT`);
+  // meta#607. `goods_spent`: every good ever bought for the contract. The other three: prices seen on the spot, and when
+  // and at what loss the contract was put off.
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS goods_spent BIGINT NOT NULL DEFAULT 0`);
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS seen_prices JSONB`);
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS put_off_at TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS put_off_loss BIGINT`);
+  // The part of the payment still to come once accepted: what the rest of a half-bought contract is judged against.
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS on_fulfilled BIGINT`);
+  // Set once `expected_profit` is that of the rest of a half-bought contract: the units still to buy it was judged over.
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS rest_units INTEGER`);
 
   // Progress of one-off background maintenance (legacyScrub.ts): where a walk
   // over a large table got to, and when it finished. Lets a restart resume
@@ -334,6 +370,11 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
       reset_date TIMESTAMPTZ NOT NULL
     )
   `);
+  // meta#634: set with a drop, cleared by the scheduler once it has ended the old universe's tasks.
+  await pool.query(`ALTER TABLE universe_reset ADD COLUMN IF NOT EXISTS tasks_due BOOLEAN NOT NULL DEFAULT false`);
+  // meta#634: when the reset was seen, and the contracts of the tasks it ended, until a later copy says what they are.
+  await pool.query(`ALTER TABLE universe_reset ADD COLUMN IF NOT EXISTS seen_at TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE universe_reset ADD COLUMN IF NOT EXISTS contracts_due JSONB NOT NULL DEFAULT '[]'`);
 
   // The one request for a new contract (meta#511, nextContract.ts): one row, whose stamp is the turn every caller
   // takes before asking the game, and what the pause after it is judged by.
@@ -356,6 +397,7 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
       ships SMALLINT NOT NULL CHECK (ships BETWEEN 0 AND 5)
     )
   `);
+  await pool.query(`ALTER TABLE construction_setting ADD COLUMN IF NOT EXISTS ended_reason TEXT`);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS construction_sample (
       waypoint TEXT NOT NULL,

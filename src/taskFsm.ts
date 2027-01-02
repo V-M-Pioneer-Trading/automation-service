@@ -1,7 +1,9 @@
 import type { Clock } from "./clock";
+import type { RestFigures } from "./contractFigures";
 import type { HandWork } from "./contractHandWork";
 import type { GameClients, MarketData, NavRoute, ShipSnapshot } from "./gameClients";
 import { UpstreamCallError } from "./gameClients";
+import { logFailure } from "./failureDetail";
 import { sellsFuel, storedRefuelPoints } from "./refuelPoints";
 import { planTrip, planTripOut, straightTrip, straightTripOut, toRouteWaypoints, type TripPlan } from "./routeCost";
 import type { ShipTask, TaskPhase } from "./shipTaskRepo";
@@ -31,6 +33,8 @@ export interface TickObservations {
     cycleHours: number;
     travelDistance: number;
     unitsExtracted: number;
+    /** Who gathered it (meta#515): each kind learns from its own cycles. Unset: mining. */
+    workKind?: "mining" | "siphon";
   };
   /** Markets whose prices a docked ship read this tick — the only kind of read that actually refreshes them. */
   marketsRefreshed?: string[];
@@ -51,9 +55,32 @@ export interface FlightRecord {
   hours: number | null;
 }
 
+/** The price a market asks on the spot (null: it shows none for the good) and what finishing there would lose. */
+export interface TooDear {
+  market: string;
+  price: number | null;
+  loss: number | null;
+  /** When the market says it was read; absent where it does not. */
+  readAt?: string;
+}
+
 export interface TickResult {
+  /** The ship goes to the operator with the save (meta#589), for this reason. */
+  handOver?: "construction_leftover";
+  /** This action is no progress (meta#634): the failure counts stay. */
+  keepsFailures?: boolean;
+  /** A supply's answer (meta#589): the site's counts, stored with the task. */
+  supplied?: { waypoint: string; materials: { tradeSymbol: string; required: number; fulfilled: number }[] };
+  /** A second event of the same step, logged after `event`. */
+  also?: { event: string; detail: Record<string, unknown> };
   /** Set by a purchase that another batch follows (meta#472): the game answered this one, so its sent mark is cleared. */
   moreToBuy?: boolean;
+  /** Credits a purchase for the task's contract cost (meta#607), saved with the task. */
+  spent?: number;
+  /** With `spent`: the figures of the rest of a half-bought contract, saved with the money (meta#607). */
+  rest?: RestFigures;
+  /** Set where buying the rest at the docked market would lose money (meta#607): nothing was bought. */
+  tooDear?: TooDear;
   /** Set with `giveBack` (meta#472): the reserve floor holds back even the first batch. */
   unaffordable?: boolean;
   task: ShipTask;
@@ -102,11 +129,15 @@ export interface PurchaseGuard {
   openBuys?: () => Promise<number>;
   /** `credit.reserveFloor`, read only before a purchase whose price is known (meta#472). */
   reserveFloor?: () => Promise<number>;
+  /** Persists the count of a stop's live market reads (meta#607), before the read is sent. */
+  noteStopRead?: (task: ShipTask) => Promise<void>;
+  /** The fuel price the purchase is judged with (meta#607); unset, fuel costs nothing. */
+  fuelPrice?: () => Promise<number>;
   /** Runs right before the purchase is handed to the client, which writes its note and sends; a throw sends nothing. */
   beforePurchase?: () => Promise<void>;
 }
 
-export type EventPrefix = "mining" | "contract" | "scout";
+export type EventPrefix = "mining" | "siphon" | "contract" | "scout" | "construction";
 
 export const withWait = (task: ShipTask, waitingUntil: Date): ShipTask => ({ ...task, waitingUntil });
 export const withPhase = (task: ShipTask, phase: TaskPhase): ShipTask => ({ ...task, phase, waitingUntil: null });
@@ -125,23 +156,31 @@ export const PHASE_AFTER_WAIT: Partial<Record<TaskPhase, TaskPhase>> = {
   TRAVEL_TO_ASTEROID: "SURVEY",
   SURVEY: "EXTRACT",
   TRAVEL_TO_MARKET: "SELL",
+  SIPHON_TRAVEL: "SIPHON_EXTRACT",
+  SIPHON_TRAVEL_TO_MARKET: "SIPHON_SELL",
   CONTRACT_TRAVEL_TO_SELL: "CONTRACT_SELL",
   CONTRACT_TRAVEL_TO_MARKET: "CONTRACT_PURCHASE",
   CONTRACT_TRAVEL_TO_DESTINATION: "CONTRACT_DELIVER",
   SCOUT_TRAVEL: "SCOUT_REFRESH",
+  CONSTRUCTION_TRAVEL_TO_MARKET: "CONSTRUCTION_BUY",
+  CONSTRUCTION_TRAVEL_TO_SITE: "CONSTRUCTION_SUPPLY",
 };
 
 /** The waypoint a travel phase is on its way to; null for a phase that is not travel. */
 function travelTarget(task: ShipTask): string | null {
   switch (task.phase) {
     case "TRAVEL_TO_ASTEROID":
+    case "SIPHON_TRAVEL":
     case "SCOUT_TRAVEL":
       return task.asteroidWaypoint;
     case "TRAVEL_TO_MARKET":
+    case "SIPHON_TRAVEL_TO_MARKET":
     case "CONTRACT_TRAVEL_TO_SELL":
     case "CONTRACT_TRAVEL_TO_MARKET":
+    case "CONSTRUCTION_TRAVEL_TO_MARKET":
       return task.marketWaypoint;
     case "CONTRACT_TRAVEL_TO_DESTINATION":
+    case "CONSTRUCTION_TRAVEL_TO_SITE":
       return task.destinationWaypoint;
     default:
       return null;
@@ -270,6 +309,46 @@ export async function plannedTrip({ ship, clients }: TaskContext, targets: strin
   throw unread.at(0) ?? noRoute(ship, targets);
 }
 
+/** How often a ship that needs fuel asks a market that refused it (meta#634). Fixed, not a knob. */
+const REFUEL_ASK_EVERY_MS = 60_000;
+/** How long a market may refuse before such a ship goes to the operator (meta#634). Fixed, not a knob. */
+const REFUEL_PATIENCE_MS = 10 * 60_000;
+
+/** Whether the ship asked this minute already. */
+const askedLately = ({ task, clock }: TaskContext): boolean =>
+  task.refuelRefusedAt != null && clock.now().getTime() - task.refuelRefusedAt.getTime() < REFUEL_ASK_EVERY_MS;
+
+/**
+ * Since when the refusals count. A ship that did not ask for as long as the whole patience (paused, say) starts over:
+ * nothing says the market refused meanwhile.
+ */
+function refusedSince({ task, clock }: TaskContext): Date {
+  const { refuelRefusedSince: since, refuelRefusedAt: last } = task;
+  return since != null && last != null && clock.now().getTime() - last.getTime() < REFUEL_PATIENCE_MS ? since : clock.now();
+}
+
+/** The task once fuel came, or the ship flew without: the next refusal starts over. */
+const withoutRefusal = ({ refuelRefusedSince: _since, refuelRefusedAt: _at, ...task }: ShipTask): ShipTask => task;
+
+/** The event of a refused refuel that is waited out. */
+export const REFUEL_WAITING = "refuel_waiting";
+
+/**
+ * The market has refused a refuel for the whole patience (meta#634): the scheduler hands the ship to the operator. With
+ * `flight` the fuel aboard did cover the way, and the game then failed to fly it: counted like any failure, and the
+ * ship handed over where the game refuses that at the usual limit. `since` is kept with the failure.
+ */
+export class RefuelRefused extends Error {
+  constructor(
+    readonly refusal: UpstreamCallError,
+    readonly waypoint: string,
+    readonly since: Date,
+    readonly flight?: UpstreamCallError
+  ) {
+    super(`refuel refused at ${waypoint}`);
+  }
+}
+
 /** No route with what the ship can fly: stored data was read and says so. */
 export class NoRouteError extends Error {}
 
@@ -291,12 +370,15 @@ async function tripOnward(
   { ship, clients }: TaskContext,
   targets: string[],
   fallback: string[],
-  exit: Exit
+  exit: Exit,
+  without?: string
 ): Promise<TripPlan> {
   const waypoints = await clients.getSystemWaypoints(ship.nav.systemSymbol);
   const unread: UpstreamCallError[] = [];
   const rows = await storedRefuelPoints(clients, ship.nav.systemSymbol, waypoints, (err) => unread.push(err));
-  const map = toRouteWaypoints(waypoints, rows.refuelPoints, rows.unread);
+  const refuelPoints = new Set(rows.refuelPoints);
+  if (without !== undefined) refuelPoints.delete(without);
+  const map = toRouteWaypoints(waypoints, refuelPoints, rows.unread);
   const attempts = exit === "required" ? [tripOutOf(ship)] : [tripOutOf(ship), tripOf(ship)];
   for (const attempt of attempts) {
     for (const through of [targets, fallback]) {
@@ -308,6 +390,38 @@ async function tripOnward(
   throw unread.at(0) ?? (exit === "required" ? new NoWayOutError(`${failed.message} that leaves a way out`) : failed);
 }
 
+/**
+ * What a refused refuel leads to: the next hop where the fuel aboard still covers the way the ship's work needs, its way
+ * out included (`tripOnward`, with no fuel from here), refuel stops further on included. Null where it does not
+ * (`waitForFuel`). Any other failure throws.
+ */
+async function afterRefusedRefuel(ctx: TaskContext, targets: string[], fallback: string[], exit: Exit, err: unknown): Promise<string | null> {
+  if (!(err instanceof UpstreamCallError) || err.kind !== "rejected") throw err;
+  const { ship } = ctx;
+  const here = ship.nav.waypointSymbol;
+  try {
+    const trip = await tripOnward(ctx, targets, fallback, exit, here);
+    if (trip.fuelNeeded <= ship.fuel.current) return trip.nextHop ?? targets[0];
+  } catch (noWay) {
+    if (!(noWay instanceof NoRouteError || noWay instanceof NoWayOutError)) throw noWay;
+  }
+  return null;
+}
+
+/** The ship stays docked and asks again in a minute; once the patience is over, `RefuelRefused`. */
+function waitForFuel(ctx: TaskContext, err: UpstreamCallError): TickResult {
+  const { task, ship, clock } = ctx;
+  const here = ship.nav.waypointSymbol;
+  const since = refusedSince(ctx);
+  if (clock.now().getTime() - since.getTime() >= REFUEL_PATIENCE_MS) throw new RefuelRefused(err, here, since);
+  return {
+    task: { ...task, refuelRefusedSince: since, refuelRefusedAt: clock.now() },
+    event: REFUEL_WAITING,
+    detail: { shipSymbol: task.shipSymbol, waypoint: here, request: logFailure(REFUEL_WAITING, err) },
+    keepsFailures: true,
+  };
+}
+
 /** Standing at `waypoint`, not on the way there or from it. */
 export const isAt = ({ nav }: ShipSnapshot, waypoint: string | null): boolean => nav.waypointSymbol === waypoint && nav.status !== "IN_TRANSIT";
 
@@ -316,7 +430,7 @@ export const isAt = ({ nav }: ShipSnapshot, waypoint: string | null): boolean =>
  * A destination further than the fuel reaches is flown in hops over refuel points (meta#457), one action at a time
  * too: dock, refuel, orbit, navigate to the next one. `onward` is where the ship goes after this flight, so the stops
  * leave it able to; `needed` is the part of it that must be flyable, where all of it is not (meta#465). `exit` says whether the
- * ship must be able to leave again (meta#456). Only CRUISE plans stops; in every mode the ship refuels here first where
+ * ship must be able to leave again (meta#456), `refusedExit` the same once a refuel was refused (meta#634). Only CRUISE plans stops; in every mode the ship refuels here first where
  * the trip needs more than is aboard (meta#545).
  * Null while the ship is in flight to somewhere other than `destination`: nothing to do until it lands.
  */
@@ -325,7 +439,7 @@ export async function travelTo(
   destination: string,
   arrivedPhase: TaskPhase,
   prefix: EventPrefix,
-  { onward = [], needed = onward, exit = "preferred" }: { onward?: string[]; needed?: string[]; exit?: Exit } = {}
+  { onward = [], needed = onward, exit = "preferred", refusedExit = exit }: { onward?: string[]; needed?: string[]; exit?: Exit; refusedExit?: Exit } = {}
 ): Promise<TickResult | null> {
   const { task, ship, clients, clock} = ctx;
   if (isAt(ship, destination)) {
@@ -349,16 +463,40 @@ export async function travelTo(
     };
   }
   let hop = destination;
+  let refusal: UpstreamCallError | undefined;
   if (ship.fuel.capacity !== 0) {
     const trip = await tripOnward(ctx, [destination, ...onward], [destination, ...needed], exit);
-    if (trip.fuelNeeded > ship.fuel.current) return (await dockIfNeeded(ctx, prefix)) ?? refuelShip(ctx, prefix);
     hop = trip.nextHop ?? destination;
+    if (trip.fuelNeeded > ship.fuel.current) {
+      if (askedLately(ctx)) return null;
+      const docking = await dockIfNeeded(ctx, prefix);
+      // A dock before a refuel flies nowhere: it must not clear the count of a flight refused after one (meta#634).
+      if (docking !== null) return task.failureCount + task.unrelatedFailureCount > 0 ? { ...docking, keepsFailures: true } : docking;
+      try {
+        return await refuelShip(ctx, prefix);
+      } catch (err) {
+        const covered = await afterRefusedRefuel(ctx, [destination, ...onward], [destination, ...needed], refusedExit, err);
+        if (covered === null) return waitForFuel(ctx, err as UpstreamCallError);
+        hop = covered;
+        refusal = err as UpstreamCallError;
+      }
+    }
   }
+  /** After a refused refuel, a refusal of the way on ends the same way (meta#634). */
+  const onTheWay = async <T>(call: () => Promise<T>): Promise<T> => {
+    try {
+      return await call();
+    } catch (err) {
+      if (refusal === undefined || !(err instanceof UpstreamCallError)) throw err;
+      throw new RefuelRefused(refusal, ship.nav.waypointSymbol, refusedSince(ctx), err);
+    }
+  };
   if (ship.nav.status === "DOCKED") {
-    await clients.orbit(task.shipSymbol);
-    return { task, event: `${prefix}_orbit`, detail: { shipSymbol: task.shipSymbol } };
+    await onTheWay(() => clients.orbit(task.shipSymbol));
+    // After a refused refuel the flight follows at once: a tick later the trip would ask for the fuel again (meta#634).
+    if (refusal === undefined) return { task, event: `${prefix}_orbit`, detail: { shipSymbol: task.shipSymbol } };
   }
-  const res = await clients.navigate(task.shipSymbol, hop);
+  const res = await onTheWay(() => clients.navigate(task.shipSymbol, hop));
   const flight = measureFlight(res.data.nav.route);
 
   // A cycle's clock starts at its first real movement, not at assignment — a
@@ -367,7 +505,7 @@ export async function travelTo(
   return {
     task: withWait(
       {
-        ...task,
+        ...withoutRefusal(task),
         cycleStartedAt: task.cycleStartedAt ?? clock.now(),
         cycleTravelDistance: task.cycleTravelDistance + (flight?.distance ?? 0),
       },
@@ -429,12 +567,36 @@ export const tankIsFull = ({ fuel }: ShipSnapshot): boolean => fuel.current >= f
  *
  * A failed stored read throws, so the ship stays on its step and asks again:
  * going on would fly off dry from a market that may well sell FUEL.
+ *
+ * A refused refuel does not hold the step up (meta#634). A stop that spends on goods names where they go (`goal`):
+ * nothing is bought that the fuel aboard cannot fly there, and on to fuel where `exit` says so; there the ship waits
+ * (`REFUEL_WAITING`, then "waiting": nothing to do this tick). `refused` tells the caller that no fuel came from here.
  */
-export async function refuelIfNeeded(ctx: TaskContext, prefix: EventPrefix): Promise<TickResult | null> {
+export async function refuelIfNeeded(ctx: TaskContext, prefix: EventPrefix): Promise<TickResult | null>;
+export async function refuelIfNeeded(
+  ctx: TaskContext,
+  prefix: EventPrefix,
+  goal: { waypoint: string; exit: Exit; refused?: () => void }
+): Promise<TickResult | "waiting" | null>;
+export async function refuelIfNeeded(
+  ctx: TaskContext,
+  prefix: EventPrefix,
+  goal?: { waypoint: string; exit: Exit; refused?: () => void }
+): Promise<TickResult | "waiting" | null> {
   const { ship, clients } = ctx;
   if (tankIsFull(ship)) return null;
   if (!sellsFuel(await clients.getStoredMarket(ship.nav.waypointSymbol))) return null;
-  return refuelShip(ctx, prefix);
+  if (goal !== undefined && askedLately(ctx)) return "waiting";
+  try {
+    return await refuelShip(ctx, prefix);
+  } catch (err) {
+    if (!(err instanceof UpstreamCallError) || err.kind !== "rejected") throw err;
+    if (goal !== undefined) {
+      if ((await afterRefusedRefuel(ctx, [goal.waypoint], [goal.waypoint], goal.exit, err)) === null) return waitForFuel(ctx, err);
+      goal.refused?.();
+    }
+    return null;
+  }
 }
 
 /**
@@ -453,7 +615,7 @@ export async function refuelShip(ctx: TaskContext, prefix: EventPrefix): Promise
   const measurable =
     typeof units === "number" && Number.isFinite(units) && units > 0 && typeof fuelCredits === "number" && Number.isFinite(fuelCredits);
   return {
-    task,
+    task: withoutRefusal(task),
     event: `${prefix}_refuel`,
     detail: { shipSymbol: task.shipSymbol, ...(measurable ? { fuelUnits: units, fuelCredits } : {}) },
     ...(measurable ? { observations: { refuel: { distance: units, fuelCredits } } } : {}),
@@ -483,7 +645,7 @@ export async function backToTravel(
   if (ship.fuel.capacity === 0 || !sellsFuel(await clients.getStoredMarket(ship.nav.waypointSymbol))) return back;
   try {
     const { detail, observations } = await refuelShip(ctx, prefix);
-    return { ...back, detail: { ...back.detail, ...detail }, observations };
+    return { ...back, task: withoutRefusal(back.task), detail: { ...back.detail, ...detail }, observations };
   } catch (err) {
     if (err instanceof UpstreamCallError && err.kind === "rejected") return back;
     throw err;

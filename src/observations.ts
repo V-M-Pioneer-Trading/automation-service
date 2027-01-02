@@ -156,7 +156,7 @@ export function pruneFlightsStatement(cutoff: Date, limit: number): { text: stri
 export class ObservationRepo {
   constructor(private pool: Pool | PoolClient, private clock: Clock) {}
 
-  /** Records one completed mine-and-sell cycle. Called when `mining_cycle_complete` fires. */
+  /** Records one completed cycle that gathered and sold: mining, or siphoning (meta#515). */
   async recordMiningCycle(params: {
     shipSymbol: string;
     asteroidWaypoint: string;
@@ -164,11 +164,13 @@ export class ObservationRepo {
     cycleHours: number;
     travelDistance: number;
     unitsExtracted: number;
+    /** Unset: mining. */
+    workKind?: "mining" | "siphon";
   }): Promise<void> {
     await this.pool.query(
       `INSERT INTO mining_observation
-         (ship_symbol, asteroid_waypoint, observed_at, revenue, cycle_hours, travel_distance, units_extracted)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+         (ship_symbol, asteroid_waypoint, observed_at, revenue, cycle_hours, travel_distance, units_extracted, work_kind)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [
         params.shipSymbol,
         params.asteroidWaypoint,
@@ -177,12 +179,15 @@ export class ObservationRepo {
         params.cycleHours,
         params.travelDistance,
         params.unitsExtracted,
+        params.workKind ?? "mining",
       ]
     );
   }
 
   /** One scout or contract task, assigned to finished, timed by the scheduler (meta#132). */
   async recordDwell(params: { shipSymbol: string; taskKind: TaskKind; taskHours: number; travelDistance: number }): Promise<void> {
+    // meta#515: a siphon cycle is mostly waiting for the siphon, and is measured whole in `mining_observation`.
+    if (params.taskKind === "siphon") return;
     await this.pool.query(
       `INSERT INTO dwell_observation (observed_at, ship_symbol, task_kind, task_hours, travel_distance)
        VALUES ($1, $2, $3, $4, $5)`,
@@ -274,7 +279,7 @@ export class ObservationRepo {
     }>(
       `SELECT asteroid_waypoint, revenue, cycle_hours, travel_distance, units_extracted, observed_at FROM (
          SELECT *, ROW_NUMBER() OVER (PARTITION BY asteroid_waypoint ORDER BY observed_at DESC) AS rank
-         FROM mining_observation WHERE observed_at >= $1
+         FROM mining_observation WHERE observed_at >= $1 AND work_kind = 'mining'
        ) ranked
        WHERE rank <= $2
        ORDER BY observed_at DESC`,

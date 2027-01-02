@@ -630,6 +630,10 @@ export function createGameClients(config: {
           data: { extraction: { yield: { symbol: string; units: number } }; cooldown: { expiration: string } };
         }>(shipSymbol, "extract/survey", survey),
 
+      /** Takes gas at a gas giant (meta#515): no survey. */
+      siphon: (shipSymbol: string) =>
+        fleetAction<{ data: { siphon: { yield: { symbol: string; units: number } }; cooldown: { expiration: string } } }>(shipSymbol, "siphon"),
+
       // `quote` is for the trade's note (tradeGate.ts, meta#606); the request does not carry it.
       sell: (shipSymbol: string, tradeSymbol: string, units: number, _quote?: TradeQuote) =>
         agentShipAction<{ data: { transaction: { totalPrice: number } } }>(shipSymbol, "sell", {
@@ -646,6 +650,14 @@ export function createGameClients(config: {
       purchase: (shipSymbol: string, tradeSymbol: string, units: number, _quote?: TradeQuote) =>
         agentShipAction<{ data: { transaction: { totalPrice: number } } }>(shipSymbol, "purchase", {
           symbol: tradeSymbol,
+          units,
+        }),
+
+      /** Gives a material aboard to a construction site (meta#589): one game call. Not a purchase. */
+      supplyConstruction: (shipSymbol: string, waypointSymbol: string, tradeSymbol: string, units: number) =>
+        fleetAction<{ data: { construction: { isComplete: boolean; materials: ConstructionSite["materials"] } } }>(shipSymbol, "construction/supply", {
+          waypointSymbol,
+          tradeSymbol,
           units,
         }),
 
@@ -673,7 +685,7 @@ export function createGameClients(config: {
     reconcileCopy: () =>
       send<{ lastReconciledAt: string }>(null, `${config.agentServiceUrl}/copy/reconcile`, undefined, RECONCILE_TIMEOUT_MS),
 
-    /** One game call: navigation-service reads the site again (meta#588). Needs `universe:refresh`. Only constructionKeeper.ts sends it. */
+    /** One game call: navigation-service reads the site again (meta#588). Takes `fleet:control` (ours) or `universe:refresh`. Only constructionKeeper.ts sends it. */
     refreshConstructionSite: (waypointSymbol: string) =>
       send<ConstructionSiteAnswer>(null, `${config.navigationServiceUrl}/waypoints/${waypointSymbol}/construction/refresh`),
 

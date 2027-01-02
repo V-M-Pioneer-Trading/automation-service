@@ -5,12 +5,46 @@ How this service got here. The [README](README.md) describes what it does
 file is the provenance — which `meta` issue introduced each piece, and which
 decisions were later reversed.
 
-
 Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/issues).
 
 ## The routines can be read (meta#628)
 
 - `GET /autopilot/routines`, public: the routines the service has loaded, step by step, for the interface to show a ship's place in one.
+
+## A refused refuel and an unclear purchase end (meta#634)
+
+- A refused refuel no longer repeats a step for ever: the ship flies on where its fuel covers the way its work needs, way out included, else it asks again once a minute and after ten minutes of refusals goes to the operator with the anomaly `refuel_refused`. A refused flight after it ends the same way at the failure limit.
+- A task with a purchase or sale that is still unclear is not abandoned at its last allowed failure.
+
+## A universe reset ends the old tasks (meta#634)
+
+- A ship keeps its symbol over a reset, so its task flew on to a market that no longer exists, for ever. The first tick after the reset is seen now ends every task (`universe_reset_task_dropped`).
+
+## Siphoning gas, the routine (meta#515)
+
+- A new kind of task, `siphon`: fly to a gas giant, siphon until the hold is full, sell each gas at the best market for it, refuel. Mining's cycle without a survey; events `siphon_*`, phases `SIPHON_*`, work label `siphon` (gas giant to market). Nothing starts it yet. Its cycles are stored apart from mining's (`mining_observation.work_kind`), and a siphoning ship counts as earning for `earnings_stalled`.
+
+## Never buy at a loss: old prices and failed reads (meta#607)
+
+- A price seen more than 5 minutes ago is read again before the next batch, still at most twice a stop; a read that fails does not make an old price recent (new column `ship_task.stop_seen_at`, on the ship task as `stopSeenAt`). The contracts list answers with the stored figures while markets cannot be read, counts the fuel of a BURN ship, and shows the loss of units left on a ship taken by hand. With everything aboard a ship no longer flies to a delivery it cannot make in time. A system that cannot be read gives one error line a tick.
+
+## Work on a construction site (meta#589)
+
+- A construction purchase reads its price by the contract ship's rule (meta#607): at most two live reads a stop, nothing bought on a price older than 5 minutes, goods aboard brought where it cannot be read again.
+- In armed Live the ships work by themselves. The planner picks between the kinds as before: where its pick for the ship is a contract, the ship takes it; else a ship the site picked goes to the site, before other work. A ship serving a contract holds none of the site's places, and a put-off contract that cannot be served now keeps nobody from the site. `construction_ended` (`complete` or `no-seller`) is written once, and again only after a new number or once the material could be brought again. Evaluation and press follow the same rule, so a waiting contract is proposed before the site. Credits paid for construction material do not count as money that stopped coming in, and `earnings_stalled` is not raised while at least one ship works on a site and no ship mines or serves a contract (a member between two cycles counts for 10 minutes).
+- A ship leaves a site for good on every way out: taken by hand, pinned, gone, given other work, the number lowered, the site finished, the game reset. A supply without an answer stays counted until the trade gate settles it. A supply counts as refused after two refusals, answered 404 after five; other failures do not count. A purchase is a full batch (the trade volume, or all the load still takes) or none.
+- A new kind of task, `construction`: buy one material at one seller, fly to the site, supply it, in batches by the trade volume, never more than the site still needs and never below the reserve floor. Purchases carry the label `construction`. A supply is noted like a trade, so a lost answer neither supplies twice nor loses goods; a supply whose answer was lost blocks the material until the site is read again. A press starts it in armed Shadow, and in Live the autopilot itself (below).
+- With ships set to a site, the autopilot picks them (ships without work first, then those that earn least) and the planner evaluation proposes a cycle to each picked ship: `proposal.kind` `construction`, `target` the site, and `construction` with `tradeSymbol`, `market`, `units`, `estimatedCost`. The press confirms one cycle (`construction_assigned`). A working ship is never interrupted. A ship counts only with an empty hold, or with nothing aboard but material the site still needs, which it delivers first. A ship is picked only where the money above the floor pays its whole load and one batch more, and is released below one batch, so money around the floor does not start and release it in circles.
+- `GET /construction/{systemSymbol}` answers `project.workers` (`shipSymbol`, `phase`, `tradeSymbol`, `units`), `project.waitingFor` (`site-not-read`, `no-seller`, `reserve-floor`, `no-ship` or null) and `blockedSince` per material.
+- Operator decision (2026-12-31): a lowered number delivers what is aboard and then releases; a ship that leaves a site with material aboard (site finished, material refused) goes to the operator (`ship_manual_control_taken`, reason `construction_leftover`), with one anomaly `construction_leftover` that names ship, good, units and site. Its `construction_leftover` event replaces `construction_released`, which no longer carries `goods`. Handed back, the goods are ordinary cargo.
+
+## Never buy at a loss (meta#607)
+
+- A contract ship reads the price on the spot and buys nothing where the whole contract would lose money, or, once goods are bought, where the rest would not cost less than the contract still pays. Then it goes to another market, or the contract is put off until a newer price makes it pay. Also for contracts accepted by hand. New events `contract_market_changed` and `contract_put_off`, waiting reason `put-off`. At most two live market reads per purchase stop. Goods bought for a contract are delivered before it is put off, and the figures of a half-bought contract are those of its rest.
+
+## Contracts know what their goods cost (meta#607)
+
+- Each purchase is counted on the contract, and one function now prices a contract's result for offers and for ships. No change in behaviour.
 
 ## A dead contract ends (meta#601)
 

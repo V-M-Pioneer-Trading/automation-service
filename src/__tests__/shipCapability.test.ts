@@ -13,6 +13,12 @@ const ship = (extra: Partial<ShipSnapshot> = {}): ShipSnapshot => ({
 const mounts = (...symbols: string[]) => ({ mounts: symbols.map((symbol) => ({ symbol })) });
 
 describe("cannotDo", () => {
+  it("lets only a ship with a siphon mount siphon, and no ship with unknown mounts (meta#515)", () => {
+    expect(cannotDo(ship(mounts("MOUNT_GAS_SIPHON_I")), "siphon")).toBeNull();
+    expect(cannotDo(ship(mounts("MOUNT_MINING_LASER_I")), "siphon")).toBe("cannot siphon: no gas siphon");
+    expect(cannotDo(ship({}), "siphon")).toBe("cannot siphon: no gas siphon");
+  });
+
   it.each(["I", "II", "III"])("mining: a laser %s and a surveyor is fine", (tier) => {
     expect(cannotDo(ship(mounts(`MOUNT_MINING_LASER_${tier}`, `MOUNT_SURVEYOR_${tier}`)), "mining")).toBeNull();
   });

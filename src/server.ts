@@ -36,7 +36,9 @@ import { createPool, migrate } from "./db";
 import { EventLog } from "./eventLog";
 import { acceptByHand, listContractDecisions } from "./contractDecisions";
 import { NextContractKeeper } from "./nextContract";
-import { evaluateShips } from "./evaluation";
+import { evaluateShips, waitingAtSite } from "./evaluation";
+import { UpstreamCallError } from "./gameClients";
+import { logFailure } from "./failureDetail";
 import { createGameClients } from "./gameClients";
 import { LegacyErrorTextScrubber } from "./legacyScrub";
 import { KnobRepo } from "./knobs";
@@ -305,7 +307,7 @@ export function createApp(options: AppOptions) {
       ? new AnomalyScheduler({
           state,
           repo: anomalyRepo,
-          checker: new AnomalyChecker(clock, state, marketIntel, events, gameClients === null ? null : () => gameClients.getEarnings()),
+          checker: new AnomalyChecker(clock, state, marketIntel, events, gameClients === null ? null : () => gameClients.getEarnings(), tasks),
           webhook: anomaly.webhookUrl
             ? new WebhookDelivery({ url: anomaly.webhookUrl, format: anomaly.webhookFormat, telegramChatId: anomaly.telegramChatId ?? undefined })
             : null,
@@ -341,7 +343,8 @@ export function createApp(options: AppOptions) {
   // The ship and replan routes exist only with a fleet scheduler, the digest
   // only with anomaly detection; without its collaborator the request falls
   // through to notFound().
-  const decisionDeps = gameClients !== null && mining !== undefined ? { pool, clock, clients: gameClients, knobs, state, tasks } : null;
+  const decisionDeps =
+    gameClients !== null && mining !== undefined && planner !== null ? { pool, clock, clients: gameClients, knobs, state, tasks, planner } : null;
   app.locals[AUTOPILOT_LOCAL] = {
     state,
     lifecycle,
@@ -370,6 +373,7 @@ export function createApp(options: AppOptions) {
           contracts,
           marketIntel,
           clock,
+          construction,
           stamps: () => readStamps(pool, confirmed),
           cycleState: (task: ShipTask) => confirmedCycleOf(task, state.getMode(), confirmed.runs(task.shipSymbol, task.cycleId)),
           purchaseSent: (shipSymbol: string, cycle: string | null) => purchaseWasSent(pool, shipSymbol, cycle),
@@ -388,6 +392,18 @@ export function createApp(options: AppOptions) {
   };
   if (gameClients !== null) {
     const deps: ConstructionDeps = { clients: gameClients, repo: construction, marketIntel, clock };
+    if (evaluationDeps !== null && planner !== null) {
+      // meta#589: one source with the evaluation, so that the read gives no other reason than its proposals.
+      deps.waitingFor = async (systemSymbol) => {
+        try {
+          return await waitingAtSite(evaluationDeps, systemSymbol);
+        } catch (err) {
+          if (!(err instanceof UpstreamCallError)) throw err;
+          logFailure("construction_read_error", err);
+          return null;
+        }
+      };
+    }
     app.locals[CONSTRUCTION_LOCAL] = deps;
   }
   app.locals[OBSERVABILITY_LOCAL] = { anomalies: anomalyRepo, acknowledgements, events, clock };

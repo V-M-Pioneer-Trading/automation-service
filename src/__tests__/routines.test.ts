@@ -6,6 +6,7 @@ import request from "supertest";
 import { createPool, migrate } from "../db";
 import { loadRoutine, type Routine } from "../routine";
 import { createApp } from "../server";
+import type { TaskKind } from "../shipTaskRepo";
 import { inProcessIntrospector } from "../testSupport/authTokens";
 import { databaseUrl } from "../testSupport/databaseUrl";
 
@@ -22,6 +23,9 @@ interface AnsweredStep {
 interface Answer {
   routines: { kind: string; steps: AnsweredStep[] }[];
 }
+
+/** Every kind of work. A new `TaskKind` does not compile until it is named here, and then the read has to list it. */
+const KINDS: Record<TaskKind, true> = { mining: true, siphon: true, contract: true, scout: true, construction: true };
 
 /** Every built-in routine of `src/`, found by file name, so that a new one is held to the answer without an edit here. */
 function builtIns(): Map<string, Routine> {
@@ -70,8 +74,10 @@ describe("GET /autopilot/routines", () => {
 
   it("answers every built-in routine as it is written", async () => {
     const written = builtIns();
-    expect([...written.keys()]).toEqual(expect.arrayContaining(["mining", "contract", "scout"]));
     const { routines } = await read();
+    const kinds = Object.keys(KINDS).sort();
+    expect([...written.keys()].sort()).toEqual(kinds);
+    expect(routines.map((r) => r.kind).sort()).toEqual(kinds);
     expect(Object.fromEntries(routines.map((r) => [r.kind, r.steps]))).toEqual(
       Object.fromEntries([...written].map(([kind, routine]) => [kind, stepsOf(routine)]))
     );

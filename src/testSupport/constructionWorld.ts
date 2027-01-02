@@ -63,7 +63,7 @@ export class ConstructionWorld {
         status: 200,
         body: {
           data: [
-            waypoint(GATE, "JUMP_GATE", [], { isUnderConstruction: this.underConstruction }),
+            waypoint(GATE, "JUMP_GATE", [], { isUnderConstruction: this.underConstruction && this.site?.isComplete !== true }),
             ...Object.keys(this.markets).map((symbol) => waypoint(symbol, "PLANET", ["MARKETPLACE"], { isUnderConstruction: false })),
           ],
         },
@@ -82,6 +82,7 @@ export class ConstructionWorld {
     if (url === `/systems/${SYSTEM}/markets`) return { status: 200, body: { systemSymbol: SYSTEM, markets: Object.keys(this.markets).filter((symbol) => this.markets[symbol]).map(marketOf) } };
     if (url === `/waypoints/${GATE}/construction`) return { status: 200, body: { symbol: GATE, site: this.site } };
     if (url === `/waypoints/${GATE}/construction/refresh` && method === "POST") {
+      if (this.site?.isComplete === true) return { status: 409, body: { error: { message: "The stored waypoint is not under construction." } } };
       if (typeof this.refreshed === "number") return { status: this.refreshed, body: { error: { message: "missing required scope" } } };
       this.site = { isComplete: false, readAt: new Date().toISOString(), materials: this.refreshed };
       return { status: 200, body: { symbol: GATE, site: this.site } };
