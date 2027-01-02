@@ -9,7 +9,7 @@ import { EventLog } from "./eventLog";
 import { logFailure } from "./failureDetail";
 import { CopyNotFilledError, HAND_ACCEPT_TIMEOUT_MS, UpstreamCallError, type Contract, type UnlabelledClients } from "./gameClients";
 import { acceptLabel } from "./workLabel";
-import type { KnobRepo } from "./knobs";
+import { KnobRepo } from "./knobs";
 import { contractBreachesReserveFloor, floorCredits, paymentAhead } from "./scoring";
 import type { ShipTaskRepo } from "./shipTaskRepo";
 import { withTransaction } from "./transaction";
@@ -106,15 +106,17 @@ async function markAcceptAttempt(pool: Pool, clock: Clock, detail: { contractId:
 
 /**
  * The autopilot's accept of an offer it declined before (meta#463), under the same row lock and marker as the press, so
- * the two, or two runs, never both accept. False where nothing was sent: the row is no longer `declined`, an earlier
- * attempt's outcome is unknown, or the autopilot stopped being live. A failed call throws and leaves the marker.
+ * the two, or two runs, never both accept. False where nothing was sent: the row is no longer `declined`, the accept
+ * deadline has passed or `contract.taskWeight` is 0 (the press's refusals, judged now), an earlier attempt's outcome is
+ * unknown, or the autopilot stopped being live. A failed call throws and leaves the marker.
  *
  * shortcut: a call that landed without its answer is healed by `refreshFromGame` as an operator's accept; tell the two
  * apart by the marker's actor if that preference ever matters.
  */
 export async function acceptDeclined(
   deps: { pool: Pool; clock: Clock; clients: UnlabelledClients; isArmedLive: () => boolean },
-  chosen: ContractRecord
+  chosen: ContractRecord,
+  offer: Contract
 ): Promise<boolean> {
   const { pool, clock, clients, isArmedLive } = deps;
   const { contractId } = chosen;
@@ -123,9 +125,10 @@ export async function acceptDeclined(
     if ((await contracts.getForUpdate(contractId))?.status !== "declined") return false;
     const attemptedAt = (await new EventLog(client, clock).acceptAttemptedAt([contractId])).get(contractId);
     if (attemptedAt !== undefined && isAcceptBlocked(attemptedAt, (await clients.getCopyStatus()).lastReconciledAt)) return false;
+    if (!offerIsOpen(offer, clock.now().getTime()) || (await new KnobRepo(pool).get("contract.taskWeight")) <= 0) return false;
     await markAcceptAttempt(pool, clock, { contractId, outcome: "started", actor: "autopilot" });
     if (!isArmedLive()) return false;
-    await clients.forWork(acceptLabel(chosen)).acceptContract(contractId);
+    await clients.forWork(acceptLabel(chosen)).acceptContract(contractId, HAND_ACCEPT_TIMEOUT_MS);
     return contracts.reevaluate(chosen);
   });
 }
