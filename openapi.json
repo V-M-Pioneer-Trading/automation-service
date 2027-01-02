@@ -3577,7 +3577,7 @@
             }
           },
           "409": {
-            "description": "disarmed, paused, aborted, already-sent, proposal-changed, price-changed or no-ship",
+            "description": "disarmed, paused, aborted, already-sent, proposal-changed, price-changed, no-ship or busy",
             "content": {
               "application/json": {
                 "schema": {

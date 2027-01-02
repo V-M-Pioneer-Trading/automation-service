@@ -581,12 +581,13 @@ export class FleetScheduler {
     const detoured = new Set<string>();
     if (status === "armed") {
       if (!(await this.dispatchLock.confirm())) return;
-      const send = async (ship: ShipSnapshot, waypoint: string): Promise<void> => {
-        if (await this.sendOnDetour(ship, waypoint)) detoured.add(ship.symbol);
-      };
-      await this.unit(async () => this.deps.nextContract?.tick(ships, walk.mode, send));
+      // The ship order first: the ship it sent or that waits at the yard is not the next contract's to take.
       const waiting = await this.tickShipOrder(walk);
       if (waiting !== null) detoured.add(waiting);
+      const send = async (ship: ShipSnapshot, waypoint: string): Promise<void> => {
+        if (!detoured.has(ship.symbol) && (await this.sendOnDetour(ship, waypoint))) detoured.add(ship.symbol);
+      };
+      await this.unit(async () => this.deps.nextContract?.tick(ships, walk.mode, send));
     }
 
     // A replan that considered a ship already spent its one action for this

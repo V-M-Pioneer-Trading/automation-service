@@ -813,6 +813,67 @@ describe("the ship order (meta#518)", () => {
     expect((await events())).toEqual([]);
   });
 
+  it("refuses a second press at once while one is under way", async () => {
+    await arm("live");
+    const body = await shown();
+    const confirm = () => request(app).post(CONFIRM).set("Authorization", bearer()).send(body);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const lifecycle = (app.locals.autopilotDeps as { lifecycle: AutopilotLifecycle }).lifecycle;
+    void lifecycle.exclusive(() => held);
+    const first = confirm().then((r) => r.status);
+    const second = await confirm().timeout(2000);
+    release();
+    expect([second.status, second.body]).toEqual([409, { error: { message: "busy" } }]);
+    expect(await first).toBe(202);
+    const again = await press();
+    expect(again.body).toEqual({ error: { message: "already-sent" } });
+  });
+
+  it("an abort takes effect when many presses arrive during a slow tick", async () => {
+    const tasks = new ShipTaskRepo(pool, clock);
+    await tasks.save({ ...startScoutTask(await tasks.getOrCreate("PROBE-1"), "X1-T-HOME") });
+    await arm("live");
+    let free!: () => void;
+    yardHold = new Promise<void>((r) => (free = r));
+    // The tick stays out on the scout's forced yard read.
+    const ticks: Promise<unknown>[] = [];
+    for (let i = 0; i < 6 && yardReads().length === 0; i++) {
+      clock.advance(5_000);
+      const t = forceFleetTick(app);
+      ticks.push(t.catch(() => undefined));
+      await Promise.race([t, new Promise((r) => setTimeout(r, 400))]);
+    }
+    expect(yardReads()).toHaveLength(1);
+    const body = await shown();
+    const presses = Array.from({ length: 25 }, () => request(app).post(CONFIRM).set("Authorization", bearer()).send(body).then((r) => r.status, () => 0));
+    await new Promise((r) => setTimeout(r, 80));
+    const abort = post("/autopilot/abort").then((r) => r.status);
+    await new Promise((r) => setTimeout(r, 1500));
+    free();
+    const end = await Promise.race([abort, new Promise((r) => { setTimeout(() => { r("stuck"); }, 10_000); })]);
+    if (end === "stuck") {
+      // Frees the wedged pool, so the rest of the suite can run.
+      const other = createPool(databaseUrl());
+      await other.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()");
+      await other.end();
+    }
+    expect(end).toBe(200);
+    await Promise.all([...ticks, ...presses]);
+  }, 40_000);
+
+  it("the next contract's detour does not take the ship that waits at the yard", async () => {
+    extraWaypoints = [{ ...waypoint("X1-T-FAC", "PLANET", 5, ["MARKETPLACE"]), faction: { symbol: "COSMIC" } }];
+    app = await build();
+    yardStatus = 503;
+    await arm("live");
+    await pressed();
+    for (let i = 0; i < 3; i++) await tick(MINUTE);
+    expect(await order()).toMatchObject({ state: "open" });
+    expect(commandsTo("PROBE-1")).toEqual([]);
+    expect((await row("PROBE-1"))?.asteroidWaypoint ?? null).toBeNull();
+  });
+
   it("an abort takes effect while a press waits for the database", async () => {
     await arm("live");
     const body = await shown();

@@ -161,6 +161,8 @@ export class ShipOrderKeeper {
   /** The order whose yard read failed, and when to try again. */
   private retry: { stamp: number; at: number } | null = null;
 
+  private pressing = false;
+
   constructor(private readonly deps: ShipOrderDeps) {}
 
   /**
@@ -201,9 +203,21 @@ export class ShipOrderKeeper {
   /**
    * The operator's press: writes an order and sends nothing. The 409 messages are the codes: `disarmed`, `paused`,
    * `aborted`, `already-sent` (the stamp is used, or an order is not over), `proposal-changed`, `price-changed`,
-   * `no-ship`. `exclusive` is the lifecycle queue: the write falls wholly before or after an abort or an arm.
+   * `no-ship`, and `busy` while another press is under way. `exclusive` is the lifecycle queue: the write falls wholly before or after an abort or an arm.
    */
   async press(press: ShipPress, actor: string | null, exclusive: <T>(fn: () => Promise<T>) => Promise<T>): Promise<ShipProposalRead> {
+    // One at a time, refused rather than queued: each would hold a pool connection while it waits for the lifecycle
+    // queue, and a pool full of them blocks the tick an abort drains.
+    if (this.pressing) throw new ContractDecisionError(409, "busy");
+    this.pressing = true;
+    try {
+      return await this.pressOne(press, actor, exclusive);
+    } finally {
+      this.pressing = false;
+    }
+  }
+
+  private async pressOne(press: ShipPress, actor: string | null, exclusive: <T>(fn: () => Promise<T>) => Promise<T>): Promise<ShipProposalRead> {
     this.requireArmed();
     try {
       await this.deps.clients.getShips();

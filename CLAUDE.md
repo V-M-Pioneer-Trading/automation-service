@@ -596,11 +596,14 @@ for callers who look there first.
   order pressed before `universe_reset.seen_at`.
 - **The press's write is bounded** (connection before the lifecycle queue, lock and statement timeout): an abort waits
   behind it. A timeout answers 503 with nothing written.
+- **One press at a time** per process, a second one answers `409 busy` before any work: queued presses would fill the
+  pool while they wait, and the tick an abort drains needs a connection.
 - **No credits twice.** While `buying`/`unclear`, `priceLimitOf(shown_price)` is in `ContractRepo.openPurchases`, which
   `committedSpend` includes and a contract's buy step reads. A new path that spends reads one of the two
   (`openPurchases.test.ts`). Refuelling asks no floor at all. An open order reserves
   nothing; at the yard the floor is judged on the credits left after the committed spend.
-- **The tick** (armed, before replan and walk, its own unit) reads nothing without an open order. A ship at the yard,
+- **The tick** (armed, before replan and walk, its own unit, before the next contract,
+  which sends neither the ship it sent nor the one that waits) reads nothing without an open order. A ship at the yard,
   any, is never commanded; while the order stays open an idle one of them is left out of the walk and the replan (`detoured`). One
   flight per order, by `sendOnDetour`; in shadow it is a confirmed cycle started in the same transaction.
 - A failed yard read or store keeps the order open and waits `YARD_RETRY_MS` (memory).
