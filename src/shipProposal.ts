@@ -177,7 +177,8 @@ async function proposalFrom(deps: ShipProposalDeps): Promise<ShipProposalAnswer>
     const affordable = floorCredits(context) - price >= reserveFloor ? workWith(context.credits - price) : null;
     // With money no object, so that a type the floor refuses still has its payback. Money no object picks a contract
     // it could not carry: where that one is worth nothing, the type is judged without contracts.
-    const work = affordable ?? workWith(Number.POSITIVE_INFINITY) ?? workWith(Number.POSITIVE_INFINITY, []);
+    const work =
+      affordable ?? workWith(Number.POSITIVE_INFINITY) ?? (floorCredits(context) - price >= reserveFloor ? null : workWith(Number.POSITIVE_INFINITY, []));
     if (work === null) return [];
     const paybackHours = price / work.creditsPerHour;
     let failed: ProposalReason | null = null;
