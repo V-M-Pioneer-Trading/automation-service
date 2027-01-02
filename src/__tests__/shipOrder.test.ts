@@ -6,6 +6,7 @@ import type { Express } from "express";
 import type { Pool } from "pg";
 import request from "supertest";
 import { createExpressAuth } from "@v-m-pioneer-trading/clerk-client";
+import type { AutopilotLifecycle } from "../autopilotLifecycle";
 import type { AutopilotState } from "../autopilotState";
 import { ContractRepo } from "../contractRepo";
 import { createPool, migrate } from "../db";
@@ -84,10 +85,16 @@ describe("the ship order (meta#518)", () => {
   let purchaseHold: Promise<void> | undefined;
   let lastReconciledAt: string | null;
   let nextReset: string;
+  let replanMs: number;
+  let flightMs: number;
+  let extraWaypoints: unknown[];
+  /** Holds the forced yard read back. */
+  let yardHold: Promise<void> | undefined;
 
   const answer = (req: Recorded): { status: number; body: unknown; until?: Promise<void> } => {
     const [url, query] = req.url.split("?");
     const ok = (body: unknown) => ({ status: 200, body });
+    for (const s of ships) if (s.nav.status === "IN_TRANSIT" && clock.now().toISOString() >= s.nav.route.arrival) s.nav.status = "IN_ORBIT";
     if (url === "/status") return ok({ state: "HEALTHY", resetDate: "2025-12-28", nextPredictedReset: nextReset });
     if (url === "/copy/ships") return ok(ships);
     if (url.startsWith("/copy/ships/")) return ok(ships.find((s) => url.endsWith(`/${s.symbol}`)));
@@ -96,7 +103,7 @@ describe("the ship order (meta#518)", () => {
     if (url === "/copy") return ok({ lastReconciledAt, reconciling: false, startedAt: NOW.toISOString(), latestDifferenceId: 0 });
     if (url === "/systems") return ok({ data: [{ symbol: "X1-T", charted: true }] });
     if (url === "/systems/X1-T/waypoints") {
-      return ok({ data: [waypoint("X1-T-HOME", "PLANET", 0, yardTraits), waypoint("X1-T-BELT", "ASTEROID_FIELD", 10), waypoint("X1-T-FAR", "PLANET", 20, ["MARKETPLACE"])] });
+      return ok({ data: [waypoint("X1-T-HOME", "PLANET", 0, yardTraits), waypoint("X1-T-BELT", "ASTEROID_FIELD", 10), waypoint("X1-T-FAR", "PLANET", 20, ["MARKETPLACE"]), ...extraWaypoints] });
     }
     const market = { symbol: "X1-T-HOME", exchange: [{ symbol: "FUEL" }], tradeGoods: [{ symbol: "IRON_ORE", sellPrice: 10, purchasePrice: 10 }] };
     if (url === "/systems/X1-T/markets") return ok({ markets: [market] });
@@ -105,7 +112,7 @@ describe("the ship order (meta#518)", () => {
       if (query !== "forceRefresh=true") return ok({ symbol: "X1-T-HOME", ships: [offer(storedPrice)] });
       if (req.headers.authorization === undefined) return { status: 401, body: {} };
       if (yardStatus !== 200) return { status: yardStatus, body: {} };
-      return ok({ symbol: "X1-T-HOME", ships: yardPrice === null ? [] : [offer(yardPrice)] });
+      return { status: 200, body: { symbol: "X1-T-HOME", ships: yardPrice === null ? [] : [offer(yardPrice)] }, until: yardHold };
     }
     if (url === "/ships/purchase") {
       if (purchaseStatus !== 200) return { status: purchaseStatus, body: { error: { message: "no" } }, until: purchaseHold };
@@ -116,7 +123,12 @@ describe("the ship order (meta#518)", () => {
       for (const s of ships) if (url.startsWith(`/ships/${s.symbol}/`)) s.nav.status = url.endsWith("orbit") ? "IN_ORBIT" : "DOCKED";
       return ok({ data: { nav: { status: "IN_ORBIT" } } });
     }
-    if (/^\/ships\/[^/]+\/navigate$/.test(url)) return ok({ data: { nav: { status: "IN_TRANSIT", route: { arrival: NOW.toISOString() } } } });
+    const flying = ships.find((s) => url === `/ships/${s.symbol}/navigate`);
+    if (flying !== undefined) {
+      const { waypointSymbol } = JSON.parse(req.body) as { waypointSymbol: string };
+      flying.nav = { ...flying.nav, waypointSymbol, status: "IN_TRANSIT", route: { arrival: new Date(clock.now().getTime() + flightMs).toISOString() } };
+      return ok({ data: { nav: flying.nav } });
+    }
     return { status: 500, body: { error: { message: "no other call is allowed" } } };
   };
 
@@ -138,7 +150,7 @@ describe("the ship order (meta#518)", () => {
         navigationServiceUrl: stub.url,
         marketServiceUrl: stub.url,
         schedulerIntervalMs: 3_600_000,
-        replanIntervalMs: 24 * 3_600_000,
+        replanIntervalMs: replanMs,
       },
     });
     apps.push(built);
@@ -204,6 +216,10 @@ describe("the ship order (meta#518)", () => {
     purchaseHold = undefined;
     lastReconciledAt = null;
     nextReset = "2026-01-08T00:00:00Z";
+    replanMs = 24 * 3_600_000;
+    flightMs = 10 * MINUTE;
+    extraWaypoints = [];
+    yardHold = undefined;
     apps = [];
     stub = await startStub(answer);
     app = await build();
@@ -595,6 +611,12 @@ describe("the ship order (meta#518)", () => {
       expect((await pool.query("SELECT state, reason FROM ship_order")).rows).toEqual([{ state: "ended", reason: "interrupted" }]);
     };
 
+    it("Live armed again over Live between the mark and the call", async () => {
+      await between(async () => {
+        await arm("live");
+      });
+    });
+
     it("abort between the mark and the call", async () => {
       let done: Promise<unknown> | undefined;
       await between(async () => {
@@ -690,6 +712,200 @@ describe("the ship order (meta#518)", () => {
     await tick();
     await tick();
     expect((await row("SHIP-1"))?.asteroidWaypoint ?? null).toBe(state === "" ? "X1-T-BELT" : null);
+  });
+
+  /** Runs `first` right before the tick's mark. */
+  const beforeMark = async (first: () => Promise<unknown>) => {
+    const original = pool.query.bind(pool) as (...args: unknown[]) => Promise<unknown>;
+    let hooked = false;
+    app = await build(
+      new Proxy(pool, {
+        get(target, prop, receiver) {
+          if (prop !== "query") return Reflect.get(target, prop, receiver) as unknown;
+          return async (...args: unknown[]) => {
+            if (!hooked && String(args[0]).includes("SET state = 'buying'")) {
+              hooked = true;
+              await first();
+            }
+            return await original(...args);
+          };
+        },
+      })
+    );
+    await arm("live");
+    await pressed();
+    await tick();
+    expect(hooked).toBe(true);
+  };
+
+  it("marks only an order that is still open", async () => {
+    await beforeMark(() => pool.query("UPDATE ship_order SET state = 'ended', reason = 'too-old'"));
+    expect(purchases()).toEqual([]);
+    expect((await pool.query("SELECT state FROM ship_order")).rows).toEqual([{ state: "ended" }]);
+  });
+
+  const reset = () => pool.query("UPDATE universe_reset SET reset_date = '2026-01-01', tasks_due = true, seen_at = $1", [clock.now()]);
+
+  it("a universe reset seen between the yard read and the mark buys nothing", async () => {
+    await beforeMark(async () => {
+      clock.advance(1_000);
+      await reset();
+    });
+    expect(purchases()).toEqual([]);
+  });
+
+  it.each(["live", "shadow"] as const)("%s: a universe reset ends the open order, and nothing is bought after it", async (mode) => {
+    yardStatus = 503;
+    await arm(mode);
+    await pressed();
+    await tick();
+    clock.advance(MINUTE);
+    await reset();
+    yardStatus = 200;
+    await tick(MINUTE);
+    await tick(MINUTE);
+    expect(await order()).toMatchObject({ state: "ended", reason: "interrupted" });
+    expect(purchases()).toEqual([]);
+    expect((await events()).map((e) => e.type)).toEqual(["ship_purchase_confirmed", "ship_purchase_ended"]);
+  });
+
+  it("does not mark once the dispatch lock is lost during the yard read", async () => {
+    let release: () => void = () => undefined;
+    yardHold = new Promise<void>((r) => (release = r));
+    await arm("live");
+    await pressed();
+    clock.advance(5_000);
+    const running = forceFleetTick(app);
+    await until(() => yardReads().length === 1);
+    await pool.query("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND pid <> pg_backend_pid()");
+    release();
+    await running;
+    expect(purchases()).toEqual([]);
+    expect((await order())?.state).toBe("open");
+  });
+
+  it("a price named above the stored one raises no limit", async () => {
+    await arm("live");
+    expect((await press({ price: 9000 })).status).toBe(202);
+    yardPrice = 8801;
+    await tick();
+    expect(await order()).toMatchObject({ state: "refused-price", shownPrice: 8000, newPrice: 8801 });
+    expect(purchases()).toEqual([]);
+  });
+
+  it.each([
+    ["another press has taken the turn", "INSERT INTO ship_order (id, stamp, state, ship_type, yard, shown_price, asked_at) VALUES (1, 1, 'ended', 'SHIP_PROBE', 'X1-T-HOME', 1, now())"],
+    ["the last order has gone unclear", "UPDATE ship_order SET state = 'unclear', sent_at = '2099-01-01'"],
+    ["the last order is buying", "UPDATE ship_order SET state = 'buying', sent_at = '2099-01-01'"],
+  ])("a press writes nothing where, between its read and its write, %s", async (_name, change) => {
+    await arm("shadow");
+    if (change.startsWith("UPDATE")) {
+      await pool.query("INSERT INTO ship_order (id, stamp, state, ship_type, yard, shown_price, asked_at) VALUES (1, 1, 'ended', 'SHIP_PROBE', 'X1-T-HOME', 1, now())");
+    }
+    const { lifecycle } = app.locals.autopilotDeps as { lifecycle: AutopilotLifecycle };
+    const original = lifecycle.exclusive.bind(lifecycle);
+    jest.spyOn(lifecycle, "exclusive").mockImplementationOnce(async (fn) => {
+      await pool.query(change);
+      return await original(fn);
+    });
+    const res = await press();
+    expect([res.status, res.body]).toEqual([409, { error: { message: "already-sent" } }]);
+    expect((await events())).toEqual([]);
+  });
+
+  it("an abort takes effect while a press waits for the database", async () => {
+    await arm("live");
+    const body = await shown();
+    const other = createPool(databaseUrl());
+    const holder = await other.connect();
+    try {
+      await holder.query("BEGIN; LOCK TABLE ship_order IN SHARE MODE"); // reads pass, a write waits
+      const pressing = request(app).post(CONFIRM).set("Authorization", bearer()).send(body).then((r) => r.status);
+      await new Promise((r) => setTimeout(r, 300));
+      const started = Date.now();
+      const aborting = post("/autopilot/abort").then((r) => r.status);
+      while (state().getStatus() !== "aborted" && Date.now() - started < 4_000) await new Promise((r) => setTimeout(r, 20));
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect([await pressing, await aborting]).toEqual([503, 200]);
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+      await other.end();
+    }
+    expect(await order()).toBeNull();
+  }, 20_000);
+
+  it("a copy without a single ship settles nothing", async () => {
+    purchaseStatus = 504;
+    await arm("live");
+    await pressed();
+    await tick();
+    clock.advance(10 * MINUTE);
+    lastReconciledAt = clock.now().toISOString();
+    ships = [];
+    expect((await order())?.state).toBe("unclear");
+  });
+
+  const scouting = () => knob("scout.creditsPerRefresh", 50);
+
+  it("live: an idle ship stays at the yard through replans while the yard is not read", async () => {
+    replanMs = MINUTE / 2;
+    app = await build();
+    await scouting();
+    yardStatus = 503;
+    await arm("live");
+    await pressed();
+    for (let i = 0; i < 16; i++) {
+      if (i === 3) yardStatus = 200;
+      await tick(15_000);
+    }
+    expect(purchases()).toHaveLength(1);
+  });
+
+  it("live: a replan does not take the sent ship away from the yard", async () => {
+    replanMs = MINUTE / 2;
+    flightMs = MINUTE;
+    app = await build();
+    await scouting();
+    ships = [shipAt("PROBE-1", "X1-T-FAR", { fuel: 0 })];
+    yardStatus = 503;
+    await arm("live");
+    await pressed();
+    for (let i = 0; i < 40; i++) {
+      if (i === 20) yardStatus = 200;
+      await tick(10_000);
+    }
+    expect((await events()).map((e) => e.type)).toEqual(["ship_purchase_confirmed", "ship_purchase_ship_sent", "ship_purchased"]);
+  });
+
+  const second = () => {
+    extraWaypoints = [waypoint("X1-T-BELT2", "ASTEROID_FIELD", 12), waypoint("X1-T-MID", "PLANET", 5, ["MARKETPLACE"]), waypoint("X1-T-BELT3", "ASTEROID_FIELD", 14)];
+  };
+  const flights = () => calls((c) => c.url.endsWith("/navigate")).map((c) => (JSON.parse(c.body) as { waypointSymbol: string }).waypointSymbol);
+
+  it("live: a busy scout finishes its stop, then goes to the yard", async () => {
+    await scouting();
+    second();
+    ships = [shipAt("PROBE-1", "X1-T-FAR", { fuel: 0 })];
+    const tasks = new ShipTaskRepo(pool, clock);
+    await tasks.save(startScoutTask(await tasks.getOrCreate("PROBE-1"), "X1-T-MID"));
+    await arm("live");
+    for (let i = 0; i < 3; i++) await tick();
+    expect((await read()).proposal?.buyer).toMatchObject({ state: "after-its-stop", shipSymbol: "PROBE-1", scout: true });
+    await pressed();
+    for (let i = 0; i < 24 && purchases().length === 0; i++) await tick(2 * MINUTE);
+    expect(flights()).toEqual(["X1-T-MID", "X1-T-HOME"]);
+    expect(purchases()).toHaveLength(1);
+  });
+
+  it("a far scout goes before a free miner near the yard", async () => {
+    second();
+    ships = [shipAt("A-IDLE", "X1-T-MID", { mounts: ["MOUNT_MINING_LASER_I", "MOUNT_SURVEYOR_I"], hold: 15 }), shipAt("PROBE-9", "X1-T-FAR", { fuel: 0 })];
+    await arm("shadow");
+    expect((await read()).proposal?.buyer).toMatchObject({ state: "goes", shipSymbol: "PROBE-9" });
+    await pressed();
+    await tick();
+    expect(await order()).toMatchObject({ buyer: "PROBE-9" });
   });
 
   it("over several hours, one order costs one yard read and one purchase", async () => {

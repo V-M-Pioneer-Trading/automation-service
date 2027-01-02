@@ -443,7 +443,7 @@ export class AutopilotController extends Controller {
   @Response<ErrorBody>(404, "the service has no fleet scheduler")
   @Response<ErrorBody>(409, "disarmed, paused, aborted, already-sent, proposal-changed, price-changed or no-ship")
   @Response<ErrorBody>(502, "a store the press reads did not answer")
-  @Response<ErrorBody>(503, "the stored copy does not exist yet")
+  @Response<ErrorBody>(503, "the stored copy does not exist yet, or the database is busy and nothing was written")
   public async confirmShipPurchase(@Request() req: ExpressRequest): Promise<ShipProposalRead> {
     const res = req.res as ExpressResponse;
     if (kindOf(res) !== "operator") throw new HttpError(403, "only an operator may buy a ship");

@@ -13,6 +13,7 @@ Issues live in the [meta tracker](https://github.com/V-M-Pioneer-Trading/meta/is
 - Scouts read a shipyard on their visit (one game call), so the stored prices follow them.
 - The read gains `stamp`, `pressable`, `blocked`, `order`, `proposal.priceLimit` and `proposal.buyer`.
 - Work label kind `ship`, cycle `buy-<stamp>`.
+- A universe reset ends an open order; an unanswered purchase is held back from every buy.
 
 ## The ship worth buying (meta#518, the read)
 

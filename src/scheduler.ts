@@ -28,7 +28,6 @@ import { heldOf,
   isSurelyRefused,
   listTradeNotes,
   markAlerted,
-  openBuySpend,
   readTradeNote,
   settledByHold,
   settledByReconcile,
@@ -557,7 +556,10 @@ export class FleetScheduler {
 
     // First of all (meta#634): no step of this tick works a task of a universe that is gone.
     if (!(await this.dispatchLock.confirm())) return;
-    await withTransaction(this.deps.pool, (client) => dropOldUniverseTasks(client, this.deps.clock));
+    await withTransaction(this.deps.pool, async (client) => {
+      await dropOldUniverseTasks(client, this.deps.clock);
+      await this.deps.shipOrder?.endAtReset(client); // meta#518
+    });
 
     await this.settleEndedContracts();
 
@@ -594,7 +596,7 @@ export class FleetScheduler {
     if (status === "armed" && walk.mode === "live") {
       if (!(await this.dispatchLock.confirm())) return;
       try {
-        const result = await this.unit(() => this.maybeReplan(walk));
+        const result = await this.unit(() => this.maybeReplan(walk, detoured));
         if (result !== null) {
           if (!this.failedThisTick.has(REPLAN_STREAK)) this.streaks.delete(REPLAN_STREAK); // a replan ran clean
           replanned = result;
@@ -994,7 +996,7 @@ export class FleetScheduler {
           alreadySent,
           beforePurchase,
           reserveFloor: () => this.deps.knobs.get("credit.reserveFloor"),
-          openBuys: () => openBuySpend(this.deps.pool),
+          openBuys: () => this.deps.contracts.openPurchases(),
           committedByOthers: async () =>
             this.deps.contracts.committedSpend(
               walk.ships.filter((s) => s.symbol !== shipSymbol),
@@ -1440,7 +1442,7 @@ export class FleetScheduler {
    * last replan of any kind; the periodic fallback runs on replanIntervalMs
    * regardless, so a replan still happens even if nobody asks for one.
    */
-  private async maybeReplan(walk: Walk): Promise<Set<string> | null> {
+  private async maybeReplan(walk: Walk, held: ReadonlySet<string>): Promise<Set<string> | null> {
     const { clock, knobs, replanIntervalMs } = this.deps;
     const now = clock.now();
     const debounceMs = (await knobs.get("replan.debounceSeconds")) * 1000;
@@ -1472,7 +1474,8 @@ export class FleetScheduler {
       this.reportedStale.add(symbol);
       console.warn(`automation-service: replan ignoring ship_task row for ${symbol}: not a ship of the stored copy`);
     }
-    const idle = await this.deps.tasks.listIdle(fleetSymbols);
+    // A ship on a detour, or waiting at a yard for its purchase (meta#518), gets no new work.
+    const idle = await this.deps.tasks.listIdle(fleetSymbols.filter((s) => !held.has(s)));
     // Each idle ship's snapshot comes from the tick's list (no ship read); one systems read per walk.
     const bySymbol = new Map(walk.ships.map((s) => [s.symbol, s]));
     const plannable: { task: ShipTask; ship: ShipSnapshot }[] = [];

@@ -128,7 +128,7 @@ ours is in, the one that pays its price back soonest. Nothing is bought without 
   of the score is a knob's prior.
 
 A scout at a shipyard reads it once on its visit (one game call), so the stored prices follow the scouts. A price can
-still be old (`priceReadAt`) or missing.
+still be old (`priceReadAt`) or missing. Where the shipyard has no market, the visit is logged as `scout_yard_read`.
 
 ### Buying it
 
@@ -146,7 +146,7 @@ works while armed, in shadow and in live, and it is the only way this service bu
   was bought (with `reconcile.intervalMinutes` 0 that needs a reconcile by hand). Meanwhile its price limit is held
   back from everything else the autopilot spends.
 - An open order ends without a purchase on abort, restart, arming live, a change of mode, after two hours (paused or
-  not), or when the sent ship is taken or lost.
+  not), when the sent ship is taken or lost, or at a universe reset.
 - The read shows it as `order`: `state` (`open`, `buying`, `unclear`, `bought`, `not-bought`, `refused`,
   `refused-price`, `ended`) and, for `ended`, `reason` (`interrupted`, `too-old`, `no-ship`, `ship-lost`, `not-sold`,
   `reserve-floor`, `payback`, `reset`).
@@ -1370,13 +1370,13 @@ credential header:
 | `Authorization` | This service's own machine token, fetched from auth-service and cached until half its lifetime has passed rather than per tick | "May automation-service act here?" |
 
 Every action that can move credits also says what it was for (meta#476), so
-agent-service can count it: `X-Work-Kind` (`mining`, `contract`, `scout`),
+agent-service can count it: `X-Work-Kind` (`mining`, `contract`, `scout`, or `ship` for a ship purchase),
 `X-Work-Cycle` and, on contract work, `X-Work-Contract`. The route of the work goes
 with them (meta#492): `X-Work-From`, `X-Work-To` and `X-Work-Good`. One cycle is one
 mining run (fill and sell), one contract trip with its delivery (the last trip
 includes the fulfil), or one scout assignment; it keeps its identity over
 restart, pause, abort and re-arm. An accept has a cycle of its own,
-`accept-<contractId>`. So has a request for a new contract, `negotiate-<stamp>`, kind `contract` with no contract id.
+`accept-<contractId>`. So has a request for a new contract, `negotiate-<stamp>`, kind `contract` with no contract id. A ship purchase (meta#518) is `ship`, cycle `buy-<stamp>`.
 An action without `X-Work-Kind` and `X-Work-Cycle` counts as made by hand.
 
 When a cycle is finished (a mining run that sold, a contract delivery, a scout

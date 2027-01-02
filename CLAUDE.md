@@ -579,7 +579,7 @@ for callers who look there first.
   (`shipDetour.ts`), shared with the ship order. In shadow only a confirmed
   cycle's scout counts as moving; anything else is `needs-detour`. The way is judged by `Planner.nearestScout`
   (reachable with a way out, reserve floor, held after refusals; not the scout value knobs), from stored waypoints and
-  markets only. `FleetScheduler.sendOnDetour` writes it under the row lock: armed Live, not manual, idle, pin.
+  markets only. `FleetScheduler.sendOnDetour` writes it under the row lock: armed Live (for a ship order in shadow too, where it starts a confirmed cycle), not manual, idle, pin.
 - Events are `negotiation_*`, not `contract_*`: that prefix counts as task progress (`fleetEvents.ts`).
 
 ## Buying a ship (meta#518)
@@ -592,13 +592,20 @@ for callers who look there first.
   comparing ship symbols with `fleet_before`; nothing is sent.
 - **Alive is memory** (`ConfirmedCycles.openOrder`): `clear()` (abort, arm Live), a restart and a change of mode end an
   open order; so do `ORDER_TTL_MS` (2 h) from the press. A dead open row reads `ended`.
-- **No credits twice.** While `buying`/`unclear`, `priceLimitOf(shown_price)` is in `committedSpend`. An open order reserves
+- **A universe reset ends it** (`endAtReset`, in the transaction that drops the old tasks), and the mark itself refuses an
+  order pressed before `universe_reset.seen_at`.
+- **The press's write is bounded** (connection before the lifecycle queue, lock and statement timeout): an abort waits
+  behind it. A timeout answers 503 with nothing written.
+- **No credits twice.** While `buying`/`unclear`, `priceLimitOf(shown_price)` is in `ContractRepo.openPurchases`, which
+  `committedSpend` includes and a contract's buy step reads. A new path that spends reads one of the two
+  (`openPurchases.test.ts`). Refuelling asks no floor at all. An open order reserves
   nothing; at the yard the floor is judged on the credits left after the committed spend.
 - **The tick** (armed, before replan and walk, its own unit) reads nothing without an open order. A ship at the yard,
-  any, is never commanded; while the order stays open an idle one of them is left out of the walk (`detoured`). One
+  any, is never commanded; while the order stays open an idle one of them is left out of the walk and the replan (`detoured`). One
   flight per order, by `sendOnDetour`; in shadow it is a confirmed cycle started in the same transaction.
 - A failed yard read or store keeps the order open and waits `YARD_RETRY_MS` (memory).
 - **Game calls:** read, press and wait none; an order costs one yard read and one purchase.
+  A yard that does not answer is asked again each minute (at most 120 reads), and a flying scout reads its own yards.
 
 ## Confirmed cycles (meta#484)
 

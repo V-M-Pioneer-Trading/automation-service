@@ -24,12 +24,17 @@ import { chooseDetour, onlyScouts, scoutStopOf, type DetourChoice } from "./ship
 import { readShipProposal, type ProposalReason, type ShipProposal, type ShipProposalAnswer, type ShipProposalDeps } from "./shipProposal";
 import { isIdle, type ShipTask, type ShipTaskRepo } from "./shipTaskRepo";
 import { isSurelyRefused } from "./tradeNote";
-import { withTransaction } from "./transaction";
+import { inTransaction, withTransaction } from "./transaction";
 import { purchaseLabel } from "./workLabel";
 import { systemOf } from "./yardRead";
 
 /** How long after the press an order may still buy, paused or not. Fixed. */
 export const ORDER_TTL_MS = 2 * 60 * 60_000;
+
+/** How long the press's write may wait for a lock or run: the lifecycle queue it holds is the abort's too. */
+const WRITE_TIMEOUT = "1500ms";
+/** Postgres: lock_not_available, query_canceled. */
+const TIMEOUT_CODES: ReadonlySet<unknown> = new Set(["55P03", "57014"]);
 
 /** How long after a yard or a store that did not answer it is asked again. Fixed: the read is a game call. */
 export const YARD_RETRY_MS = 60_000;
@@ -220,34 +225,60 @@ export class ShipOrderKeeper {
     // The lower of the two: a client naming a price above the stored one raises no limit.
     const shownPrice = Math.min(press.price, proposal.price);
 
-    await exclusive(async () => {
-      const mode = this.requireArmed();
-      const old = await this.load(this.deps.pool);
-      const replaceable = old?.state !== "open" || this.lapsed(old) !== null;
-      const stamp = await withTransaction(this.deps.pool, async (client) => {
-        const { rows } = await client.query<{ stamp: number }>(
-          `INSERT INTO ship_order (id, stamp, state, ship_type, yard, shown_price, actor, asked_at)
-           VALUES (1, 1, 'open', $1, $2, $3, $4, $5)
-           ON CONFLICT (id) DO UPDATE SET stamp = ship_order.stamp + 1, state = 'open', ship_type = $1, yard = $2, shown_price = $3,
-             actor = $4, asked_at = $5, buyer = NULL, sent_at = NULL, fleet_before = NULL, new_ship = NULL, new_price = NULL, reason = NULL
-           WHERE ship_order.stamp = $6 AND ship_order.state NOT IN ('buying', 'unclear') AND (ship_order.state <> 'open' OR $7)
-           RETURNING stamp`,
-          [press.shipType, press.yard, shownPrice, actor, this.deps.clock.now(), Number(press.stamp), replaceable]
-        );
-        const written = rows.at(0)?.stamp;
-        if (written === undefined) throw new ContractDecisionError(409, "already-sent");
-        await new EventLog(client, this.deps.clock).append("ship_purchase_confirmed", {
-          stamp: written,
-          shipType: press.shipType,
-          yard: press.yard,
-          price: shownPrice,
-          actor,
-        });
-        return written;
+    // Checked out before the queue entry: waiting for a connection must not hold up an abort.
+    const client = await this.deps.pool.connect();
+    try {
+      await exclusive(async () => {
+        const mode = this.requireArmed();
+        const stamp = await inTransaction(client, (c) => this.write(c, press, shownPrice, actor));
+        this.deps.confirmed.openOrder(stamp, mode);
       });
-      this.deps.confirmed.openOrder(stamp, mode);
-    });
+    } catch (err) {
+      if (TIMEOUT_CODES.has((err as { code?: unknown }).code)) throw new ContractDecisionError(503, "the database is busy; nothing was written");
+      throw err;
+    } finally {
+      client.release();
+    }
     return await this.read();
+  }
+
+  /** The press's one write, every statement of it bounded. Returns the stamp of the new order. */
+  private async write(client: PoolClient, press: ShipPress, shownPrice: number, actor: string | null): Promise<number> {
+    await client.query(`SET LOCAL lock_timeout = '${WRITE_TIMEOUT}'`);
+    await client.query(`SET LOCAL statement_timeout = '${WRITE_TIMEOUT}'`);
+    const old = await this.load(client);
+    const replaceable = old?.state !== "open" || this.lapsed(old) !== null;
+    const { rows } = await client.query<{ stamp: number }>(
+      `INSERT INTO ship_order (id, stamp, state, ship_type, yard, shown_price, actor, asked_at)
+       VALUES (1, 1, 'open', $1, $2, $3, $4, $5)
+       ON CONFLICT (id) DO UPDATE SET stamp = ship_order.stamp + 1, state = 'open', ship_type = $1, yard = $2, shown_price = $3,
+         actor = $4, asked_at = $5, buyer = NULL, sent_at = NULL, fleet_before = NULL, new_ship = NULL, new_price = NULL, reason = NULL
+       WHERE ship_order.stamp = $6 AND ship_order.state NOT IN ('buying', 'unclear') AND (ship_order.state <> 'open' OR $7)
+       RETURNING stamp`,
+      [press.shipType, press.yard, shownPrice, actor, this.deps.clock.now(), Number(press.stamp), replaceable]
+    );
+    const written = rows.at(0)?.stamp;
+    if (written === undefined) throw new ContractDecisionError(409, "already-sent");
+    await new EventLog(client, this.deps.clock).append("ship_purchase_confirmed", {
+      stamp: written,
+      shipType: press.shipType,
+      yard: press.yard,
+      price: shownPrice,
+      actor,
+    });
+    return written;
+  }
+
+  /**
+   * In the transaction that drops the tasks of an old universe (meta#634): an order pressed before the reset was seen
+   * ends, and buys nothing. The mark itself asks the same.
+   */
+  async endAtReset(client: PoolClient): Promise<void> {
+    const { rows } = await client.query<{ stamp: number; yard: string; shipType: string }>(
+      `UPDATE ship_order o SET state = 'ended', reason = 'interrupted' FROM universe_reset u
+        WHERE o.state = 'open' AND o.asked_at < u.seen_at RETURNING o.stamp, o.yard, o.ship_type AS "shipType"`
+    );
+    for (const row of rows) await new EventLog(client, this.deps.clock).append("ship_purchase_ended", { ...row, reason: "interrupted" });
   }
 
   /**
@@ -348,7 +379,8 @@ export class ShipOrderKeeper {
 
     if (!(await turn.confirmLock())) return;
     const marked = await pool.query(
-      "UPDATE ship_order SET state = 'buying', sent_at = $2, fleet_before = $3, new_price = $4 WHERE id = 1 AND stamp = $1 AND state = 'open' RETURNING stamp",
+      `UPDATE ship_order SET state = 'buying', sent_at = $2, fleet_before = $3, new_price = $4 WHERE id = 1 AND stamp = $1 AND state = 'open'
+         AND NOT EXISTS (SELECT 1 FROM universe_reset u WHERE u.seen_at > ship_order.asked_at) RETURNING stamp`,
       [row.stamp, clock.now(), ships.map((s) => s.symbol), price]
     );
     if (marked.rowCount !== 1) return;

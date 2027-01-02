@@ -639,12 +639,6 @@ export class Planner {
     return contextOf(systemSymbol, read, { ...walk.shared, committedCredits });
   }
 
-  /**
-   * The ship of `ships` nearest to one of `targets` in its own system, and that waypoint (meta#511); null when none can
-   * go. The way is judged as `scoutCandidate` judges it: reachable with a way out, the reserve floor, not held after a
-   * refusal; what a market is worth to re-price is not asked. Each ship is judged from where it stands, and a tie goes
-   * to the first. The waypoints are the caller's stored ones, so no game call comes of it.
-   */
   /** How long `ship` flies to `target` under the current model; null where it cannot (meta#518). Stored reads only. */
   async flightHours(ship: ShipSnapshot, waypoints: WaypointSummary[], target: string, fleet: readonly ShipSnapshot[]): Promise<number | null> {
     const context = contextOf(ship.nav.systemSymbol, await this.mapOf(ship.nav.systemSymbol, waypoints), await this.loadShared(fleet));
@@ -652,6 +646,12 @@ export class Planner {
     return typeof route === "string" ? null : route.distance / context.model.speedUnitsPerHour;
   }
 
+  /**
+   * The ship of `ships` nearest to one of `targets` in its own system, and that waypoint (meta#511); null when none can
+   * go. The way is judged as `scoutCandidate` judges it: reachable with a way out, the reserve floor, not held after a
+   * refusal; what a market is worth to re-price is not asked. Each ship is judged from where it stands, and a tie goes
+   * to the first. The waypoints are the caller's stored ones, so no game call comes of it.
+   */
   async nearestScout(
     ships: readonly ShipSnapshot[],
     waypointsOf: ReadonlyMap<string, WaypointSummary[]>,

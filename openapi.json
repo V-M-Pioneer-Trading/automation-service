@@ -3597,7 +3597,7 @@
             }
           },
           "503": {
-            "description": "the stored copy does not exist yet",
+            "description": "the stored copy does not exist yet, or the database is busy and nothing was written",
             "content": {
               "application/json": {
                 "schema": {
