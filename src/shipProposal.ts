@@ -3,7 +3,6 @@ import type { ContractRepo } from "./contractRepo";
 import { logFailure } from "./failureDetail";
 import { UpstreamCallError, type GameReads, type ShipSnapshot, type ShipyardShip } from "./gameClients";
 import { contextOf, type HeldTargets, type Planner, type ProposedWork, type SystemMap } from "./planner";
-import { claimedMarkets } from "./scoutTask";
 import { floorCredits } from "./scoring";
 import type { ShipTaskRepo } from "./shipTaskRepo";
 import { isIdle } from "./shipTaskRepo";
