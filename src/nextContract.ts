@@ -21,7 +21,8 @@ import type { KnobRepo } from "./knobs";
 import type { Planner } from "./planner";
 import { isMarketplace } from "./refuelPoints";
 import { cannotDo } from "./shipCapability";
-import { isIdle, mayTakeContract, type ShipTask, type ShipTaskRepo } from "./shipTaskRepo";
+import { chooseDetour } from "./shipDetour";
+import { mayTakeContract, type ShipTask, type ShipTaskRepo } from "./shipTaskRepo";
 import { negotiateLabel } from "./workLabel";
 
 /** After a request that made no contract the game is not asked again at once (a fixed pause, no knob). */
@@ -334,10 +335,9 @@ export class NextContractKeeper {
   }
 
   /**
-   * Nobody is at a faction waypoint: which ship goes, as an ordinary scout task, so only waypoints with a market count.
-   * A scout on its way is awaited. Else the nearest scout, a busy one after its stop; else the nearest idle ship with no
-   * pin or pinned to scouting. In shadow only a scout in a running confirmed cycle moves, and `needs-detour` names the
-   * ship that would have to. Writes and remembers nothing, so the public read may ask.
+   * Nobody is at a faction waypoint: which ship goes (`chooseDetour`), as an ordinary scout task, so only waypoints with a
+   * market count. In shadow only a scout in a running confirmed cycle moves, and `needs-detour` names the ship that would
+   * have to. Writes and remembers nothing, so the public read may ask.
    */
   private async detour(ships: ShipSnapshot[], rowOf: ReadonlyMap<string, ShipTask>, waypoints: Waypoints): Promise<Detour> {
     const { clock, confirmed, planner, state } = this.deps;
@@ -349,49 +349,13 @@ export class NextContractKeeper {
     );
     const live = state.getMode() === "live";
     const moves = (row: ShipTask): boolean => live || confirmed.runs(row.shipSymbol, row.cycleId);
-    const driven = ships.filter((s) => rowOf.get(s.symbol)?.manual !== true);
-    // Where the scout task of this ship ends, if it has one.
-    const scoutStop = (s: ShipSnapshot): string | null => {
-      const row = rowOf.get(s.symbol);
-      return row?.taskKind === "scout" && !isIdle(row) ? row.asteroidWaypoint : null;
-    };
-
-    // A scout that moves first: in shadow one left by Live stands still and must not hide it.
-    const heading = driven.flatMap((s) => {
-      const row = rowOf.get(s.symbol);
-      const stop = scoutStop(s);
-      return row === undefined || stop === null || !targets.has(stop) ? [] : [{ shipSymbol: s.symbol, waypoint: stop, moves: moves(row) }];
-    });
-    const awaited = heading.find((h) => h.moves) ?? heading.at(0);
-    if (awaited !== undefined) {
-      const { shipSymbol, waypoint } = awaited;
-      return { reason: awaited.moves ? "on-the-way" : "needs-detour", shipSymbol, waypoint };
-    }
-
-    const idle = (s: ShipSnapshot): boolean => {
-      const row = rowOf.get(s.symbol);
-      return row === undefined || isIdle(row);
-    };
-    const mayScout = driven.filter((s) => (rowOf.get(s.symbol)?.pinnedKind ?? "scout") === "scout");
-    // A busy scout is judged from where its stop ends.
-    const atStop = mayScout.flatMap((s) => {
-      const row = rowOf.get(s.symbol);
-      const stop = scoutStop(s);
-      return row === undefined || stop === null || !moves(row) ? [] : [{ ...s, nav: { ...s.nav, waypointSymbol: stop } }];
-    });
-    const scoutOnly = (s: ShipSnapshot): boolean =>
-      rowOf.get(s.symbol)?.pinnedKind === "scout" || (cannotDo(s, "mining") !== null && cannotDo(s, "contract") !== null);
-    const remembered = mayScout.filter((s) => s.symbol === this.chosen && (idle(s) || atStop.some((b) => b.symbol === s.symbol)));
-    const nearest = (of: ShipSnapshot[]): Promise<Target | null> => planner.nearestScout(of, waypoints, targets, ships, now);
-
-    const target =
-      (await nearest(remembered.map((s) => atStop.find((b) => b.symbol === s.symbol) ?? s))) ??
-      (await nearest([...atStop, ...mayScout.filter((s) => idle(s) && scoutOnly(s))])) ??
-      (await nearest(mayScout.filter(idle)));
-    if (target === null) return { reason: "no-free-ship" };
+    const choice = await chooseDetour({ planner, ships, rowOf, waypoints, targets, moves, nameStanding: true, remembered: this.chosen, now });
+    if (choice === null) return { reason: "no-free-ship" };
+    const { shipSymbol, waypoint } = choice;
+    if (choice.kind === "heading") return { reason: choice.moves ? "on-the-way" : "needs-detour", shipSymbol, waypoint };
     // Shadow sends nobody after a stop either.
-    if (atStop.some((s) => s.symbol === target.shipSymbol)) return { reason: live ? "after-its-stop" : "needs-detour", ...target };
-    return live ? { reason: "on-the-way", ...target, go: target } : { reason: "needs-detour", ...target };
+    if (choice.busy) return { reason: live ? "after-its-stop" : "needs-detour", shipSymbol, waypoint };
+    return live ? { reason: "on-the-way", shipSymbol, waypoint, go: { shipSymbol, waypoint } } : { reason: "needs-detour", shipSymbol, waypoint };
   }
 
   private send(target: Target, turn: Turn, allowed: () => boolean, by: Record<string, unknown>): Promise<Outcome> {
