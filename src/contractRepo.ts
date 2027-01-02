@@ -27,6 +27,8 @@ export interface ContractRecord {
   operatorAccepted: boolean;
   /** Declined for the reserve floor alone (meta#472); absent otherwise, and on rows from before. */
   declineReason?: "reserve-floor";
+  /** The newest stored price read behind the last evaluation (meta#463); absent on rows from before. */
+  pricesReadAt?: Date;
   /** Every good ever bought for it (meta#607); absent when nothing was. */
   goodsSpent?: number;
   /** The part of `totalPayment` paid on fulfilling (meta#607); missing on rows from before. */
@@ -64,8 +66,8 @@ export class ContractRepo {
     await this.pool.query(
       `INSERT INTO contract
          (contract_id, trade_symbol, destination_waypoint, units_required, total_payment, status,
-          expected_profit, cycle_hours, travel_distance, procurement_market, evaluated_at, operator_accepted, decline_reason, on_fulfilled)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+          expected_profit, cycle_hours, travel_distance, procurement_market, evaluated_at, operator_accepted, decline_reason, on_fulfilled, prices_read_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
        ON CONFLICT (contract_id) DO NOTHING`,
       [
         record.contractId,
@@ -82,8 +84,31 @@ export class ContractRepo {
         record.operatorAccepted,
         record.declineReason ?? null,
         record.onFulfilled ?? null,
+        record.pricesReadAt ?? null,
       ]
     );
+  }
+
+  /** A later evaluation of a declined offer (meta#463), with the status it ends in. False when the row is no longer `declined`. */
+  async reevaluate(record: ContractRecord): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      `UPDATE contract SET status = $2, units_required = $3, expected_profit = $4, cycle_hours = $5, travel_distance = $6,
+              procurement_market = $7, decline_reason = $8, prices_read_at = $9, evaluated_at = $10
+        WHERE contract_id = $1 AND status = 'declined'`,
+      [
+        record.contractId,
+        record.status,
+        record.unitsRequired,
+        record.expectedProfit,
+        record.cycleHours,
+        record.travelDistance,
+        record.procurementMarket,
+        record.declineReason ?? null,
+        record.pricesReadAt ?? null,
+        this.clock.now(),
+      ]
+    );
+    return rowCount === 1;
   }
 
   async setStatus(contractId: string, status: ContractStatus): Promise<void> {
@@ -372,6 +397,7 @@ interface ContractRow extends QueryResultRow {
   procurement_market: string | null;
   operator_accepted: boolean;
   decline_reason: "reserve-floor" | null;
+  prices_read_at: Date | null;
   goods_spent: string | number;
   on_fulfilled: string | number | null;
   seen_prices: Record<string, SeenPrice> | null;
@@ -393,6 +419,7 @@ function rowToRecord(row: ContractRow): ContractRecord {
     procurementMarket: row.procurement_market,
     operatorAccepted: row.operator_accepted,
     ...(row.decline_reason === null ? {} : { declineReason: row.decline_reason }),
+    ...(row.prices_read_at === null ? {} : { pricesReadAt: row.prices_read_at }),
     ...(Number(row.goods_spent) === 0 ? {} : { goodsSpent: Number(row.goods_spent) }),
     ...(row.seen_prices === null ? {} : { seenPrices: row.seen_prices }),
     ...(row.on_fulfilled === null ? {} : { onFulfilled: Number(row.on_fulfilled) }),

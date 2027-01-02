@@ -63,6 +63,8 @@ describe("contract refresh from the game's unitsFulfilled (meta#279)", () => {
   /** Everything every id is already known, so discovery stops at its early return: only the refresh can have run. */
   const discover = (list: Contract[]): Promise<void> =>
     discoverAndEvaluateContracts({
+      pool,
+      clock: new FakeClock(new Date("2026-01-01T00:00:00Z")),
       contracts: repo,
       events: {} as EventLog,
       clients: { getContracts: () => Promise.resolve(list) } as unknown as FakeClients,

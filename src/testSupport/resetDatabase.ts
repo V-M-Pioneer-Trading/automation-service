@@ -61,3 +61,8 @@ export async function resetDatabase(pool: Pool, options: ResetOptions = {}): Pro
     await pool.query("UPDATE knob SET value = 0 WHERE name = 'scout.creditsPerRefresh'");
   }
 }
+
+/** For suites whose figures were worked out with fuel at 5 a unit of distance, the prior before meta#463. */
+export async function fuelAtFive(pool: Pool): Promise<void> {
+  await pool.query("UPDATE knob SET value = 5 WHERE name = 'fuel.creditsPerUnitDistancePrior'");
+}

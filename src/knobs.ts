@@ -99,7 +99,7 @@ export const KNOB_DEFINITIONS = [
   {
     name: "fuel.creditsPerUnitDistancePrior",
     class: "model",
-    default: 5,
+    default: 0.8,
     min: 0,
     max: 1000,
     description:
@@ -375,6 +375,8 @@ export class KnobNotWholeError extends KnobOutOfRangeError {
   }
 }
 
+const FUEL_PRIOR = "fuel.creditsPerUnitDistancePrior";
+
 const KNOB_SELECT = "SELECT name, knob_class, value, default_value, min_value, max_value FROM knob";
 
 /**
@@ -392,6 +394,18 @@ const KNOB_SELECT = "SELECT name, knob_class, value, default_value, min_value, m
  */
 export async function syncKnobDefinitions(pool: Pool): Promise<KnobClamp[]> {
   const clamps: KnobClamp[] = [];
+  // meta#463: the fuel prior's default was 5. A stored 5 nobody set follows the new default; a `knob_changed` event of
+  // this knob means a hand set the value. The new default is stored with it, so this finds nothing on the next boot.
+  const moved = await pool.query<{ value: number; min_value: number; max_value: number }>(
+    `UPDATE knob SET value = $2, default_value = $2
+      WHERE name = $1 AND value = 5 AND default_value = 5
+        AND NOT EXISTS (SELECT 1 FROM event_log WHERE type = 'knob_changed' AND detail->>'name' = $1)
+      RETURNING value, min_value, max_value`,
+    [FUEL_PRIOR, KNOB_DEFINITIONS_BY_NAME.get(FUEL_PRIOR)?.default]
+  );
+  for (const row of moved.rows) {
+    clamps.push({ name: FUEL_PRIOR, previousValue: 5, newValue: row.value, min: row.min_value, max: row.max_value });
+  }
   for (const def of KNOB_DEFINITIONS) {
     const { rows } = await pool.query<{ value: string | number; previous_value: string | number | null }>(
       `INSERT INTO knob (name, knob_class, value, default_value, min_value, max_value)

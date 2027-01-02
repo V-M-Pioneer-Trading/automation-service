@@ -13,7 +13,7 @@ import { databaseUrl } from "../testSupport/databaseUrl";
 import { liveContracts } from "../testSupport/liveContracts";
 import { FakeClock } from "../testSupport/fakeClock";
 import { fakeGameClients } from "../testSupport/fakeGameClients";
-import { resetDatabase } from "../testSupport/resetDatabase";
+import { fuelAtFive, resetDatabase } from "../testSupport/resetDatabase";
 
 /** meta#465: a contract is priced with every trip, and accepting keeps the reserve floor. */
 const NOW = new Date("2026-01-01T00:00:00Z");
@@ -105,6 +105,7 @@ describe("contract trips and the reserve floor at accept (meta#465)", () => {
   });
   beforeEach(async () => {
     await resetDatabase(pool);
+    await fuelAtFive(pool);
     const clock = new FakeClock(NOW);
     contracts = new ContractRepo(pool, clock);
     planner = new Planner(clients, new KnobRepo(pool), new ObservationRepo(pool, clock), contracts, new MarketIntelRepo(pool, clock), new ShipTaskRepo(pool, clock));
@@ -117,6 +118,8 @@ describe("contract trips and the reserve floor at accept (meta#465)", () => {
 
   const discover = (by: ShipSnapshot = fleet[0]) =>
     discoverAndEvaluateContracts({
+      pool,
+      clock: new FakeClock(NOW),
       contracts,
       events: new EventLog(pool, new FakeClock(NOW)),
       clients,

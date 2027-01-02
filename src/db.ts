@@ -345,6 +345,8 @@ export async function migrate(pool: Pool): Promise<KnobClamp[]> {
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS on_fulfilled BIGINT`);
   // Set once `expected_profit` is that of the rest of a half-bought contract: the units still to buy it was judged over.
   await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS rest_units INTEGER`);
+  // meta#463: the newest stored price read behind the last evaluation. NULL (a row from before): judged once more.
+  await pool.query(`ALTER TABLE contract ADD COLUMN IF NOT EXISTS prices_read_at TIMESTAMPTZ`);
 
   // Progress of one-off background maintenance (legacyScrub.ts): where a walk
   // over a large table got to, and when it finished. Lets a restart resume
