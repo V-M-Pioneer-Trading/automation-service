@@ -351,7 +351,7 @@ describe("the ship proposal (meta#518)", () => {
     expect(res.status).toBe(502);
   });
 
-  it("two presses of the reload button cost one read each at most: reads wait their turn and share", async () => {
+  it("reads at the same time wait their turn and share an answer", async () => {
     const a = await app();
     const server = [request(a).get(URL_READ), request(a).get(URL_READ), request(a).get(URL_READ)];
     const all = await Promise.all(server);
