@@ -9,7 +9,7 @@ import type { Pool } from "pg";
  * tables, and only some reset knobs — so a test's outcome could depend on which
  * file ran before it.
  *
- * Truncating every state table here, in one place, means adding a table to
+ * Clearing every state table here, in one place, means adding a table to
  * db.ts only needs adding it to this list, not remembering to update eight
  * `beforeEach` blocks.
  */
@@ -44,7 +44,18 @@ export interface ResetOptions {
 }
 
 export async function resetDatabase(pool: Pool, options: ResetOptions = {}): Promise<void> {
-  await pool.query(`TRUNCATE ${STATE_TABLES.join(", ")} RESTART IDENTITY`);
+  // DELETE, not TRUNCATE (meta#468): a TRUNCATE writes and syncs new files for every table and index, full or empty, which
+  // was 45 ms a test and 170 ms on a busy machine against 2 and 6. The lock is the one TRUNCATE takes: a transaction still
+  // open on a table, even one that has only read it, is waited for and what it writes is cleared, not left to the next test. One query string is one transaction. An autovacuum in the way
+  // of the lock is cancelled after `deadlock_timeout`, a second by default, so the reset shortens it for itself.
+  const tables = STATE_TABLES.join(", ").split(", ");
+  await pool.query(`
+    SELECT set_config('deadlock_timeout', '20ms', true);
+    LOCK TABLE ${tables.join(", ")} IN ACCESS EXCLUSIVE MODE;
+    ${tables.map((table) => `DELETE FROM ${table};`).join("\n    ")}
+    SELECT setval(format('%I.%I', schemaname, sequencename)::regclass, 1, false)
+      FROM pg_sequences WHERE schemaname = current_schema();
+  `);
   await pool.query("UPDATE knob SET value = default_value");
   if (options.enableScouting !== true) {
     await pool.query("UPDATE knob SET value = 0 WHERE name = 'scout.creditsPerRefresh'");
