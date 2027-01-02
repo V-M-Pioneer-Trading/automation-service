@@ -413,6 +413,17 @@ describe("the ship proposal (meta#518)", () => {
     expect((await read()).proposal?.work.paysAtMost).toBe(45_000);
   });
 
+  it("payback counts no advance that is already paid", async () => {
+    // 59 000 profit of which 50 000 arrived on accepting: 9 000 an hour is to come, so 50 000 take 5.56 h, not 0.85 h.
+    await new ContractRepo(pool, clock).record(contract({ onFulfilled: 10_000 }));
+    offeredByGame();
+    offers = hauler;
+    await setKnob("ship.maxPaybackHours", 2);
+    expect(await read()).toMatchObject({ proposal: null, reason: "payback-too-long", nearest: { paybackHours: 5.56 } });
+    await setKnob("ship.maxPaybackHours", 24);
+    expect((await read()).proposal).toMatchObject({ creditsPerHour: 9000, paybackHours: 5.56, work: { paysAtMost: 10_000 } });
+  });
+
   it("a contract at a loss earns nothing, hand-accepted or not", async () => {
     await new ContractRepo(pool, clock).record(contract({ expectedProfit: -100, operatorAccepted: true }));
     offeredByGame();

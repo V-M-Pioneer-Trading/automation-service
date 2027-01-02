@@ -197,13 +197,15 @@ export const EARNS: Record<TaskKind, ((choice: Choice, context: DecisionContext)
   contract: (choice, { knobs, model }) => {
     if (choice.kind !== "contract") return null;
     const { record, score, expectedProfit } = choice.contract;
+    // An advance paid on accepting is in the balance: the new ship earns none of it. A rest figure leaves it out already.
+    const advance = record.restUnits === undefined ? record.totalPayment - (record.onFulfilled ?? record.totalPayment) : 0;
     return {
       kind: "contract",
       target: record.contractId,
       from: record.procurementMarket,
       to: record.destinationWaypoint,
       good: record.tradeSymbol,
-      creditsPerHour: score / knobs["contract.taskWeight"],
+      creditsPerHour: (score / knobs["contract.taskWeight"]) * ((expectedProfit - advance) / expectedProfit),
       basis: basisOf(model.provenance.speed, model.provenance.transactOverhead, model.provenance.fuel),
       // What is still to come: the advance is already in the balance.
       paysAtMost: record.restUnits === undefined ? (record.onFulfilled ?? record.totalPayment) : expectedProfit,

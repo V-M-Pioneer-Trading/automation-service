@@ -120,8 +120,10 @@ ours is in, the one that pays its price back soonest. Nothing is bought; the ope
   at now. A hand-accepted contract gives the new ship no priority. Scouting and construction earn nothing. Siphoning and
   trading are not started by the autopilot, so they propose no ship, which would stand idle.
 - **Rules**, for a type that would earn, in this order: the credits left are not under `credit.reserveFloor` (ending on
-  it is allowed) and cover the work; payback under `ship.maxPaybackHours`; paid back before the next reset. Without a
+  it is allowed: the ship comes with a full tank, though the autopilot sends it off only once the balance also
+  covers that fuel) and cover the work; payback under `ship.maxPaybackHours`; paid back before the next reset. Without a
   proposal, `reason` is the rule the type with the shortest payback fails, and `nearest` names it.
+- A contract counts only what it still pays: an advance already paid is in neither `creditsPerHour` nor the payback.
 - One contract may justify a ship; `work.paysAtMost` says what it still pays. `work.basis` is `assumed` while a figure
   of the score is a knob's prior.
 
